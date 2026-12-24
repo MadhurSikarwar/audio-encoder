@@ -81,7 +81,13 @@ static std::vector<ParamLane> lanesFor (const Project& p, const Track& t, const 
     }
     return r;
 }
-struct Engine::ClipPlan { Clip clip; std::shared_ptr<const PcmFile> wet, dry; double gain; };
+struct Engine::ClipPlan
+{
+    Clip clip; std::shared_ptr<const PcmFile> wet, dry; double gain; Lips lips;
+    /** Level at a frame counted from the clip's start, which may lie a little outside it. */
+    double level (int64 i) const { if (i < 0) return gain * (0.5 - 0.5 * std::cos (pi * (double) (i + lips.before + 1) / (lips.before + 1))); if (i >= clip.length) return gain * (0.5 + 0.5 * std::cos (pi * (double) (i - clip.length + 1) / (lips.after + 1))); return i < clip.fadeIn || clip.length - i <= clip.fadeOut ? gain * fadeGain (clip, i) : gain; }
+    int64 from() const { return clip.start - lips.before; } int64 to() const { return clip.end() + lips.after; }
+};
 struct Engine::Edge { int from; bool pre, main; double gain; std::shared_ptr<DelayLine> delay; std::shared_ptr<Smooth> smooth; std::vector<AutoPoint> points; };
 struct Engine::Node
 {
@@ -155,7 +161,8 @@ void Engine::setProject (const Project& p)
             if (outputOf (f) == i && k != i) add (true, false, 0);
             if (t.kind == Track::Kind::bus && k != i) for (auto& s : f.sends) if (s.bus == t.id && ! needs (k, i)) { add (false, s.preFader, s.db, lanePoints (f, "send:" + s.bus)); break; }
         }
-        for (auto& c : playedClips (t, p.crossfade)) { ClipPlan cp { c, PcmFile::open (c.source), PcmFile::open (c.dry), dbToGain (c.gainDb) }; cp.clip.name.clear(); cp.clip.edits.clear(); files->push_back (cp); n.clips.push_back (std::move (cp)); }
+        const auto played = playedClips (t, p.crossfade); const auto lips = p.softCuts ? cutLips (played, (int) (sr * 0.001)) : std::vector<Lips> (played.size());
+        for (size_t q = 0; q < played.size(); ++q) { const auto& c = played[q]; ClipPlan cp { c, PcmFile::open (c.source), PcmFile::open (c.dry), dbToGain (c.gainDb), lips[q] }; cp.clip.name.clear(); cp.clip.edits.clear(); files->push_back (cp); n.clips.push_back (std::move (cp)); }
         n.volume = t.volume; n.pan = t.panning; n.mute = lanePoints (t, "mute"); n.inLatency = before; n.inGain = dbToGain (t.inputGainDb); n.volumeDb = t.volumeDb; n.panPos = t.pan; n.audible = audible[(size_t) i]; n.monitor = t.monitor && t.kind == Track::Kind::audio; n.notes = playsNotes (t); n.armed = t.armed; if (n.notes) n.part = midiPart (t); n.input = t.input; n.stereoIn = t.stereoInput;
         plan->nodes.push_back (std::move (n));
     }
@@ -202,11 +209,11 @@ void Engine::run (NodePlan& p, int64 pos, int n, bool rolling, bool dry, Input i
     auto& nd = *p.node; float *L = nd.L.data(), *R = nd.R.data(); std::fill_n (L, n, 0.f); std::fill_n (R, n, 0.f); Buf a, b;
     if (rolling) for (auto& c : p.clips)
     {
-        const int64 s = std::max (pos, c.clip.start), e = std::min (pos + n, c.clip.end()); if (e <= s) continue;
+        const int64 s = std::max (pos, c.from()), e = std::min (pos + n, c.to()); if (e <= s) continue;
         const auto& file = dry ? c.dry : c.wet; if (! file) continue;
         const int m = (int) (e - s), at = (int) (s - pos); const int64 rel = s - c.clip.start; file->read (c.clip.offset + rel, m, a.data(), b.data());
-        const bool fading = rel < c.clip.fadeIn || c.clip.length - rel - m < c.clip.fadeOut;
-        for (int i = 0; i < m; ++i) { const double g = fading ? c.gain * fadeGain (c.clip, rel + i) : c.gain; L[at + i] += (float) (a[(size_t) i] * g); R[at + i] += (float) (b[(size_t) i] * g); }
+        const bool plain = rel >= c.clip.fadeIn && rel >= 0 && c.clip.length - rel - m >= c.clip.fadeOut && rel + m <= c.clip.length;
+        for (int i = 0; i < m; ++i) { const double g = plain ? c.gain : c.level (rel + i); L[at + i] += (float) (a[(size_t) i] * g); R[at + i] += (float) (b[(size_t) i] * g); }
     }
     if (p.monitor && in.channels && p.input < in.count) { const float *l = in.channels[p.input], *r = p.stereoIn && p.input + 1 < in.count ? in.channels[p.input + 1] : l; for (int i = 0; i < n; ++i) { L[i] += l[i]; R[i] += r[i]; } }
     p.align->process (L, R, L, R, n);

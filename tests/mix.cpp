@@ -6,7 +6,7 @@ using namespace yosegi::test;
 
 TEST ("clips land on the exact sample with offset, gain and channel layout")
 {
-    const auto s = makeSource (1000, 2, [] (int64 i, int c) { return (float) (i + 1) / 2000.f * (c ? -1.f : 1.f); }); Project p; auto t = trackOf (s, 333); t.clips[0].offset = 100; t.clips[0].length = 400; t.clips[0].gainDb = -6.0206; p.add (t);
+    const auto s = makeSource (1000, 2, [] (int64 i, int c) { return (float) (i + 1) / 2000.f * (c ? -1.f : 1.f); }); Project p; auto t = trackOf (s, 333); t.clips[0].offset = 100; t.clips[0].length = 400; t.clips[0].gainDb = -6.0206; p.add (t); p.softCuts = false;
     const auto a = bounce (p, 0, 1000); CHECK (a.at (332) == 0.f); CHECK_NEAR (a.at (333), 101 / 4000.0, 1e-6); CHECK_NEAR (a.at (333, 1), -101 / 4000.0, 1e-6); CHECK_NEAR (a.at (732), 500 / 4000.0, 1e-6); CHECK (a.at (733) == 0.f);
 }
 TEST ("tracks sum linearly and mute and solo work")

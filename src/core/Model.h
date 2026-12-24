@@ -158,6 +158,7 @@ struct Project
     int beatsPerBar = 4;
     std::vector<TempoChange> tempos; // later changes; Tempo.h turns all of this into bars and beats
     bool crossfade = true; // clips that overlap at their ends fade into each other
+    bool softCuts = true;  // a cut in the middle of a recording lets a millisecond of what lies beyond it fade in or out
     String reference; double referenceLufs = -200; // a finished song to compare the mix with
     ExportSettings exporting;
 
