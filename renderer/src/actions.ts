@@ -3,7 +3,7 @@ import { cloneEffects, newEffect } from '../../shared/effects';
 import { newProject, newTrack, projectEnd, uid, type Clip, type Effect, type EffectType, type ExportSettings, type Marker, type MarkerKind, type MediaAsset, type Project, type SourceRef, type StemName, type Track } from '../../shared/model';
 import { del, get, job, post, render, renderVariant, type Imported, type Recipe } from './api';
 import { live, playhead, seek, stop } from './audio';
-import { chainOf, edit, fail, findClip, isDirty, resetProject, S, set, toast, type SpectralSelection } from './store';
+import { chainOf, edit, fail, findClip, isDirty, resetProject, S, set, toast, undo, type SpectralSelection } from './store';
 
 const MEDIA_EXT = /\.(mp3|wav|flac|aac|m4a|ogg|opus|mp4|mov|mkv|avi|webm)$/i;
 const RATES = [44100, 48000, 88200, 96000, 192000];
@@ -199,7 +199,7 @@ export async function alignClip(id: string, refId: string): Promise<void> {
     const start = a.clip.start + r.offset, sr = S().project.sampleRate;
     editClip(id, (c) => { if (start < 0) { trim(c, c.start - start, c.start + c.length); c.start = 0; } else c.start = start; });
     const weak = r.confidence < 0.15;
-    toast(`${r.method === 'waveform' ? 'Matched the song heard in the take' : 'Matched by rhythm'}. ${weak ? 'The match is weak, so check it by ear.' : `Moved to ${(Math.max(0, start) / sr).toFixed(3)} s.`}`, weak ? 'error' : 'info', { label: 'Undo', run: () => void import('./store').then((m) => m.undo()) });
+    toast(`${r.method === 'waveform' ? 'Matched the song heard in the take' : 'Matched by rhythm'}. ${weak ? 'The match is weak, so check it by ear.' : `Moved to ${(Math.max(0, start) / sr).toFixed(3)} s.`}`, weak ? 'error' : 'info', { label: 'Undo', run: undo });
   } catch (e) { fail(e); }
 }
 
