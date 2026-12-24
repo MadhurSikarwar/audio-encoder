@@ -18,10 +18,11 @@ inline void check (bool ok, const char* expr, const char* file, int line, const 
 }
 inline int runAll (const juce::String& filter)
 {
-    int run = 0, bad = 0;
+    // "2/4" runs the second of four equal parts, so that parts can run side by side. Anything else picks tests by name.
+    int run = 0, bad = 0, at = 0; const int parts = filter.containsOnly ("0123456789/") ? filter.fromFirstOccurrenceOf ("/", false, false).getIntValue() : 0, part = filter.getIntValue();
     for (auto& c : cases())
     {
-        if (! juce::String (c.name).containsIgnoreCase (filter)) continue;
+        if (parts > 0 ? at++ % parts != part - 1 : ! juce::String (c.name).containsIgnoreCase (filter)) continue;
         const int before = failures; const auto t = std::chrono::steady_clock::now(); ++run;
         try { c.run(); } catch (const std::exception& e) { ++failures; std::cout << "    threw: " << e.what() << std::endl; }
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds> (std::chrono::steady_clock::now() - t).count();

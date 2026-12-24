@@ -56,7 +56,8 @@ TEST ("bypass and original are exact copies of the input in time")
 {
     const auto s = makeSource (SR, 2, noise()); for (auto& f : allSpecs())
     {
-        if (f.type == FxType::plugin) continue; auto e = makeEffect (f.type); e.bypass = true; Project p; auto t = trackOf (s); t.effects = { e }; const auto id = p.add (t).id; const auto a = bounce (p, 0, SR); p.edit (id)->effects[0].bypass = false; const auto b = bounce (p, 0, SR, "master", true); Project d; d.add (trackOf (s)); const auto r = bounce (d, 0, SR);
+        if (f.type == FxType::plugin || f.type == FxType::synth || f.type == FxType::sampler) continue; // instruments have no original to compare with
+        auto e = makeEffect (f.type); e.bypass = true; Project p; auto t = trackOf (s); t.effects = { e }; const auto id = p.add (t).id; const auto a = bounce (p, 0, SR); p.edit (id)->effects[0].bypass = false; const auto b = bounce (p, 0, SR, "master", true); Project d; d.add (trackOf (s)); const auto r = bounce (d, 0, SR);
         float worst = 0; for (size_t i = 0; i < r.x.size(); ++i) worst = std::max ({ worst, std::abs (a.x[i] - r.x[i]), std::abs (b.x[i] - r.x[i]) }); yosegi::test::check (worst < 1e-6f, f.key, __FILE__, __LINE__, std::to_string (worst));
     }
 }
