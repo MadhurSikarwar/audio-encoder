@@ -72,6 +72,7 @@ export function initAudio(): void {
 
 export async function play(from = playhead()): Promise<void> {
   await ensure(); if (ctx!.state !== 'running') await ctx!.resume();
+  const { loop } = S().project; if (loop.enabled && loop.end > loop.start && (from < loop.start || from >= loop.end)) from = loop.start;
   live.pos = from; set({ preview: null }); send({ type: 'play', pos: Math.round(from) }); set({ playing: true });
 }
 export function stop(pos?: number): void { send({ type: 'stop', pos: pos === undefined ? undefined : Math.round(pos) }); if (pos !== undefined && !live.playing) live.pos = pos; }
