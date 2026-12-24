@@ -57,6 +57,12 @@ target_link_libraries(Yosegi PRIVATE yosegi_app)
 target_compile_definitions(Yosegi PRIVATE YOSEGI_VERSION="${PROJECT_VERSION}")
 add_custom_command(TARGET Yosegi POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/helper $<TARGET_FILE_DIR:Yosegi>/helper)
 
+# The installer. scripts/package.ps1 adds the program itself to its end.
+juce_add_gui_app(YosegiSetup PRODUCT_NAME "YosegiSetup" COMPANY_NAME "Yosegi" VERSION ${PROJECT_VERSION} ICON_BIG assets/icon.png)
+target_sources(YosegiSetup PRIVATE src/setup/Setup.cpp)
+target_link_libraries(YosegiSetup PRIVATE yosegi_app)
+target_compile_definitions(YosegiSetup PRIVATE YOSEGI_VERSION="${PROJECT_VERSION}")
+
 file(GLOB TEST_SOURCES CONFIGURE_DEPENDS tests/*.cpp)
 juce_add_console_app(yosegi_tests PRODUCT_NAME yosegi_tests)
 target_sources(yosegi_tests PRIVATE ${TEST_SOURCES})
