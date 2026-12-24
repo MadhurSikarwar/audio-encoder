@@ -109,6 +109,7 @@ void Effect::set (const char* key, double v) { const int i = paramIndex (type, k
 
 const char* bandLabel (BandType t) { static const char* n[] { "Bell", "Low shelf", "High shelf", "High-pass", "Low-pass", "Band-pass", "Band-stop", "Notch" }; return n[(int) t]; }
 
+const char* channelLabel (int c) { static const char* n[] { "Both", "Mid", "Side", "Left", "Right" }; return n[juce::jlimit (0, 4, c)]; }
 Band makeBand (BandType type, double freq, double gain, double q)
 {
     static std::atomic<int> next { 1 };
@@ -132,7 +133,7 @@ Effect makeEffect (FxType type, std::initializer_list<std::pair<const char*, dou
 
 std::vector<Effect> cloneEffects (std::vector<Effect> fx)
 {
-    for (auto& e : fx) { e.id = newId(); for (auto& b : e.bands) b = [&] { auto n = makeBand (b.type, b.freq, b.gain, b.q); n.slope = b.slope; n.on = b.on; return n; }(); }
+    for (auto& e : fx) { e.id = newId(); for (auto& b : e.bands) b.id = makeBand (b.type, b.freq).id; }
     return fx;
 }
 

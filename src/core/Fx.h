@@ -30,6 +30,8 @@ public:
     /** Parameters of hosted plugins, all from 0 to 1. Built-in effects are automated through update. */
     virtual void automate (int /*index*/, double /*value*/) {}
     virtual int paramCount() const { return 0; }
+    /** How far a dynamic EQ band has moved, in dB, for the interface. */
+    virtual float bandMove (int /*band*/) const { return 0; }
     virtual String paramName (int) const { return {}; }
     virtual double paramValue (int) const { return 0; }
     std::atomic<float> reduction { 0 }; // dB, for meters

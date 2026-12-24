@@ -72,3 +72,16 @@ TEST ("a damaged file with circular routing still opens")
 {
     Project p; auto a = makeTrack ("a", 0, Track::Kind::bus), b = makeTrack ("b", 1, Track::Kind::bus); a.output = b.id; b.output = a.id; p.add (a); p.add (b); const auto q = projectFrom (juce::JSON::parse (juce::JSON::toString (toVar (p)))); CHECK (q.tracks[0]->output.isEmpty() != q.tracks[1]->output.isEmpty()); bounce (q, 0, 1000);
 }
+TEST ("an EQ band can work on the middle, the sides or one channel alone")
+{
+    const auto both = makeSource (SR, 2, tone (1000, 0.1)), apart = makeSource (SR, 2, [] (int64 i, int c) { return (c ? -1.f : 1.f) * 0.1f * (float) std::sin (2 * pi * 1000 * (double) i / SR); }); auto band = [] (int channel) { auto b = makeBand (BandType::bell, 1000, 6); b.channel = channel; return makeEffect (FxType::eq, {}, { b }); }; auto level = [] (const Effect& e, const Source& s, int c) { return through (e, s).toneDb (1000, SR / 2, SR, c) + 20; };
+    CHECK_NEAR (level (band (1), both, 0), 6, 0.05); CHECK_NEAR (level (band (1), apart, 0), 0, 0.01); CHECK_NEAR (level (band (2), both, 1), 0, 0.01); CHECK_NEAR (level (band (2), apart, 1), 6, 0.05); CHECK_NEAR (level (band (3), both, 0), 6, 0.05); CHECK_NEAR (level (band (3), both, 1), 0, 0.01); CHECK_NEAR (level (band (4), both, 1), 6, 0.05);
+}
+TEST ("a dynamic EQ band moves only while its own range is loud")
+{
+    auto make = [] (double move) { auto b = makeBand (BandType::bell, 3000, 0, 2); b.move = move; b.threshold = -30; return makeEffect (FxType::eq, {}, { b }); };
+    for (auto [in, want] : { std::pair { -40.0, 0.0 }, { -26.0, -3.0 }, { -10.0, -6.0 } }) CHECK_NEAR (through (make (-6), makeSource (SR, 1, tone (3000, dbToGain (in)))).toneDb (3000, SR / 2, SR) - in, want, 0.35);
+    CHECK_NEAR (through (make (6), makeSource (SR, 1, tone (3000, 0.3))).toneDb (3000, SR / 2, SR) - gainToDb (0.3), 6, 0.1); CHECK_NEAR (through (make (-6), makeSource (SR, 1, tone (200, 0.7))).toneDb (200, SR / 2, SR) - gainToDb (0.7), 0, 0.1); // loud bass does not move a band at 3 kHz
+    // It opens again after the loud moment.
+    const auto a = through (make (-12), makeSource (SR * 2, 1, [] (int64 i, int) { return (i < SR ? 0.5f : 0.01f) * (float) std::sin (2 * pi * 3000 * (double) i / SR); })); CHECK_NEAR (a.toneDb (3000, SR * 7 / 4, SR * 2), -40, 0.2);
+}

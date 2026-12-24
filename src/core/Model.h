@@ -72,6 +72,8 @@ struct Band
     double freq = 1000, gain = 0, q = 1;
     int slope = 24; // dB per octave, pass filters only
     bool on = true;
+    int channel = 0; // 0 both, 1 middle, 2 sides, 3 left, 4 right
+    double move = 0, threshold = -30; // a dynamic band shifts its gain by up to `move` dB while its own range is louder than the threshold
 };
 
 struct Effect
@@ -178,6 +180,7 @@ const FxSpec& spec (FxType);
 const std::vector<FxSpec>& allSpecs();
 
 const char* bandLabel (BandType);
+const char* channelLabel (int channel);
 inline bool hasGain (BandType t) { return t == BandType::bell || t == BandType::lowShelf || t == BandType::highShelf; }
 Band makeBand (BandType, double freq, double gain = 0, double q = 0);
 Effect makeEffect (FxType, std::initializer_list<std::pair<const char*, double>> params = {}, std::vector<Band> bands = {});

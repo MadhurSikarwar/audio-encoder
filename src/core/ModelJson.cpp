@@ -24,7 +24,7 @@ var toVar (const Effect& e)
 {
     Obj p; for (size_t i = 0; i < e.params.size(); ++i) p (spec (e.type).params[i].key, e.params[i]);
     Obj o; o ("id", e.id) ("type", String (spec (e.type).key)) ("bypass", e.bypass) ("params", (var) p);
-    if (! e.bands.empty()) o ("bands", list (e.bands, [] (auto& b) -> var { return Obj() ("type", (int) b.type) ("freq", b.freq) ("gain", b.gain) ("q", b.q) ("slope", b.slope) ("on", b.on); }));
+    if (! e.bands.empty()) o ("bands", list (e.bands, [] (auto& b) -> var { return Obj() ("type", (int) b.type) ("freq", b.freq) ("gain", b.gain) ("q", b.q) ("slope", b.slope) ("on", b.on) ("channel", b.channel) ("move", b.move) ("threshold", b.threshold); }));
     if (e.noise) o ("noise", juce::Base64::toBase64 (e.noise->data(), e.noise->size() * sizeof (float)));
     if (e.type == FxType::plugin) o ("pluginName", e.pluginName) ("plugin", e.plugin) ("state", e.state);
     if (e.sidechain.isNotEmpty()) o ("sidechain", e.sidechain);
@@ -42,7 +42,7 @@ std::optional<Effect> effect (const var& v)
         if (auto* b = v["bands"].getArray())
         {
             e.bands.clear();
-            for (auto& x : *b) { auto n = makeBand (pick (x["type"], BandType::notch), juce::jlimit (10.0, 96000.0, num (x, "freq", 1000)), juce::jlimit (-36.0, 36.0, num (x, "gain", 0)), juce::jlimit (0.05, 60.0, num (x, "q", 1))); n.slope = (int) num (x, "slope", 24); n.on = flag (x, "on", true); e.bands.push_back (n); }
+            for (auto& x : *b) { auto n = makeBand (pick (x["type"], BandType::notch), juce::jlimit (10.0, 96000.0, num (x, "freq", 1000)), juce::jlimit (-36.0, 36.0, num (x, "gain", 0)), juce::jlimit (0.05, 60.0, num (x, "q", 1))); n.slope = (int) num (x, "slope", 24); n.on = flag (x, "on", true); n.channel = juce::jlimit (0, 4, (int) num (x, "channel", 0)); n.move = juce::jlimit (-24.0, 24.0, num (x, "move", 0)); n.threshold = juce::jlimit (-90.0, 0.0, num (x, "threshold", -30)); e.bands.push_back (n); }
         }
         if (juce::MemoryOutputStream m; v["noise"].isString() && juce::Base64::convertFromBase64 (m, v["noise"].toString()))
         { auto* f = static_cast<const float*> (m.getData()); e.noise = std::make_shared<const std::vector<float>> (f, f + m.getDataSize() / sizeof (float)); }

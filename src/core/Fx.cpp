@@ -35,6 +35,7 @@ public:
         for (auto& s : states) if (s.id && ! std::any_of (fx.bands.begin(), fx.bands.begin() + fx.numBands, [&] (auto& b) { return b.id == s.id; })) s.id = 0;
     }
     void reset() override { for (auto& s : states) s.id = 0; out.snap(); }
+    float bandMove (int i) const override { return i >= 0 && i < maxBands ? moves[(size_t) i].load() : 0.f; }
     void process (float* L, float* R, int n, const float*, const float*) override
     {
         const double k = std::exp (-n / (0.015 * sr));
@@ -43,26 +44,46 @@ public:
             const auto& b = fx.bands[(size_t) i]; auto it = std::find_if (states.begin(), states.end(), [&] (auto& s) { return s.id == b.id; });
             State* s = it == states.end() ? nullptr : &*it; const double gain = b.on ? b.gain : 0;
             // A band that is switched off glides to flat before it stops running.
-            if (! b.on && (! hasGain (b.type) || s == nullptr || std::abs (s->gain) < 0.01)) { if (s) s->id = 0; continue; }
+            if (! b.on && (! hasGain (b.type) || s == nullptr || std::abs (s->gain) < 0.01)) { if (s) s->id = 0; moves[(size_t) i] = 0; continue; }
             bool dirty = false;
-            if (s == nullptr || s->type != b.type || s->slope != b.slope)
+            if (s == nullptr || s->type != b.type || s->slope != b.slope || s->channel != b.channel)
             {
                 if (s == nullptr) { s = &*std::find_if (states.begin(), states.end(), [] (auto& q) { return q.id == 0; }); s->gain = gain; }
-                s->id = b.id; s->type = b.type; s->slope = b.slope; s->freq = b.freq; s->q = b.q; for (auto& q : s->run) q.reset(); dirty = true;
+                s->id = b.id; s->type = b.type; s->slope = b.slope; s->channel = b.channel; s->env = 0; s->moved = 0; for (auto& q : s->ears) q.reset(); s->freq = b.freq; s->q = b.q; for (auto& q : s->run) q.reset(); dirty = true;
             }
             if (s->freq != b.freq || s->gain != gain || s->q != b.q)
             {
                 auto glide = [k] (double v, double to, double eps) { return std::abs (v / to - 1) < eps ? to : to * std::pow (v / to, k); };
                 s->freq = glide (s->freq, b.freq, 1e-4); s->q = glide (s->q, b.q, 1e-3); s->gain = std::abs (s->gain - gain) < 1e-3 ? gain : gain + (s->gain - gain) * k; dirty = true;
             }
-            if (dirty) { const auto c = designBand (b.type, s->freq, s->gain, s->q, b.slope, sr); s->count = c.count; for (int j = 0; j < c.count; ++j) s->run[(size_t) j].set (c.c.data() + 5 * j); }
-            for (int j = 0; j < s->count; ++j) s->run[(size_t) j].process (L, R, n);
+            // A band can work on the middle, the sides or one channel. Its filter then sees that signal, and silence as its second channel.
+            float A[kBlock], B[kBlock], other[kBlock]; float *x = L, *y = R;
+            if (b.channel) { x = A; y = B; std::fill_n (B, n, 0.f); for (int j = 0; j < n; ++j) switch (b.channel) { case 1: A[j] = (L[j] + R[j]) * 0.5f; other[j] = (L[j] - R[j]) * 0.5f; break; case 2: A[j] = (L[j] - R[j]) * 0.5f; other[j] = (L[j] + R[j]) * 0.5f; break; case 3: A[j] = L[j]; break; default: A[j] = R[j]; } }
+            const bool dynamic = b.on && b.move != 0 && hasGain (b.type); auto design = [&] (double g) { const auto c = designBand (b.type, s->freq, g, s->q, b.slope, sr); s->count = c.count; for (int j = 0; j < c.count; ++j) s->run[(size_t) j].set (c.c.data() + 5 * j); };
+            if (! dynamic) { if (dirty || s->moved != 0) design (s->gain); s->moved = 0; for (int j = 0; j < s->count; ++j) s->run[(size_t) j].process (x, y, n); }
+            else
+            {
+                // The band listens to its own range only. Above the threshold its gain moves by three quarters of the excess, up to the limit.
+                if (dirty || s->moved == 0) { const auto c = b.type == BandType::bell ? designBand (BandType::bandPass, s->freq, 0, std::max (0.3, s->q), 12, sr) : pass (b.type == BandType::lowShelf ? BandType::lowPass : BandType::highPass, s->freq, sr); for (int j = 0; j < 2; ++j) s->ears[(size_t) j].set (j < c.count ? c.c.data() + 5 * j : unity); }
+                const double up = pole (0.0003, sr), down = pole (0.12, sr), rise = std::exp (-32 / (0.004 * sr));
+                for (int at = 0; at < n; at += 32)
+                {
+                    const int m = std::min (32, n - at);
+                    for (int j = at; j < at + m; ++j) { const double p = std::abs (s->ears[1].left (s->ears[0].left (x[j]))), q = b.channel ? 0 : std::abs (s->ears[1].right (s->ears[0].right (y[j]))), v = std::max (p, q); s->env = v + (s->env - v) * (v > s->env ? up : down); }
+                    const double over = std::max (0.0, gainToDb (s->env) - b.threshold) * 0.75, goal = std::copysign (std::min (std::abs (b.move), over), b.move), to = std::abs (goal) > std::abs (s->moved) ? goal + (s->moved - goal) * rise : goal; if (dirty || std::abs (to - s->moved) > 0.005 || s->moved == 0) { design (s->gain + to); s->moved = to == 0 ? 1e-9 : to; dirty = false; }
+                    for (int j = 0; j < s->count; ++j) s->run[(size_t) j].process (x + at, y + at, m);
+                }
+                s->env = flush (s->env);
+            }
+            moves[(size_t) i] = (float) s->moved;
+            if (b.channel) for (int j = 0; j < n; ++j) switch (b.channel) { case 1: L[j] = A[j] + other[j]; R[j] = A[j] - other[j]; break; case 2: L[j] = other[j] + A[j]; R[j] = other[j] - A[j]; break; case 3: L[j] = A[j]; break; default: R[j] = A[j]; }
         }
         applyGain (out, L, R, n, sr);
     }
 
 private:
-    struct State { int id = 0, slope = 0, count = 0; BandType type {}; double freq = 0, gain = 0, q = 0; std::array<Biquad, 4> run; };
+    struct State { int id = 0, slope = 0, count = 0, channel = 0; BandType type {}; double freq = 0, gain = 0, q = 0, env = 0, moved = 0; std::array<Biquad, 4> run; std::array<Biquad, 2> ears; };
+    static constexpr double unity[] { 1, 0, 0, 0, 0 }; std::array<std::atomic<float>, maxBands> moves {};
     double sr; FxParams fx; std::array<State, maxBands + 1> states; Smooth out { 1 };
 };
 
