@@ -11,6 +11,15 @@ std::optional<Clip> splitClip (Clip&, int64 at);
     A clip that lies inside another is layered on top of it and keeps its own fades. */
 std::vector<Clip> playedClips (const Track&, bool crossfade);
 
+/** The clip showing another of its takes. `from` and `to` are the lengths of the rendered sources of the old and new take. */
+Clip withTake (const Clip&, int index, const Source& wet, const Source& dry);
+
+/** Audio that has just been recorded. `start` is the timeline frame of its first sample. */
+struct Recorded { String trackId; Media media; int64 start = 0; int64 punchIn = 0, punchOut = 0, loopStart = 0, loopEnd = 0; int sampleRate = 48000; };
+/** Puts a recording on its track and returns the id of its clip. Passes of a loop become takes. What was there before is replaced,
+    and kept as a take when it covered the same stretch. */
+String placeRecording (Project&, const Recorded&);
+
 /** Removes clips and moves what follows on the same tracks to the left, closing the gaps. */
 void removeAndClose (Project&, const std::vector<String>& clipIds);
 

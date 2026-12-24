@@ -52,19 +52,24 @@ std::optional<Effect> effect (const var& v)
     return {};
 }
 
+var toVar (const std::vector<SpectralEdit>& v) { return list (v, [] (auto& e) -> var { return Obj() ("id", e.id) ("start", e.start) ("end", e.end) ("low", e.low) ("high", e.high) ("gainDb", e.gainDb) ("fft", e.fftSize); }); }
+std::vector<SpectralEdit> editsFrom (const var& v) { std::vector<SpectralEdit> r; if (auto* a = v.getArray()) for (auto& e : *a) r.push_back ({ e["id"].toString(), frames (e, "start"), frames (e, "end"), num (e, "low", 0), num (e, "high", 0), num (e, "gainDb", 0), (int) num (e, "fft", 2048) }); return r; }
+
 var toVar (const Clip& c)
 {
-    return Obj() ("id", c.id) ("name", c.name) ("mediaId", c.mediaId) ("start", c.start) ("offset", c.offset) ("length", c.length) ("fadeIn", c.fadeIn) ("fadeOut", c.fadeOut) ("gainDb", c.gainDb)
+    Obj o; o ("id", c.id) ("name", c.name) ("mediaId", c.mediaId) ("start", c.start) ("offset", c.offset) ("length", c.length) ("fadeIn", c.fadeIn) ("fadeOut", c.fadeOut) ("gainDb", c.gainDb)
         ("curve", (int) c.curve) ("reversed", c.reversed) ("speed", c.speed) ("semitones", c.semitones) ("keepPitch", c.keepPitch) ("source", toVar (c.source)) ("dry", toVar (c.dry))
-        ("edits", list (c.edits, [] (auto& e) -> var { return Obj() ("id", e.id) ("start", e.start) ("end", e.end) ("low", e.low) ("high", e.high) ("gainDb", e.gainDb) ("fft", e.fftSize); }));
+        ("edits", toVar (c.edits));
+    if (! c.takes.empty()) o ("takes", list (c.takes, [] (auto& t) -> var { return Obj() ("mediaId", t.mediaId) ("name", t.name) ("shift", t.shift) ("edits", toVar (t.edits)); })) ("take", c.take);
+    return o;
 }
 
 Clip clip (const var& v)
 {
-    Clip c; c.id = v["id"].toString(); c.name = v["name"].toString(); c.mediaId = v["mediaId"].toString(); c.start = frames (v, "start"); c.offset = frames (v, "offset"); c.length = frames (v, "length");
+    Clip c; c.id = v["id"].toString(); c.name = v["name"].toString(); c.mediaId = v["mediaId"].toString(); c.start = frames (v, "start"); c.offset = (int64) v["offset"]; c.length = frames (v, "length");
     c.fadeIn = std::min (c.length, frames (v, "fadeIn")); c.fadeOut = std::min (c.length - c.fadeIn, frames (v, "fadeOut")); c.gainDb = num (v, "gainDb", 0); c.curve = pick (v["curve"], FadeCurve::smooth, FadeCurve::equalPower); c.reversed = flag (v, "reversed");
     c.speed = juce::jlimit (0.25, 4.0, num (v, "speed", 1)); c.semitones = juce::jlimit (-24.0, 24.0, num (v, "semitones", 0)); c.keepPitch = flag (v, "keepPitch", true); c.source = source (v["source"]); c.dry = source (v["dry"]);
-    if (auto* a = v["edits"].getArray()) for (auto& e : *a) c.edits.push_back ({ e["id"].toString(), frames (e, "start"), frames (e, "end"), num (e, "low", 0), num (e, "high", 0), num (e, "gainDb", 0), (int) num (e, "fft", 2048) });
+    c.edits = editsFrom (v["edits"]); if (auto* a = v["takes"].getArray(); a && a->size() > 1) { for (auto& t : *a) c.takes.push_back ({ t["mediaId"].toString(), t["name"].toString(), (int64) t["shift"], editsFrom (t["edits"]) }); c.take = juce::jlimit (0, (int) c.takes.size() - 1, (int) num (v, "take", 0)); }
     return c;
 }
 

@@ -42,6 +42,9 @@ struct SpectralEdit
 
 enum class FadeCurve { linear, equalPower, smooth };
 
+/** One recording of a moment that was recorded more than once. `shift` is its position relative to the other takes, in media frames. */
+struct Take { String mediaId, name; int64 shift = 0; std::vector<SpectralEdit> edits; bool operator== (const Take&) const = default; };
+
 struct Clip
 {
     String id, name, mediaId;
@@ -52,6 +55,8 @@ struct Clip
     double speed = 1, semitones = 0;
     bool keepPitch = true;
     std::vector<SpectralEdit> edits;
+    std::vector<Take> takes; // empty, or every take including the one in use
+    int take = 0;
     Source source; // rendered with speed, pitch, reverse and spectral edits
     Source dry;    // same timing without spectral edits, for A/B
     int64 end() const { return start + length; }
