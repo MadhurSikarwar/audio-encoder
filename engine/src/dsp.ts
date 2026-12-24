@@ -104,7 +104,9 @@ export class FFT {
   }
 }
 
-/** 4x windowed-sinc interpolator used for inter-sample peak estimation (BS.1770 style). */
+const bessel0 = (x: number): number => { let s = 1, t = 1; for (let k = 1; k < 25; k++) { t *= (x / (2 * k)) ** 2; s += t; } return s; };
+
+/** 4x Kaiser-windowed sinc interpolator used for inter-sample peak estimation (BS.1770 style). */
 export class TruePeakDetector {
   static readonly TAPS = 16;
   /** Group delay of the interpolator in samples. */
@@ -120,7 +122,7 @@ export class TruePeakDetector {
         const h = new Float64Array(T); let sum = 0;
         for (let k = 0; k < T; k++) {
           const x = k - T / 2 + p / 4;
-          const w = 0.5 + 0.5 * Math.cos((Math.PI * x) / (T / 2));
+          const w = bessel0(4 * Math.sqrt(Math.max(0, 1 - (x / (T / 2)) ** 2)));
           h[k] = (Math.abs(x) < 1e-9 ? 1 : Math.sin(Math.PI * x) / (Math.PI * x)) * w; sum += h[k];
         }
         for (let k = 0; k < T; k++) h[k] /= sum;
