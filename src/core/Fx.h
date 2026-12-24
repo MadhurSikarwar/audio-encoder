@@ -1,0 +1,38 @@
+#pragma once
+#include "Dsp.h"
+#include "Model.h"
+
+namespace sg
+{
+constexpr int maxBands = 24, denoiseFft = 2048;
+
+/** Settings in a form the audio thread can copy without allocating. */
+struct FxParams
+{
+    std::array<double, 12> p {};
+    std::array<Band, maxBands> bands {};
+    int numBands = 0;
+    std::shared_ptr<const std::vector<double>> noise; // power per bin
+    FxParams() = default;
+    explicit FxParams (const Effect&);
+};
+
+/** One effect. Constructed off the audio thread; update, process and reset never allocate. */
+class Processor
+{
+public:
+    virtual ~Processor() = default;
+    virtual void update (const FxParams&) = 0;
+    /** scL and scR feed the detector of dynamics effects; they are the input itself without a sidechain. */
+    virtual void process (float* L, float* R, int n, const float* scL, const float* scR) = 0;
+    virtual void reset() = 0;
+    virtual int latency() const { return 0; }
+    std::atomic<float> reduction { 0 }; // dB, for meters
+};
+
+/** Null for hosted plugins, which the plugin host creates. */
+std::unique_ptr<Processor> makeProcessor (FxType, double sr);
+
+/** Noise power per bin in dB. With `quietest`, only the lowest tenth of frames counts. Throws when there is nothing to learn. */
+std::vector<float> learnNoise (const float* L, const float* R, int64 frames, bool quietest);
+} // namespace sg
