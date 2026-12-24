@@ -1,15 +1,17 @@
 #pragma once
+#include "Inlay.h"
 #include "core/Dsp.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <juce_gui_extra/juce_gui_extra.h>
 
-/** Colours, type and drawing shared by every panel: iron surfaces, drumhead-coloured text, brass only for what is active. */
+/** Colours, type and controls shared by every panel. The ornament itself is in Inlay.h. */
 namespace yosegi::ui
 {
 namespace col
 {
-inline const juce::Colour well { 0xff15181a }, base { 0xff1e2225 }, raised { 0xff282d31 }, hover { 0xff333a3f }, line { 0xff353c41 }, edge { 0xff0e1011 }, skin { 0xffe6dfcf }, text { 0xffc5c4bb }, dim { 0xff92958f }, faint { 0xff6d726f },
-    brass { 0xffd6ae5c }, brassDeep { 0xff7d6332 }, red { 0xffd9604a }, green { 0xff78ad84 }, blue { 0xff6d8f9c }, ink { 0xff191409 };
+/** Black lacquer in four depths, pale wood for text, gold wood for values, vermilion lacquer for the one thing to press. */
+inline const juce::Colour well { 0xff120b09 }, base { 0xff1b1310 }, raised { 0xff2d211b }, hover { 0xff403026 }, line { 0xff4c392d }, frame { 0xff80634e }, edge { 0xff0a0605 }, skin { 0xfffbeccb }, text { 0xffdfcfb0 }, dim { 0xffb8a285 }, faint { 0xff84705b },
+    brass { 0xffecae2e }, brassDeep { 0xff8a5f1c }, red { 0xffd8432b }, lacquer { 0xffc4321d }, orange { 0xffe97b2a }, green { 0xff9fb03c }, blue { 0xff3aa59b }, ink { 0xff1a0d0a };
 }
 
 enum Weight { regular, medium, semibold };
@@ -29,7 +31,7 @@ public:
     void paintButton (juce::Graphics&, bool over, bool down) override;
     int idealWidth() const { return icon != Icon::none ? 26 : textWidth (getButtonText(), type()) + 20; }
     juce::Button* on (bool state) { setToggleState (state, juce::dontSendNotification); return this; }
-    Icon icon = Icon::none; Style style; juce::Colour onColour = col::brass;
+    Icon icon = Icon::none; Style style; juce::Colour onColour = col::skin; bool first = false, last = false; // ends of a row of segments stay straight
 };
 
 /** A number that can be typed. Accepts units, and k for thousands. */
@@ -58,7 +60,7 @@ public:
     void show (double v) { if (! isMouseButtonDown()) setValue (v, juce::dontSendNotification); }
     /** Called with the new value and a key that is the same for the whole gesture. */
     std::function<void (double, const juce::String& gesture)> onEdit;
-    Kind kind; double zero = 0;
+    Kind kind; double zero = 0; juce::Colour wood = col::brass;
 
 private:
     int gesture = 0; void startedDragging() override; void valueChanged() override; void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
