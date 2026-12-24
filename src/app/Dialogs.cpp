@@ -111,6 +111,36 @@ private:
 };
 
 /* ---------- separation ---------- */
+/* ---------- extras ---------- */
+/** FFmpeg and Demucs are programs of their own. This installs them on request and says how they are. */
+class ExtrasDialog : public DialogBody
+{
+public:
+    explicit ExtrasDialog (Session& x) : s (x)
+    {
+        title = "Set up extras"; wantWidth = 560; wantHeight = 250; for (size_t i = 0; i < 2; ++i) { auto& q = part[i]; addAndMakeVisible (q.go); q.go.setEnabled (false); q.go.onClick = [this, i] { run (i); }; } button ("Close", [this] { close(); }); look();
+    }
+    void paint (Graphics& g) override
+    {
+        const char* names[] { "FFmpeg", "Vocal and instrument separation" }; const char* what[] { "Opens and saves audio files. Yosegi cannot import or export without it.", "Demucs with PyTorch and Python. Needs up to 6 GB of space and a good connection." };
+        for (size_t i = 0; i < 2; ++i) { auto r = row (i); const auto& q = part[i]; g.setColour (q.ready ? col::green : q.busy ? col::brass : col::faint); const juce::Point<float> c ((float) r.getX() + 9, (float) r.getY() + 13); if (q.ready || q.busy) g.fillPath (hexagon (c, 8)); else g.strokePath (hexagon (c, 7), juce::PathStrokeType (1.8f)); r.removeFromLeft (28); g.setColour (col::skin); g.setFont (type (14.5f, semibold)); g.drawText (names[i], r.removeFromTop (24).withTrimmedRight (120), Just::centredLeft); g.setColour (q.failed ? col::red.brighter (0.35f) : col::dim); g.setFont (type()); g.drawFittedText (q.note.isNotEmpty() ? q.note : String (what[i]), r.removeFromTop (38).withTrimmedRight (120), Just::topLeft, 2, 1.f); }
+    }
+    void resized() override { for (size_t i = 0; i < 2; ++i) part[i].go.setBounds (row (i).removeFromRight (104).withHeight (28).translated (0, 6)); }
+
+private:
+    struct Part { ui::Button go { "Install" }; bool ready = false, busy = false, failed = false; String note; }; std::array<Part, 2> part; Session& s; juce::Rectangle<int> row (size_t i) const { return getLocalBounds().withTrimmedTop (16 + (int) i * 84).withHeight (70); }
+    void look()
+    {
+        s.jobs.start ("Check extras", [] (const Job&) { bool f = true; try { toolPath ("ffmpeg"); toolPath ("ffprobe"); } catch (const std::exception&) { f = false; } return std::pair (f, separationSupport()); }, [w = SafePointer<ExtrasDialog> (this)] (const std::pair<bool, SeparationSupport>& r)
+        { if (! w) return; const bool ok[] { r.first, r.second.ready }; for (size_t i = 0; i < 2; ++i) { auto& q = w->part[i]; q.ready = ok[i]; if (ok[i]) { q.failed = false; q.note = i ? (r.second.gpu.isNotEmpty() ? "Ready, on " + r.second.gpu : String ("Ready, on the processor. A recent NVIDIA card would be many times faster.")) : String ("Ready"); } q.go.setButtonText (ok[i] ? "Installed" : "Install"); q.go.setEnabled (! ok[i] && ! q.busy); } w->repaint(); });
+    }
+    void run (size_t i)
+    {
+        auto& q = part[i]; q.busy = true; q.failed = false; q.note = "Starting..."; q.go.setEnabled (false); repaint(); juce::StringArray cmd { "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", helperFile ("setup.ps1").getFullPathName(), "-Part", i ? "separation" : "ffmpeg" }; auto say_ = [w = SafePointer<ExtrasDialog> (this), i] (const String& l) { juce::MessageManager::callAsync ([w, i, l] { if (w && w->part[i].busy) { w->part[i].note = l; w->repaint(); } }); };
+        s.jobs.start (i ? "Set up separation" : "Install FFmpeg", [cmd, say_] (const Job& j) { String last; runTool (cmd, j, [&] (const String& l) { if (l.trim().isEmpty()) return; last = l.trim(); j.update (0.5, last); say_ (last); }); return last; }, [w = SafePointer<ExtrasDialog> (this), i, &x = s] (const String& last) { x.say (last); if (w) { w->part[i].busy = false; w->look(); } }, Jobs::heavy, [w = SafePointer<ExtrasDialog> (this), i] (const String& e) { if (! w) return; auto& p = w->part[i]; p.busy = false; p.failed = e.isNotEmpty(); p.note = e.isEmpty() ? String ("Stopped") : e; p.go.setEnabled (true); w->repaint(); });
+    }
+};
+
 class SeparateDialog : public DialogBody
 {
 public:
@@ -118,15 +148,15 @@ public:
     {
         opt.mediaId = id; title = "Separate " + s.project().media.at (id).name; wantWidth = 560; wantHeight = 372; for (auto& m : separationModels()) { auto* b = models.add (new juce::ToggleButton (m.label)); b->setRadioGroupId (7); b->onClick = [this, k = String (m.key)] { opt.model = k; repaint(); }; b->setToggleState (opt.model == m.key, juce::dontSendNotification); addAndMakeVisible (b); }
         for (auto* c : std::initializer_list<juce::Component*> { &device, &passes, &place, &drums, &note, &problem }) addAndMakeVisible (c); passes.setItems ({ "1, fastest", "2 averaged, twice as long", "4 averaged, four times as long" }); passes.show (0); passes.onChange = [this] { opt.passes = 1 << passes.index(); }; bool used = false; for (auto& t : s.project().tracks) for (auto& c : t->clips) used |= c.mediaId == id; place.setButtonText (used ? "Put stems on new tracks and mute the original" : "Put stems on new tracks"); place.setToggleState (true, juce::dontSendNotification); place.onClick = [this] { opt.place = place.getToggleState(); drums.setVisible (opt.place); }; drums.labelWidth = 100; drums.show (0); drums.onEdit = [this] (double v, const String&) { opt.drumsDb = v; };
-        go = button ("Separate", [this] { s.separate (opt); close(); }, ui::Button::Style::primary); button ("Cancel", [this] { close(); }); go->setEnabled (false); problem.set ("Checking the graphics card and models..."); device.setItems ({ "Checking..." }); device.show (0);
-        s.jobs.start ("Check separation", [] (const Job&) { return separationSupport(); }, [w = SafePointer<SeparateDialog> (this)] (const SeparationSupport& r) { if (! w) return; w->gpu = r.gpu.isNotEmpty(); w->problem.colour = col::red; w->problem.set (r.problem); w->go->setEnabled (r.ready); w->device.setItems (w->gpu ? juce::StringArray { "Graphics card, " + r.gpu, "Processor" } : juce::StringArray { "Processor (no CUDA graphics card found)" }); w->device.show (0); w->device.onChange = [w] { w->opt.device = ! w->gpu ? Device::cpu : w->device.index() ? Device::cpu : Device::gpu; }; });
+        go = button ("Separate", [this] { s.separate (opt); close(); }, ui::Button::Style::primary); button ("Cancel", [this] { close(); }); fix = button ("Set it up", [&q = s] { juce::MessageManager::callAsync ([&q] { q.openDialog ("extras", {}); }); }); fix->setVisible (false); go->setEnabled (false); problem.set ("Checking the graphics card and models..."); device.setItems ({ "Checking..." }); device.show (0);
+        s.jobs.start ("Check separation", [] (const Job&) { return separationSupport(); }, [w = SafePointer<SeparateDialog> (this)] (const SeparationSupport& r) { if (! w) return; w->gpu = r.gpu.isNotEmpty(); w->problem.colour = col::red; w->problem.set (r.problem); w->go->setEnabled (r.ready); w->fix->setVisible (! r.ready); w->device.setItems (w->gpu ? juce::StringArray { "Graphics card, " + r.gpu, "Processor" } : juce::StringArray { "Processor (no CUDA graphics card found)" }); w->device.show (0); w->device.onChange = [w] { w->opt.device = ! w->gpu ? Device::cpu : w->device.index() ? Device::cpu : Device::gpu; }; });
     }
     SeparateOptions opt; bool ready() const { return go->isEnabled(); }
     void resized() override { auto r = getLocalBounds().withTrimmedTop (10); rows.clear(); for (auto* b : models) { auto q = r.removeFromTop (44); rows.push_back (q); b->setBounds (q.withHeight (24)); } r.removeFromTop (6); Column c { r, 100 }; c.field (device); c.field (passes); c.field (place); c.row (drums); r = c.r; r.removeFromTop (4); problem.setBounds (r.removeFromTop (problem.text.isEmpty() ? 0 : 38)); note.setBounds (r); }
     void paint (Graphics& g) override { g.setFont (type (12.5f)); g.setColour (col::dim); for (size_t i = 0; i < rows.size(); ++i) { const auto& m = separationModels()[i]; juce::StringArray n; for (auto* q : m.stems) n.add (q); const auto last = n[n.size() - 1]; n.remove (n.size() - 1); auto text = n.joinIntoString (", ") + " and " + last; text = text.substring (0, 1).toUpperCase() + text.substring (1); g.drawText (text + ". " + m.note, rows[i].withTrimmedTop (22).withTrimmedLeft (22), Just::topLeft, true); } g.setFont (type()); g.drawText ("Run on", 0, device.getY(), 96, device.getHeight(), Just::centredLeft); g.drawText ("Passes", 0, passes.getY(), 96, passes.getHeight(), Just::centredLeft); }
 
 private:
-    Session& s; juce::OwnedArray<juce::ToggleButton> models; std::vector<juce::Rectangle<int>> rows; Choice device { "Run on" }, passes { "Passes" }; juce::ToggleButton place; ParamRow drums { "Drums level", -60, 6, 0, 0.5, "dB" }; Text note { "Stems come from a neural network, not from filters. The drums stem holds the percussion it recognises, so a little may stay in Other. Lower it to leave room for your own playing." }, problem { {} }; ui::Button* go; bool gpu = false;
+    Session& s; juce::OwnedArray<juce::ToggleButton> models; std::vector<juce::Rectangle<int>> rows; Choice device { "Run on" }, passes { "Passes" }; juce::ToggleButton place; ParamRow drums { "Drums level", -60, 6, 0, 0.5, "dB" }; Text note { "Stems come from a neural network, not from filters. The drums stem holds the percussion it recognises, so a little may stay in Other. Lower it to leave room for your own playing." }, problem { {} }; ui::Button *go, *fix; bool gpu = false;
 };
 
 /* ---------- smaller dialogs ---------- */
@@ -207,7 +237,7 @@ public:
 
 std::unique_ptr<DialogBody> makeDialog (Session& s, const String& n, const String& arg)
 {
-    if (n == "export") return std::make_unique<ExportDialog> (s, arg); if (n == "separate" && s.project().media.contains (arg)) return std::make_unique<SeparateDialog> (s, arg); if (n == "align") return std::make_unique<AlignDialog> (s, arg); if (n == "shortcuts") return std::make_unique<ShortcutsDialog>(); if (n == "recover") return std::make_unique<RecoverDialog> (s); if (n == "audio") return std::make_unique<AudioDialog> (s);
+    if (n == "export") return std::make_unique<ExportDialog> (s, arg); if (n == "separate" && s.project().media.contains (arg)) return std::make_unique<SeparateDialog> (s, arg); if (n == "align") return std::make_unique<AlignDialog> (s, arg); if (n == "shortcuts") return std::make_unique<ShortcutsDialog>(); if (n == "recover") return std::make_unique<RecoverDialog> (s); if (n == "audio") return std::make_unique<AudioDialog> (s); if (n == "extras") return std::make_unique<ExtrasDialog> (s);
     if (n == "savechain") if (const auto* t = s.project().track (arg)) return std::make_unique<NameDialog> ("Save effect chain", t->name + " chain", "Save", [&s, arg] (const String& name) { if (const auto* q = s.project().track (arg)) { s.saveChainPreset (name, q->effects); s.say ("Saved " + name); } }); return nullptr;
 }
 } // namespace yosegi

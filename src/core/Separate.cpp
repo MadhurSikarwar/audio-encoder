@@ -14,17 +14,18 @@ const std::vector<SeparationModel>& separationModels()
 static juce::File python()
 {
     const auto env = juce::SystemStats::getEnvironmentVariable ("YOSEGI_PYTHON", {}); if (env.isNotEmpty()) return juce::File (env);
-    return juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile (".yosegi/python/Scripts/python.exe");
+    return juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile (".yosegi/python/Scripts/python.exe"); // shared by test runs, which have a home of their own
 }
-static juce::File script()
+juce::File helperFile (const String& name)
 {
     // Beside the program when installed, or in the source folder during development.
-    const auto beside = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getSiblingFile ("helper/separate.py"); return beside.existsAsFile() ? beside : juce::File (YOSEGI_SOURCE_DIR).getChildFile ("helper/separate.py");
+    const auto beside = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getSiblingFile ("helper").getChildFile (name); return beside.existsAsFile() ? beside : juce::File (YOSEGI_SOURCE_DIR).getChildFile ("helper").getChildFile (name);
 }
+static juce::File script() { return helperFile ("separate.py"); }
 
 SeparationSupport separationSupport()
 {
-    SeparationSupport s; if (! python().existsAsFile() || ! script().existsAsFile()) { s.problem = "Separation is not set up yet. Run scripts\\setup.ps1 in the Yosegi folder once."; return s; }
+    SeparationSupport s; if (! python().existsAsFile() || ! script().existsAsFile()) { s.problem = "Separation is not set up yet. Choose Set it up to install it."; return s; }
     try { const auto t = runTool ({ python().getFullPathName(), "-c", "import torch, soxr, demucs.pretrained; print('gpu=' + (torch.cuda.get_device_name(0) if torch.cuda.is_available() else ''))" }, {}); s.ready = true; s.gpu = t.fromLastOccurrenceOf ("gpu=", false, false).trim(); }
     catch (const std::exception& e) { s.problem = String ("Separation cannot start: ") + e.what(); } return s;
 }

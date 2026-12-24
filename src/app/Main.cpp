@@ -41,7 +41,7 @@ public:
     {
         juce::LookAndFeel::setDefaultLookAndFeel (&look); for (auto& f : Folders::cache ("bounces").findChildFiles (juce::File::findFiles, false)) f.deleteFile(); // temporary by definition; left over only after a crash
         session = std::make_unique<Session>(); window = std::make_unique<MainWindow> (*session); if (const auto e = session->audio.open(); e.isNotEmpty()) session->say (e, true, "Audio settings", [this] { session->openDialog ("audio", {}); });
-        const juce::File f (args.unquoted()); if (args.isNotEmpty() && f.existsAsFile()) session->open (f); else if (! session->autosaves().empty()) session->openDialog ("recover", {});
+        const juce::File f (args.unquoted()); if (args.isNotEmpty() && f.existsAsFile()) session->open (f); else if (! session->autosaves().empty()) session->openDialog ("recover", {}); else { try { toolPath ("ffmpeg"); toolPath ("ffprobe"); } catch (const std::exception&) { session->openDialog ("extras", {}); } }
     }
     void anotherInstanceStarted (const String& args) override { if (window) window->toFront (true); if (const juce::File f (args.unquoted()); args.isNotEmpty() && f.existsAsFile()) window->shell->open (f); }
     void systemRequestedQuit() override { if (window) window->closeButtonPressed(); else quit(); }

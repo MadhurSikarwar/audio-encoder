@@ -9,6 +9,8 @@ const std::vector<SeparationModel>& separationModels();
 /** Whether Demucs can run here, and on what. Slow the first time, so call it from a job. */
 struct SeparationSupport { bool ready = false; String gpu, problem; };
 SeparationSupport separationSupport();
+/** A script that comes with the program. */
+juce::File helperFile (const String& name);
 
 enum class Device { automatic, gpu, cpu };
 struct Stem { String name; Source source; };

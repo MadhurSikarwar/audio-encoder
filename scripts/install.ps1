@@ -16,7 +16,7 @@ if (Get-Process Yosegi -ErrorAction SilentlyContinue) { throw 'Close Yosegi firs
 New-Item -ItemType Directory -Force $To | Out-Null
 Copy-Item (Join-Path $built 'Yosegi.exe') $To -Force
 New-Item -ItemType Directory -Force (Join-Path $To 'helper') | Out-Null
-Copy-Item (Join-Path $built 'helper\separate.py') (Join-Path $To 'helper') -Force
+Copy-Item (Join-Path $built 'helper\separate.py'), (Join-Path $built 'helper\setup.ps1') (Join-Path $To 'helper') -Force
 if (-not $NoShortcuts) {
     $shell = New-Object -ComObject WScript.Shell
     foreach ($l in $links) { $s = $shell.CreateShortcut($l); $s.TargetPath = Join-Path $To 'Yosegi.exe'; $s.WorkingDirectory = $To; $s.Description = 'Yosegi audio mixer'; $s.Save() }

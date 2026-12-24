@@ -15,7 +15,9 @@ String toolPath (const String& name)
     const auto exe = name + (juce::SystemStats::getOperatingSystemType() & juce::SystemStats::Windows ? ".exe" : ""), beside = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getSiblingFile (exe).getFullPathName();
     if (juce::File (beside).existsAsFile()) return beside;
     for (auto& dir : juce::StringArray::fromTokens (juce::SystemStats::getEnvironmentVariable ("PATH", {}), ";", "\"")) if (juce::File::isAbsolutePath (dir)) if (auto f = juce::File (dir).getChildFile (exe); f.existsAsFile()) return f.getFullPathName();
-    fail (name + " was not found. Install FFmpeg and make sure it is on PATH.");
+    // Where winget puts it. Programs that were already running do not see it on PATH yet.
+    if (const auto f = juce::File::getSpecialLocation (juce::File::windowsLocalAppData).getChildFile ("Microsoft\\WinGet\\Links").getChildFile (exe); f.existsAsFile()) return f.getFullPathName();
+    fail (name + " was not found. Choose Set up extras in the File menu to install FFmpeg.");
 }
 
 String runTool (const juce::StringArray& args, const Job& job, const std::function<void (const String&)>& onLine)
