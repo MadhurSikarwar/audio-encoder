@@ -136,6 +136,7 @@ struct Project
     double bpm = 0;
     int64 beatOffset = 0;
     int beatsPerBar = 4;
+    bool crossfade = true; // clips that overlap at their ends fade into each other
     ExportSettings exporting;
 
     Project();

@@ -1,4 +1,5 @@
 #include "Engine.h"
+#include "Edit.h"
 
 namespace yosegi
 {
@@ -124,7 +125,7 @@ void Engine::setProject (const Project& p)
             if (outputOf (f) == i && k != i) add (true, false, 0);
             if (t.kind == Track::Kind::bus && k != i) for (auto& s : f.sends) if (s.bus == t.id && ! needs (k, i)) { add (false, s.preFader, s.db); break; }
         }
-        for (auto& c : t.clips) { ClipPlan cp { c, PcmFile::open (c.source), PcmFile::open (c.dry), dbToGain (c.gainDb) }; cp.clip.name.clear(); cp.clip.edits.clear(); files->push_back (cp); n.clips.push_back (std::move (cp)); }
+        for (auto& c : playedClips (t, p.crossfade)) { ClipPlan cp { c, PcmFile::open (c.source), PcmFile::open (c.dry), dbToGain (c.gainDb) }; cp.clip.name.clear(); cp.clip.edits.clear(); files->push_back (cp); n.clips.push_back (std::move (cp)); }
         n.volume = t.volume; n.pan = t.panning; n.inGain = dbToGain (t.inputGainDb); n.volumeDb = t.volumeDb; n.panPos = t.pan; n.audible = audible[(size_t) i]; n.monitor = t.monitor; n.input = t.input; n.stereoIn = t.stereoInput;
         plan->nodes.push_back (std::move (n));
     }
