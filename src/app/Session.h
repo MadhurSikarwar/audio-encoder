@@ -54,11 +54,11 @@ public:
     void say (const String& text, bool error = false, const String& action = {}, std::function<void()> run = {}); void dismiss (int id);
 
     /* ---------- transport ---------- */
-    bool playing() const { return audio.player().playing(); } void togglePlay(); void play(); void stop(); void seek (int64); void toggleLoop(); void toggleRecord(); /** Bars clicked before recording starts, and whether only the time selection is recorded. */ int countBars = 0; bool punch = false; void savePrefs() const; bool counting() const { return audio.beatsLeft() > 0; } void setOriginal (bool); bool original() const { return audio.engine().original; } void preview (const String& mediaId); String previewing;
+    bool playing() const { return audio.player().playing(); } void togglePlay(); void play(); void stop(); void seek (int64); void toggleLoop(); void toggleRecord(); /** Bars clicked before recording starts, and whether only the time selection is recorded. */ int countBars = 0; bool punch = false; void savePrefs() const; bool counting() const { return audio.beatsLeft() > 0; } void setOriginal (bool); bool original() const { return audio.engine().original; } /** Compares with another song, played as loud as the mix. */ void setReference (const String& mediaId); void compareReference (bool); bool comparing() const { return referenceOn; } double referenceDb = 0; void preview (const String& mediaId); String previewing;
 
     /* ---------- media and tracks ---------- */
     void importFiles (const juce::StringArray&, std::optional<int64> placeAt = {}, const String& trackId = {}); void place (const String& mediaId, int64 frame, const String& trackId = {}); void removeMedia (const String&); void extract (const String& mediaId, const juce::File& folder);
-    void addTrack (Track::Kind = Track::Kind::audio); void editTrack (const String& id, const std::function<void (Track&)>&, const String& key = {}); void removeTrack (const String&); void moveTrack (const String&, int by); void duplicateTrack (const String&); void setArmed (const String&, bool);
+    void addTrack (Track::Kind = Track::Kind::audio); void editTrack (const String& id, const std::function<void (Track&)>&, const String& key = {}); /** Like editTrack, but changes of volume, mute and solo also reach the other tracks of its group, unless Ctrl is held. */ void mixTrack (const String& id, const std::function<void (Track&)>&, const String& key = {}); void removeTrack (const String&); void moveTrack (const String&, int by); void duplicateTrack (const String&); void setArmed (const String&, bool);
 
     /* ---------- clips ---------- */
     void editClip (const String& id, const std::function<void (Clip&)>&, const String& key = {}); void split (int64 frame, const String& only = {}); void deleteSelection(); void clearRange(); void rippleDelete(); void insertSilence(); void nudge (int64 frames); void cropToRange(); void useTake (const String& clipId, int index); void stepTake (int by); void keepTake (const String& clipId); void duplicateClips(); void copyClips(); void pasteClips(); static void trim (Clip&, int64 from, int64 to);
@@ -94,7 +94,7 @@ public:
     static juce::File recordings();
 
 private:
-    juce::ListenerList<Listener> listeners; ProjectPtr current, saved, autosaved; std::vector<ProjectPtr> past, future; String lastKey; juce::uint32 lastEdit = 0; int noticeId = 0; int64 lastWrite = -1; String writing; bool wasPlaying = false; std::vector<juce::int64> taps; int ticks = 0;
+    juce::ListenerList<Listener> listeners; ProjectPtr current, saved, autosaved; std::vector<ProjectPtr> past, future; String lastKey; juce::uint32 lastEdit = 0; bool referenceOn = false; int noticeId = 0; int64 lastWrite = -1; String writing; bool wasPlaying = false; std::vector<juce::int64> taps; int ticks = 0;
     std::map<String, Recipe> wanted; std::map<String, std::shared_ptr<const Peaks>> peakCache; std::set<String> peakPending; struct Copied { Clip clip; String track; }; std::vector<Copied> clipboard; int64 clipboardStart = 0;
     void timerCallback() override; void publish (int extra = 0); void replace (Project, const juce::File&, bool asUnsaved); void restore (Project, const juce::File& path, bool asUnsaved); void relink (const std::map<String, juce::File>&, bool lookAround); Project withPluginState() const; void finishRecording(); std::optional<Range> punchRange, loopRange; void remember (const juce::File&); juce::File autosaveFile (const String& id) const; static juce::File presetFile (const char* kind);
 };

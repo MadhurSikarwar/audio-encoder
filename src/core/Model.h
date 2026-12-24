@@ -102,6 +102,7 @@ struct Track
     int height = 86;
     double inputGainDb = 0, volumeDb = 0, pan = 0;
     bool mute = false, solo = false, armed = false, monitor = false;
+    int group = 0; // tracks with the same number from 1 to 8 move their faders, mutes and solos together
     int input = 0; // first hardware input; stereo pairs when stereoInput is set
     bool stereoInput = false;
     String output; // bus id; empty means master
@@ -145,6 +146,7 @@ struct Project
     int64 beatOffset = 0;
     int beatsPerBar = 4;
     bool crossfade = true; // clips that overlap at their ends fade into each other
+    String reference; double referenceLufs = -200; // a finished song to compare the mix with
     ExportSettings exporting;
 
     Project();

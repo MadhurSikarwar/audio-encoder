@@ -1,4 +1,5 @@
 #include "Timeline.h"
+#include "Mixer.h"
 
 namespace yosegi
 {
@@ -258,7 +259,7 @@ void TimelineCanvas::itemDropped (const SourceDetails& d) { dropping = false; co
 TrackHead::TrackHead (Session& x, const String& i) : id (i), s (x)
 {
     for (auto* c : std::initializer_list<juce::Component*> { &name, &mute, &solo, &arm, &lane, &more }) addAndMakeVisible (c); name.setEditable (false, false, true); name.setFont (type (13, medium)); name.setBorderSize ({ 0, 0, 0, 0 }); name.setInterceptsMouseClicks (false, true); name.onTextChange = [this] { const auto t = name.getText().trim(); if (t.isNotEmpty()) s.editTrack (id, [t] (Track& q) { q.name = t; }); else refresh(); };
-    mute.onColour = col::orange; solo.onColour = col::brass; arm.onColour = col::lacquer; mute.setTooltip ("Mute"); solo.setTooltip ("Solo"); arm.setTooltip ("Arm for recording"); lane.setTooltip ("Automation: choose what moves over time"); mute.onClick = [this] { s.editTrack (id, [] (Track& t) { t.mute = ! t.mute; }); }; solo.onClick = [this] { s.editTrack (id, [] (Track& t) { t.solo = ! t.solo; }); }; arm.onClick = [this] { s.setArmed (id, ! arm.getToggleState()); };
+    mute.onColour = col::orange; solo.onColour = col::brass; arm.onColour = col::lacquer; mute.setTooltip ("Mute"); solo.setTooltip ("Solo"); arm.setTooltip ("Arm for recording"); lane.setTooltip ("Automation: choose what moves over time"); mute.onClick = [this] { s.mixTrack (id, [] (Track& t) { t.mute = ! t.mute; }); }; solo.onClick = [this] { s.mixTrack (id, [] (Track& t) { t.solo = ! t.solo; }); }; arm.onClick = [this] { s.setArmed (id, ! arm.getToggleState()); };
     lane.onClick = [this] { showMenu (laneMenu (s, id), &lane); }; more.onClick = [this] { menu(); }; refresh();
 }
 void TrackHead::refresh()
@@ -271,7 +272,7 @@ void TrackHead::paint (Graphics& g)
     const auto* t = s.project().track (id); if (! t) return; const bool sel = s.track == id; g.fillAll (sel ? col::raised : col::base); const float h = (float) getHeight() - 1; const Colour tone (t->colour);
     // The badge is the track's wood. It lights from the bottom up with the level.
     const auto panel = slant ({ 0, 0, (float) badge, h }, 13, false); fillInlay (g, panel, tone, 30, { 0, 0 }, t->mute ? 0.8f : 0.5f); const float k = juce::jlimit (0.f, 1.f, (level + 54) / 54);
-    if (k > 0.01f) { juce::Graphics::ScopedSaveState st (g); g.reduceClipRegion (0, juce::roundToInt (h * (1 - k)), badge, juce::roundToInt (h * k) + 1); fillInlay (g, panel, tone, 30, { 0, 0 }, 0); } if (sel) { g.setColour (col::skin); g.fillRect (0.f, 0.f, 3.f, h); } g.setColour (col::edge); g.fillRect (0, getHeight() - 1, getWidth(), 1);
+    if (k > 0.01f) { juce::Graphics::ScopedSaveState st (g); g.reduceClipRegion (0, juce::roundToInt (h * (1 - k)), badge, juce::roundToInt (h * k) + 1); fillInlay (g, panel, tone, 30, { 0, 0 }, 0); } if (t->group) drawGroup (g, t->group, { 14, h - 13 }); if (sel) { g.setColour (col::skin); g.fillRect (0.f, 0.f, 3.f, h); } g.setColour (col::edge); g.fillRect (0, getHeight() - 1, getWidth(), 1);
     if (getHeight() > 74 && t->armed)
     {
         // What comes in from the microphone: aim for the bar to end between the two marks.
@@ -293,7 +294,7 @@ void TrackHead::mouseDrag (const MouseEvent& e)
 void TrackHead::menu()
 {
     juce::PopupMenu m; auto& S = s; const auto i = id; const auto* t = s.project().track (id); if (! t) return; item (m, "Rename", [w = SafePointer<TrackHead> (this)] { if (w) w->name.showEditor(); }); item (m, "Duplicate", [&S, i] { S.duplicateTrack (i); }); item (m, "Move up", [&S, i] { S.moveTrack (i, -1); }); item (m, "Move down", [&S, i] { S.moveTrack (i, 1); }); m.addSeparator();
-    juce::PopupMenu out; item (out, "Master", [&S, i] { S.editTrack (i, [] (Track& q) { q.output.clear(); }); }, true, {}, t->output.isEmpty()); for (auto& b : s.project().tracks) if (b->kind == Track::Kind::bus && b->id != id) item (out, b->name, [&S, i, o = b->id] { S.editTrack (i, [o] (Track& q) { q.output = o; }); }, ! s.project().wouldLoop (id, b->id), {}, t->output == b->id); m.addSubMenu ("Output", out);
+    juce::PopupMenu out; item (out, "Master", [&S, i] { S.editTrack (i, [] (Track& q) { q.output.clear(); }); }, true, {}, t->output.isEmpty()); for (auto& b : s.project().tracks) if (b->kind == Track::Kind::bus && b->id != id) item (out, b->name, [&S, i, o = b->id] { S.editTrack (i, [o] (Track& q) { q.output = o; }); }, ! s.project().wouldLoop (id, b->id), {}, t->output == b->id); m.addSubMenu ("Output", out); juce::PopupMenu link; item (link, "None", [&S, i] { S.editTrack (i, [] (Track& q) { q.group = 0; }); }, true, {}, t->group == 0); for (int k = 1; k <= 8; ++k) { String who; for (auto& o : s.project().tracks) if (o->group == k && o->id != id) who << (who.isEmpty() ? ": " : ", ") << o->name; item (link, "Group " + String::charToString ((juce::juce_wchar) ('A' + k - 1)) + who, [&S, i, k] { S.editTrack (i, [k] (Track& q) { q.group = k; }); }, true, {}, t->group == k); } m.addSubMenu ("Group", link);
     if (t->kind == Track::Kind::audio) { item (m, "Hear the input", [&S, i] { const bool on = ! S.project().track (i)->monitor; if (on && ! S.project().track (i)->armed) S.setArmed (i, true); S.editTrack (i, [on] (Track& q) { q.monitor = on; }); }, true, {}, t->monitor); } item (m, "Show spectrogram", [&S, i] { S.selectTrack (i); S.setSpectro ([] (SpectroSettings& q) { q.mode = SpectroSettings::track; }); }); item (m, "Export this track...", [&S, i] { S.openDialog ("export", "track:" + i); }); m.addSeparator(); item (m, "Delete", [&S, i] { S.removeTrack (i); }, true, {}, false, true); showMenu (m, isMouseOver (true) && ! more.isMouseOver() ? nullptr : &more);
 }
 

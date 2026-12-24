@@ -82,7 +82,7 @@ std::vector<AutoPoint> points (const var& v)
 
 var toVar (const Track& t)
 {
-    return Obj() ("id", t.id) ("name", t.name) ("kind", (int) t.kind) ("colour", (int64) t.colour) ("height", t.height) ("inputGainDb", t.inputGainDb) ("volumeDb", t.volumeDb) ("pan", t.pan) ("mute", t.mute) ("solo", t.solo)
+    return Obj() ("id", t.id) ("name", t.name) ("kind", (int) t.kind) ("colour", (int64) t.colour) ("height", t.height) ("inputGainDb", t.inputGainDb) ("volumeDb", t.volumeDb) ("pan", t.pan) ("mute", t.mute) ("solo", t.solo) ("group", t.group)
         ("input", t.input) ("stereoInput", t.stereoInput) ("output", t.output) ("sends", list (t.sends, [] (auto& s) -> var { return Obj() ("bus", s.bus) ("db", s.db) ("pre", s.preFader); }))
         ("effects", toVar (t.effects)) ("clips", list (t.clips, [] (auto& c) { return toVar (c); })) ("volume", points (t.volume)) ("panning", points (t.panning)) ("lanes", list (t.lanes, [] (auto& l) -> var { return Obj() ("target", l.target) ("points", points (l.points)); }));
 }
@@ -90,7 +90,7 @@ var toVar (const Track& t)
 Track track (const var& v)
 {
     Track t; t.id = v["id"].toString(); if (t.id.isEmpty()) t.id = newId(); t.name = v["name"].toString(); t.kind = pick (v["kind"], Track::Kind::master); t.colour = (juce::uint32) (int64) v["colour"] | 0xff000000; t.height = juce::jlimit (30, 600, (int) num (v, "height", 92));
-    t.inputGainDb = num (v, "inputGainDb", 0); t.volumeDb = juce::jlimit (-120.0, 24.0, num (v, "volumeDb", 0)); t.pan = juce::jlimit (-1.0, 1.0, num (v, "pan", 0)); t.mute = flag (v, "mute"); t.solo = flag (v, "solo"); t.input = (int) num (v, "input", 0); t.stereoInput = flag (v, "stereoInput"); t.output = v["output"].toString();
+    t.inputGainDb = num (v, "inputGainDb", 0); t.volumeDb = juce::jlimit (-120.0, 24.0, num (v, "volumeDb", 0)); t.pan = juce::jlimit (-1.0, 1.0, num (v, "pan", 0)); t.mute = flag (v, "mute"); t.solo = flag (v, "solo"); t.group = juce::jlimit (0, 8, (int) num (v, "group", 0)); t.input = (int) num (v, "input", 0); t.stereoInput = flag (v, "stereoInput"); t.output = v["output"].toString();
     if (auto* a = v["sends"].getArray()) for (auto& s : *a) t.sends.push_back ({ s["bus"].toString(), num (s, "db", 0), flag (s, "pre") });
     t.effects = effectsFrom (v["effects"]); if (auto* a = v["clips"].getArray()) for (auto& c : *a) t.clips.push_back (clip (c));
     t.volume = points (v["volume"]); t.panning = points (v["panning"]); if (auto* a = v["lanes"].getArray()) for (auto& l : *a) t.lanes.push_back ({ l["target"].toString(), points (l["points"]) }); return t;
@@ -130,7 +130,7 @@ ExportSettings exportFrom (const var& v)
 var toVar (const Project& p)
 {
     return Obj() ("app", "Yosegi") ("version", 1) ("id", p.id) ("name", p.name) ("sampleRate", p.sampleRate) ("media", list (p.media, [] (auto& m) { return toVar (m.second); })) ("tracks", list (p.tracks, [] (auto& t) { return toVar (*t); })) ("master", toVar (*p.master))
-        ("markers", list (p.markers, [] (auto& m) -> var { return Obj() ("id", m.id) ("label", m.label) ("frame", m.frame) ("kind", (int) m.kind); })) ("loopStart", p.loopStart) ("loopEnd", p.loopEnd) ("loop", p.loop) ("bpm", p.bpm) ("beatOffset", p.beatOffset) ("beatsPerBar", p.beatsPerBar) ("crossfade", p.crossfade) ("export", toVar (p.exporting));
+        ("markers", list (p.markers, [] (auto& m) -> var { return Obj() ("id", m.id) ("label", m.label) ("frame", m.frame) ("kind", (int) m.kind); })) ("loopStart", p.loopStart) ("loopEnd", p.loopEnd) ("loop", p.loop) ("bpm", p.bpm) ("beatOffset", p.beatOffset) ("beatsPerBar", p.beatsPerBar) ("crossfade", p.crossfade) ("reference", p.reference) ("referenceLufs", p.referenceLufs) ("export", toVar (p.exporting));
 }
 
 Project projectFrom (const var& v)
@@ -149,7 +149,7 @@ Project projectFrom (const var& v)
         std::erase_if (t->sends, [&] (auto& s) { return ! bus (s.bus) || p.wouldLoop (id, s.bus); }); tidyLanes (p, *t);
     }
     if (auto* a = v["markers"].getArray()) for (auto& m : *a) p.markers.push_back ({ m["id"].toString(), m["label"].toString(), frames (m, "frame"), pick (m["kind"], Marker::Kind::sync) });
-    p.loopStart = frames (v, "loopStart"); p.loopEnd = frames (v, "loopEnd"); p.loop = flag (v, "loop") && p.loopEnd > p.loopStart; p.bpm = juce::jlimit (0.0, 999.0, num (v, "bpm", 0)); p.beatOffset = (int64) v["beatOffset"]; p.beatsPerBar = juce::jlimit (1, 32, (int) num (v, "beatsPerBar", 4)); p.crossfade = flag (v, "crossfade"); p.exporting = exportFrom (v["export"]); // projects from before crossfades keep their sound
+    p.loopStart = frames (v, "loopStart"); p.loopEnd = frames (v, "loopEnd"); p.loop = flag (v, "loop") && p.loopEnd > p.loopStart; p.bpm = juce::jlimit (0.0, 999.0, num (v, "bpm", 0)); p.beatOffset = (int64) v["beatOffset"]; p.beatsPerBar = juce::jlimit (1, 32, (int) num (v, "beatsPerBar", 4)); p.crossfade = flag (v, "crossfade"); p.reference = v["reference"].toString(); p.referenceLufs = num (v, "referenceLufs", -200); if (! p.media.contains (p.reference)) p.reference.clear(); p.exporting = exportFrom (v["export"]); // projects from before crossfades keep their sound
     return p;
 }
 } // namespace yosegi

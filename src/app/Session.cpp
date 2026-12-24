@@ -62,7 +62,20 @@ void Session::play()
 void Session::stop() { audio.cancelCount(); audio.player().stop(); if (audio.recording()) finishRecording(); notify (playChange); }
 void Session::togglePlay() { if (playing() || audio.recording()) stop(); else play(); }
 void Session::seek (int64 f) { audio.player().seek (f); notify (playChange | viewChange); }
-void Session::setOriginal (bool on) { audio.engine().original = on; notify (playChange | projectChange); }
+void Session::setOriginal (bool on) { if (referenceOn) compareReference (false); audio.engine().original = on; notify (playChange | projectChange); }
+void Session::setReference (const String& id)
+{
+    if (referenceOn) compareReference (false); if (id.isEmpty() || current->reference == id) { edit ([] (Project& p) { p.reference.clear(); }); return; } const auto it = current->media.find (id); if (it == current->media.end()) return; const auto src = it->second.source; const auto name = it->second.name;
+    jobs.start ("Measure " + name, [src, rate = current->sampleRate] (const Job& j) { Project p; p.sampleRate = rate; auto t = makeTrack ("r", 0); Clip c; c.id = newId(); c.source = c.dry = src; c.length = src.frames; t.clips = { c }; p.add (t); Render r (p); return r.run (0, src.frames, [] (auto*, int64) {}, { [&] (double v) { j.update (v); }, j.cancelled }).integrated; },
+        [this, id, name] (double lufs) { if (! current->media.contains (id)) return; if (! std::isfinite (lufs)) { say (name + " is too quiet to compare with", true); return; } edit ([&] (Project& p) { p.reference = id; p.referenceLufs = lufs; }); say (name + " is the reference, at " + String (lufs, 1) + " LUFS. Press Shift+A, or Reference below, to hear it at the level of your mix."); });
+}
+void Session::compareReference (bool on)
+{
+    if (! on) { referenceOn = false; audio.setReference (nullptr, referenceDb, false); notify (playChange); return; }
+    const auto it = current->media.find (current->reference); if (it == current->media.end()) { say ("Right-click a song in the Media list and choose Use as reference"); notify (playChange); return; }
+    // Louder always sounds better, so the reference is brought to the loudness of the mix, as far as that does not clip.
+    auto& l = audio.engine().loudness; double mix = l.integrated(); if (! std::isfinite (mix) || mix < -60) mix = l.shortTerm; if (! std::isfinite (mix) || mix < -60) mix = current->referenceLufs; referenceDb = juce::jlimit (-30.0, 12.0, mix - current->referenceLufs); audio.setReference (&it->second.source, referenceDb, true); referenceOn = true; notify (playChange);
+}
 void Session::preview (const String& id) { if (previewing == id) { audio.stopPreview(); previewing.clear(); } else if (auto it = current->media.find (id); it != current->media.end()) { audio.preview (it->second.source); previewing = audio.previewing() ? id : String(); } notify (playChange); }
 void Session::toggleLoop()
 {
@@ -128,13 +141,27 @@ void Session::place (const String& mediaId, int64 frame, const String& trackId)
 }
 void Session::removeMedia (const String& id)
 {
-    edit ([&] (Project& p) { std::set<String> gone { id }; for (auto& [k, m] : p.media) if (m.parentId == id) gone.insert (k); for (auto& g : gone) p.media.erase (g); std::vector<String> ids; for (auto& t : p.tracks) if (std::any_of (t->clips.begin(), t->clips.end(), [&] (auto& c) { return gone.contains (c.mediaId); })) ids.push_back (t->id); for (auto& t : ids) std::erase_if (p.edit (t)->clips, [&] (auto& c) { return gone.contains (c.mediaId); }); for (auto& t : trackIds (p)) if (std::any_of (p.track (t)->clips.begin(), p.track (t)->clips.end(), [&] (auto& c) { return std::any_of (c.takes.begin(), c.takes.end(), [&] (auto& k) { return gone.contains (k.mediaId); }); })) for (auto& c : p.edit (t)->clips) { int at = c.take; for (int i = (int) c.takes.size(); --i >= 0;) if (gone.contains (c.takes[(size_t) i].mediaId)) { c.takes.erase (c.takes.begin() + i); if (i < at) --at; } c.take = std::max (0, at); if (c.takes.size() < 2) { c.takes.clear(); c.take = 0; } } });
+    edit ([&] (Project& p) { std::set<String> gone { id }; for (auto& [k, m] : p.media) if (m.parentId == id) gone.insert (k); for (auto& g : gone) { p.media.erase (g); if (p.reference == g) p.reference.clear(); } std::vector<String> ids; for (auto& t : p.tracks) if (std::any_of (t->clips.begin(), t->clips.end(), [&] (auto& c) { return gone.contains (c.mediaId); })) ids.push_back (t->id); for (auto& t : ids) std::erase_if (p.edit (t)->clips, [&] (auto& c) { return gone.contains (c.mediaId); }); for (auto& t : trackIds (p)) if (std::any_of (p.track (t)->clips.begin(), p.track (t)->clips.end(), [&] (auto& c) { return std::any_of (c.takes.begin(), c.takes.end(), [&] (auto& k) { return gone.contains (k.mediaId); }); })) for (auto& c : p.edit (t)->clips) { int at = c.take; for (int i = (int) c.takes.size(); --i >= 0;) if (gone.contains (c.takes[(size_t) i].mediaId)) { c.takes.erase (c.takes.begin() + i); if (i < at) --at; } c.take = std::max (0, at); if (c.takes.size() < 2) { c.takes.clear(); c.take = 0; } } });
 }
 void Session::extract (const String& id, const File& folder) { const auto it = current->media.find (id); if (it == current->media.end()) return; jobs.start ("Copy original audio", [f = File (it->second.originalPath), folder] (const Job& j) { return extractOriginal (f, folder, j); }, [this] (const File& f) { say ("Copied the audio without re-encoding", false, "Show in folder", [f] { f.revealToUser(); }); }); }
 
 /* ---------- tracks ---------- */
 void Session::addTrack (Track::Kind k) { int n = 1; for (auto& t : current->tracks) n += t->kind == k; auto t = makeTrack ((k == Track::Kind::bus ? "Bus " : "Track ") + String (n), (int) current->tracks.size(), k); edit ([&] (Project& p) { p.add (t); }); selectTrack (t.id); }
 void Session::editTrack (const String& id, const std::function<void (Track&)>& f, const String& key) { edit ([&] (Project& p) { if (auto* t = p.edit (id)) f (*t); }, key.isEmpty() ? key : key + ":" + id); }
+void Session::mixTrack (const String& id, const std::function<void (Track&)>& f, const String& key)
+{
+    const bool alone = juce::ModifierKeys::currentModifiers.isCtrlDown();
+    edit ([&] (Project& p)
+    {
+        auto* t = p.edit (id); if (! t) return; const double was = std::max (-60.0, t->volumeDb); const bool mute = t->mute, solo = t->solo; f (*t); if (t->group == 0 || alone) return;
+        const double by = std::max (-60.0, t->volumeDb) - was; const Track lead = *t;
+        for (auto& o : trackIds (p))
+        {
+            if (o == id || p.track (o)->group != lead.group) continue; auto* x = p.edit (o);
+            if (by != 0 && x->volumeDb > -60) x->volumeDb = juce::jlimit (-59.9, 12.0, x->volumeDb + by); if (lead.mute != mute) x->mute = lead.mute; if (lead.solo != solo) x->solo = lead.solo;
+        }
+    }, key.isEmpty() ? key : key + ":" + id);
+}
 void Session::removeTrack (const String& id)
 {
     edit ([&] (Project& p) { const int i = p.indexOf (id); if (i < 0) return; p.tracks.erase (p.tracks.begin() + i); std::vector<String> ids { "master" }; for (auto& t : p.tracks) ids.push_back (t->id); for (auto& x : ids) { const auto* t = p.track (x); const bool uses = t->output == id || std::any_of (t->sends.begin(), t->sends.end(), [&] (auto& s) { return s.bus == id; }) || std::any_of (t->effects.begin(), t->effects.end(), [&] (auto& e) { return e.sidechain == id; }); if (! uses) continue; auto* e = p.edit (x); if (e->output == id) e->output.clear(); std::erase_if (e->sends, [&] (auto& s) { return s.bus == id; }); std::erase_if (e->lanes, [&] (auto& l) { return l.target == "send:" + id; }); for (auto& f : e->effects) if (f.sidechain == id) f.sidechain.clear(); } });
