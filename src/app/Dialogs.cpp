@@ -189,16 +189,19 @@ private:
 
 const std::vector<Shortcut>& shortcuts()
 {
-    static const std::vector<Shortcut> v { { "Space", "Play or pause" }, { "Home", "Go to start" }, { "R", "Record on armed tracks" }, { "L", "Loop the time selection" }, { "K", "Metronome" }, { "T", "Tap tempo" }, { "A", "Compare with the original" }, { "S", "Split at the playhead" }, { "Del", "Delete clips, or audio in the selection" }, { "Ctrl+D", "Duplicate clips" }, { "Ctrl+C, Ctrl+V", "Copy and paste clips" }, { "Ctrl+A", "Select all clips" }, { "M", "Add section marker" }, { "B", "Add beat marker" }, { "V, C", "Select tool, split tool" }, { "N", "Snapping on or off" }, { "+ and -", "Zoom in and out" }, { "Z", "Zoom to selection" }, { "Shift+Z", "Show everything" }, { "Ctrl+Z, Ctrl+Y", "Undo and redo" }, { "Ctrl+T, Ctrl+B", "Add track, add bus" }, { "Ctrl+I", "Import" }, { "Ctrl+N, Ctrl+O", "New project, open project" }, { "Ctrl+S, Ctrl+Shift+S", "Save, save as" }, { "Ctrl+E", "Export" }, { "Esc", "Clear selection" }, { "?", "This list" } }; return v;
+    static const std::vector<Shortcut> v { { "Space", "Play or pause" }, { "Home", "Go to start" }, { "R", "Record on armed tracks" }, { "L", "Loop the time selection" }, { "K", "Metronome" }, { "T", "Tap tempo" }, { "A", "Compare with the original" }, { "S", "Split at the playhead" }, { "Del", "Delete clips, or audio in the selection" }, { "Shift+Del", "Delete and close the gap" }, { "Left, Right", "Nudge clips 10 ms, or move the playhead" }, { "Shift or Ctrl+Left", "Nudge by a beat, or by 1 ms" }, { "Ctrl+D", "Duplicate clips" }, { "Ctrl+C, Ctrl+V", "Copy and paste clips" }, { "Ctrl+A", "Select all clips" }, { "M", "Add section marker" }, { "B", "Add beat marker" }, { "V, C", "Select tool, split tool" }, { "N", "Snapping on or off" }, { "+ and -", "Zoom in and out" }, { "Z", "Zoom to selection" }, { "Shift+Z", "Show everything" }, { "Ctrl+Z, Ctrl+Y", "Undo and redo" }, { "Ctrl+T, Ctrl+B", "Add track, add bus" }, { "Ctrl+I", "Import" }, { "Ctrl+N, Ctrl+O", "New project, open project" }, { "Ctrl+S, Ctrl+Shift+S", "Save, save as" }, { "Ctrl+E", "Export" }, { "Esc", "Clear selection" }, { "?", "This list" } }; return v;
 }
 class ShortcutsDialog : public DialogBody
 {
 public:
-    ShortcutsDialog() { title = "Keyboard and mouse"; wantWidth = 760; wantHeight = 490; }
+    ShortcutsDialog() { title = "Keyboard and mouse"; wantWidth = 780; wantHeight = 34 + 17 * (int) ((shortcuts().size() + 14) / 2); }
     void paint (Graphics& g) override
     {
         static const std::vector<Shortcut> mouse { { "Scroll", "Move through tracks" }, { "Shift+scroll", "Move in time" }, { "Ctrl+scroll", "Zoom at the pointer" }, { "Alt+scroll", "Track height" }, { "Drag on the ruler", "Select time" }, { "Alt+drag a clip", "Copy it" }, { "Shift+drag a control", "Fine adjustment" }, { "Double-click a control", "Reset it" }, { "Middle drag", "Move the view" }, { "Drag on the spectrogram", "Select a region" }, { "Scroll on the spectrogram", "Zoom frequency" }, { "Scroll on an EQ point", "Change its Q" } };
-        auto r = getLocalBounds().withTrimmedTop (12); auto left = r.removeFromLeft (r.getWidth() / 2 - 8); auto list = [&g] (juce::Rectangle<int> a, const std::vector<Shortcut>& v, int w) { for (auto& k : v) { auto q = a.removeFromTop (17); g.setFont (type (13, medium)); g.setColour (col::brass); g.drawText (k.keys, q.removeFromLeft (w), Just::centredLeft); g.setFont (type()); g.setColour (col::text); g.drawText (k.what, q, Just::centredLeft, true); } }; list (left, shortcuts(), 136); list (r.withTrimmedLeft (8), mouse, 166);
+        // Keys fill the first column and run on into the second, above the mouse actions.
+        auto r = getLocalBounds().withTrimmedTop (12); const auto& keys = shortcuts(); const size_t half = (keys.size() + mouse.size() + 2) / 2; auto left = r.removeFromLeft (r.getWidth() / 2 - 8); r.removeFromLeft (16);
+        auto list = [&g] (juce::Rectangle<int>& a, const std::vector<Shortcut>& v, size_t from, size_t to) { for (size_t i = from; i < std::min (to, v.size()); ++i) { auto q = a.removeFromTop (17); g.setFont (type (13, medium)); g.setColour (col::brass); g.drawText (v[i].keys, q.removeFromLeft (150), Just::centredLeft); g.setFont (type()); g.setColour (col::text); g.drawText (v[i].what, q, Just::centredLeft, true); } };
+        list (left, keys, 0, half); list (r, keys, half, keys.size()); r.removeFromTop (10); list (r, mouse, 0, mouse.size());
     }
 };
 

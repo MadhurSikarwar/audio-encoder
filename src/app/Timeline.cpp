@@ -108,7 +108,7 @@ void TimelineCanvas::paint (Graphics& g)
             if (y + t->height > top && y < h)
             {
                 if (t->id == s.track) { g.setColour (col::skin.withAlpha (0.035f)); g.fillRect (0, y, w, t->height); } if (t->kind == Track::Kind::bus) { g.setColour (Colour (t->colour).withAlpha (0.06f)); g.fillRect (0, y, w, t->height); }
-                for (auto& c : t->clips) paintClip (g, *t, c, y, t->height); if (auto l = s.lanes.find (t->id); l != s.lanes.end()) paintAutomation (g, *t, l->second, y); g.setColour (col::edge); g.fillRect (0, y + t->height - 1, w, 1);
+                for (auto& c : playedClips (*t, p.crossfade)) paintClip (g, *t, c, y, t->height); if (auto l = s.lanes.find (t->id); l != s.lanes.end()) paintAutomation (g, *t, l->second, y); g.setColour (col::edge); g.fillRect (0, y + t->height - 1, w, 1);
             } y += t->height;
         }
     }
@@ -204,7 +204,7 @@ void TimelineCanvas::menuFor (const Hit& h, double f)
     juce::PopupMenu m; const auto at = (int64) f; auto& S = s;
     if (h.clip.isNotEmpty())
     {
-        const auto c = *s.project().clip (h.clip).second; const auto id = c.id; item (m, "Split here", [&S, id, at] { S.split (at, id); }, true, "S"); item (m, "Duplicate", [&S] { S.duplicateClips(); }, true, "Ctrl+D"); item (m, "Copy", [&S] { S.copyClips(); }, true, "Ctrl+C"); item (m, "Crop to time selection", [&S] { S.cropToRange(); }, s.range.has_value()); item (m, "Delete", [&S] { S.deleteSelection(); }, true, "Del", false, true); m.addSeparator();
+        const auto c = *s.project().clip (h.clip).second; const auto id = c.id; item (m, "Split here", [&S, id, at] { S.split (at, id); }, true, "S"); item (m, "Duplicate", [&S] { S.duplicateClips(); }, true, "Ctrl+D"); item (m, "Copy", [&S] { S.copyClips(); }, true, "Ctrl+C"); item (m, "Crop to time selection", [&S] { S.cropToRange(); }, s.range.has_value()); item (m, "Delete", [&S] { S.deleteSelection(); }, true, "Del", false, true); item (m, "Delete and close the gap", [&S] { S.rippleDelete(); }, true, "Shift+Del", false, true); m.addSeparator();
         item (m, "Fade in to here", [&S, id, at] { S.editClip (id, [at] (Clip& x) { x.fadeIn = std::clamp<int64> (at - x.start, 0, x.length - x.fadeOut); }); }); item (m, "Fade out from here", [&S, id, at] { S.editClip (id, [at] (Clip& x) { x.fadeOut = std::clamp<int64> (x.end() - at, 0, x.length - x.fadeIn); }); }); item (m, "Clear fades", [&S, id] { S.editClip (id, [] (Clip& x) { x.fadeIn = x.fadeOut = 0; }); }, c.fadeIn || c.fadeOut); m.addSeparator();
         item (m, "Reverse", [&S, id] { S.changeRecipe (id, [] (Recipe& r) { r.reversed = ! r.reversed; }); }, true, {}, c.reversed); item (m, "Match loudness to -18 LUFS", [&S, id] { S.matchLoudness (id, -18); }); item (m, "Align to another clip...", [&S, id] { S.openDialog ("align", id); }); item (m, "Find beats", [&S, id] { S.findBeats (id); }); item (m, "Separate into stems...", [&S, id = c.mediaId] { S.openDialog ("separate", id); }, s.project().media.contains (c.mediaId));
     }
@@ -216,7 +216,7 @@ void TimelineCanvas::menuFor (const Hit& h, double f)
     else if (h.part == Part::point) { const int lane = s.lanes[h.track]; item (m, "Delete point", [&S, h, lane] { S.editTrack (h.track, [&] (Track& t) { auto& p = lanePoints (t, lane); p.erase (p.begin() + h.point); }); }, h.point >= 0, {}, false, true); item (m, "Clear this lane", [&S, h, lane] { S.editTrack (h.track, [&] (Track& t) { lanePoints (t, lane).clear(); }); }, true, {}, false, true); }
     else
     {
-        item (m, "Add section marker", [&S, at] { S.addMarker (Marker::Kind::section, at); }, true, "M"); item (m, "Add sync point", [&S, at] { S.addMarker (Marker::Kind::sync, at); }); item (m, "Paste at playhead", [&S] { S.pasteClips(); }, true, "Ctrl+V"); m.addSeparator(); item (m, "Loop time selection", [&S] { S.toggleLoop(); }, s.range.has_value(), "L"); item (m, "Clear audio in time selection", [&S] { S.clearRange(); }, s.range.has_value(), {}, false, true); item (m, "Zoom to time selection", [&S] { S.zoomToRange(); }, s.range.has_value(), "Z"); m.addSeparator(); item (m, "Add track", [&S] { S.addTrack(); }, true, "Ctrl+T"); item (m, "Add bus", [&S] { S.addTrack (Track::Kind::bus); }, true, "Ctrl+B");
+        item (m, "Add section marker", [&S, at] { S.addMarker (Marker::Kind::section, at); }, true, "M"); item (m, "Add sync point", [&S, at] { S.addMarker (Marker::Kind::sync, at); }); item (m, "Paste at playhead", [&S] { S.pasteClips(); }, true, "Ctrl+V"); m.addSeparator(); item (m, "Loop time selection", [&S] { S.toggleLoop(); }, s.range.has_value(), "L"); item (m, "Clear audio in time selection", [&S] { S.clearRange(); }, s.range.has_value(), {}, false, true); item (m, "Cut time selection out of all tracks", [&S] { S.selectClips ({}); S.rippleDelete(); }, s.range.has_value(), {}, false, true); item (m, "Insert silence of this length on all tracks", [&S] { S.insertSilence(); }, s.range.has_value()); item (m, "Crossfade overlapping clips", [&S] { S.edit ([] (Project& p) { p.crossfade = ! p.crossfade; }); }, true, {}, s.project().crossfade); item (m, "Zoom to time selection", [&S] { S.zoomToRange(); }, s.range.has_value(), "Z"); m.addSeparator(); item (m, "Add track", [&S] { S.addTrack(); }, true, "Ctrl+T"); item (m, "Add bus", [&S] { S.addTrack (Track::Kind::bus); }, true, "Ctrl+B");
     }
     showMenu (m);
 }

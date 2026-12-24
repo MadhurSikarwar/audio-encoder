@@ -134,23 +134,31 @@ void Session::duplicateTrack (const String& id) { const auto* t = current->track
 /* ---------- clips ---------- */
 void Session::editClip (const String& id, const std::function<void (Clip&)>& f, const String& key) { edit ([&] (Project& p) { if (auto [t, c] = p.editClip (id); c) f (*c); }, key.isEmpty() ? key : key + ":" + id); }
 
-/** Cuts a clip in two and returns the right half. Fades stay at the outer edges. */
-static std::optional<Clip> cut (Clip& c, int64 at)
-{
-    const int64 d = at - c.start; if (d <= 0 || d >= c.length) return {}; Clip r = c; r.id = newId(); r.start += d; r.offset += d; r.length -= d; r.fadeIn = 0; r.fadeOut = std::min (r.fadeOut, r.length); c.length = d; c.fadeOut = 0; c.fadeIn = std::min (c.fadeIn, d); return r;
-}
 static std::vector<String> trackIds (const Project& p) { std::vector<String> v; for (auto& t : p.tracks) v.push_back (t->id); return v; }
 static bool crosses (const Track& t, int64 f) { return std::any_of (t.clips.begin(), t.clips.end(), [f] (auto& c) { return f > c.start && f < c.end(); }); }
 
 void Session::split (int64 f, const String& only)
 {
-    std::vector<String> sel; if (only.isNotEmpty()) sel = { only }; else sel = clips; edit ([&] (Project& p) { for (auto& id : trackIds (p)) { if (! crosses (*p.track (id), f)) continue; auto* t = p.edit (id); std::vector<Clip> more; for (auto& c : t->clips) if (sel.empty() || std::find (sel.begin(), sel.end(), c.id) != sel.end()) if (auto r = cut (c, f)) more.push_back (*r); t->clips.insert (t->clips.end(), more.begin(), more.end()); } });
+    std::vector<String> sel; if (only.isNotEmpty()) sel = { only }; else sel = clips; edit ([&] (Project& p) { for (auto& id : trackIds (p)) { if (! crosses (*p.track (id), f)) continue; auto* t = p.edit (id); std::vector<Clip> more; for (auto& c : t->clips) if (sel.empty() || std::find (sel.begin(), sel.end(), c.id) != sel.end()) if (auto r = splitClip (c, f)) more.push_back (*r); t->clips.insert (t->clips.end(), more.begin(), more.end()); } });
 }
 void Session::deleteSelection() { if (! clips.empty()) edit ([sel = clips] (Project& p) { for (auto& s : sel) if (auto [t, c] = p.editClip (s); c) std::erase_if (t->clips, [&] (auto& x) { return x.id == s; }); }); else if (range) clearRange(); }
 void Session::clearRange()
 {
     if (! range) return; const auto r = *range; const auto* sel = selectedTrack(); const String only = sel && sel->kind == Track::Kind::audio ? sel->id : String();
-    edit ([&] (Project& p) { for (auto& id : trackIds (p)) { if (only.isNotEmpty() && id != only) continue; auto* t = p.edit (id); for (int64 f : { r.start, r.end }) { std::vector<Clip> more; for (auto& c : t->clips) if (auto x = cut (c, f)) more.push_back (*x); t->clips.insert (t->clips.end(), more.begin(), more.end()); } std::erase_if (t->clips, [&] (auto& c) { return c.start >= r.start && c.end() <= r.end; }); } });
+    edit ([&] (Project& p) { for (auto& id : trackIds (p)) { if (only.isNotEmpty() && id != only) continue; auto* t = p.edit (id); for (int64 f : { r.start, r.end }) { std::vector<Clip> more; for (auto& c : t->clips) if (auto x = splitClip (c, f)) more.push_back (*x); t->clips.insert (t->clips.end(), more.begin(), more.end()); } std::erase_if (t->clips, [&] (auto& c) { return c.start >= r.start && c.end() <= r.end; }); } });
+}
+void Session::rippleDelete()
+{
+    if (! clips.empty()) edit ([sel = clips] (Project& p) { removeAndClose (p, sel); });
+    else if (range) { const auto r = *range; edit ([r] (Project& p) { cutTime (p, r.start, r.end); }); setRange ({}); seek (r.start); }
+    else say ("Select clips, or drag across the ruler, to choose what to take out");
+}
+void Session::insertSilence() { if (! range) { say ("Drag across the ruler to choose where, and how much"); return; } edit ([r = *range] (Project& p) { insertTime (p, r.start, r.end - r.start); }); }
+void Session::nudge (int64 by)
+{
+    if (clips.empty()) { seek (std::max<int64> (0, audio.heard() + by)); return; }
+    for (auto& id : clips) if (auto* c = current->clip (id).second) by = std::max (by, -c->start); // nothing moves before the start, and the clips keep their distance
+    if (by != 0) edit ([&] (Project& p) { for (auto& id : clips) if (auto [t, c] = p.editClip (id); c) c->start += by; }, "nudge");
 }
 void Session::cropToRange() { if (! range) { say ("Drag across the ruler to choose what to keep first"); return; } edit ([sel = clips, r = *range] (Project& p) { for (auto& s : sel) if (auto [t, c] = p.editClip (s); c) if (const int64 a = std::max (c->start, r.start), b = std::min (c->end(), r.end); b > a) trim (*c, a, b); }); }
 void Session::trim (Clip& c, int64 a, int64 b)

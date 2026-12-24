@@ -1,6 +1,7 @@
 #pragma once
 #include "Audio.h"
 #include "core/Analysis.h"
+#include "core/Edit.h"
 #include "core/Encode.h"
 #include "core/Render.h"
 #include "core/Separate.h"
@@ -59,7 +60,7 @@ public:
     void addTrack (Track::Kind = Track::Kind::audio); void editTrack (const String& id, const std::function<void (Track&)>&, const String& key = {}); void removeTrack (const String&); void moveTrack (const String&, int by); void duplicateTrack (const String&); void setArmed (const String&, bool);
 
     /* ---------- clips ---------- */
-    void editClip (const String& id, const std::function<void (Clip&)>&, const String& key = {}); void split (int64 frame, const String& only = {}); void deleteSelection(); void clearRange(); void cropToRange(); void duplicateClips(); void copyClips(); void pasteClips(); static void trim (Clip&, int64 from, int64 to);
+    void editClip (const String& id, const std::function<void (Clip&)>&, const String& key = {}); void split (int64 frame, const String& only = {}); void deleteSelection(); void clearRange(); void rippleDelete(); void insertSilence(); void nudge (int64 frames); void cropToRange(); void duplicateClips(); void copyClips(); void pasteClips(); static void trim (Clip&, int64 from, int64 to);
     void changeRecipe (const String& clipId, const std::function<void (Recipe&)>&); void applyRegion (double gainDb); void matchLoudness (const String& clipId, double lufs); void findBeats (const String& clipId); void align (const String& clipId, const String& referenceId); void separate (const SeparateOptions&);
 
     /* ---------- effects ---------- */
