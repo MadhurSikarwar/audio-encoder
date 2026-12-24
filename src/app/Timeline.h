@@ -21,7 +21,7 @@ class TimelineCanvas : public juce::Component, public juce::FileDragAndDropTarge
 public:
     explicit TimelineCanvas (Session&);
     static constexpr int bar = 17; /* the name bar of a clip, which moves it */ static constexpr int ruler = 26, marks = 18, top = ruler + marks;
-    int scroll = 0; std::function<void()> onScroll; int contentHeight() const;
+    static double linePos (double db); /* of the volume line, from 0 at the bottom to 1 */ int scroll = 0; std::function<void()> onScroll; int contentHeight() const;
     void paint (juce::Graphics&) override; void resized() override;
     void mouseDown (const juce::MouseEvent&) override; void mouseDrag (const juce::MouseEvent&) override; void mouseUp (const juce::MouseEvent&) override; void mouseMove (const juce::MouseEvent&) override; void mouseExit (const juce::MouseEvent&) override; void mouseDoubleClick (const juce::MouseEvent&) override; void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override; void mouseMagnify (const juce::MouseEvent&, float) override;
     bool isInterestedInFileDrag (const juce::StringArray&) override { return true; } void fileDragEnter (const juce::StringArray&, int, int) override { dropping = true; repaint(); } void fileDragExit (const juce::StringArray&) override { dropping = false; repaint(); } void filesDropped (const juce::StringArray&, int, int) override;
@@ -31,14 +31,14 @@ public:
     double frameAt (double px) const { return std::max (0.0, s.view.start + px * s.view.fpp); }
 
 private:
-    enum class Part { ruler, marks, marker, tempo, nothing, lane, header, rangeStart, rangeEnd, clip, left, right, fadeIn, fadeOut, point };
+    enum class Part { ruler, marks, marker, tempo, nothing, lane, header, line, linePoint, rangeStart, rangeEnd, clip, left, right, fadeIn, fadeOut, point };
     struct Hit { Part part = Part::nothing; String track, clip, marker; int point = -1, y = 0; };
     Hit hot; // the automation point under the pointer
     Session& s; bool dropping = false; int hoverX = -1; std::unique_ptr<juce::TextEditor> rename;
     using Drag = std::function<void (const juce::MouseEvent&, const String& key)>; Drag drag; std::function<void (bool moved)> release; bool moved = false; int dragId = 0;
     Hit hit (juce::Point<int>) const; std::vector<int64> targets (const std::set<String>& skip) const; int64 snapped (double frame, const std::vector<int64>&) const;
     /** Up to `lap` the clip crossfades with an earlier one, which stays visible underneath. */ void paintClip (juce::Graphics&, const Track&, const Clip&, int y, int h, int64 lap); void paintNotes (juce::Graphics&, const Track&, const Clip&, juce::Rectangle<float>, float top); void paintAutomation (juce::Graphics&, const Track&, const String& lane, int y);
-    void rangeDrag (const juce::MouseEvent&, std::function<void()> click); void soundDrag (int64 anchor, const String& track, std::set<String> keep, std::function<void()> click); int64 edgeNear (double frame, const String& track, const std::vector<int64>& targets) const; void clipDrag (const Hit&, const juce::MouseEvent&); void edgeDrag (const Hit&); void pointDrag (const Hit&, const juce::MouseEvent&); void menuFor (const Hit&, double frame); void renameMarker (const String&);
+    void rangeDrag (const juce::MouseEvent&, std::function<void()> click); void lineDrag (const Hit&, const juce::MouseEvent&); bool hasLine (const Track&, const Clip&) const; float lineY (double db, int y, int h) const; double lineAt (float py, int y, int h) const; String bubble; juce::Point<float> bubbleAt; /* the value under the pointer during a drag */ void soundDrag (int64 anchor, const String& track, std::set<String> keep, std::function<void()> click); int64 edgeNear (double frame, const String& track, const std::vector<int64>& targets) const; void clipDrag (const Hit&, const juce::MouseEvent&); void edgeDrag (const Hit&); void pointDrag (const Hit&, const juce::MouseEvent&); void menuFor (const Hit&, double frame); void renameMarker (const String&);
 };
 
 /** Name and switches of one track, at the left of its clips. */

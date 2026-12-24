@@ -206,6 +206,8 @@ void Session::rippleDelete()
     else say ("Select clips, or drag across the ruler, to choose what to take out");
 }
 void Session::fadeSelected (bool in) { if (hasSound()) edit ([&] (Project& p) { fadeSelection (p, selection(), in); }); else say ("Drag across a waveform to choose where to fade"); }
+void Session::volumeSelected (double db, const String& key) { if (hasSound()) edit ([&] (Project& p) { changeVolume (p, selection(), db, p.sampleRate); }, key); }
+void Session::normaliseSelected (double to) { if (! hasSound()) return; const double top = peakOf (*current, selection()); if (top < 1e-5) { say ("The selection is silent"); return; } volumeSelected (to - gainToDb (top)); say ("Its loudest moment is now at " + String (to, 0) + " dB"); }
 void Session::isolateSelected() { if (! hasSound()) return; std::vector<String> made; edit ([&] (Project& p) { made = isolate (p, selection()); }); setRange ({}); selectClips (made); }
 void Session::reverseSelected() { if (! hasSound()) return; const auto r = *range; const auto on = rangeTracks; isolateSelected(); for (auto& id : std::vector<String> (clips)) if (const auto* c = current->clip (id).second; c && ! c->midi) changeRecipe (id, [] (Recipe& q) { q.reversed = ! q.reversed; }); setRange (r, on); }
 void Session::insertSilence() { if (! range) { say ("Drag across the ruler to choose where, and how much"); return; } edit ([r = *range] (Project& p) { insertTime (p, r.start, r.end - r.start); }); }
@@ -258,8 +260,8 @@ void Session::changeRecipe (const String& id, const std::function<void (Recipe&)
         editClip (id, [&] (Clip& x)
         {
             if (x.mediaId != media) return; // another take was chosen while this one rendered
-            const double k = x.speed / r.speed; auto scale = [k] (int64 f) { return (int64) std::llround ((double) f * k); }; if (k != 1) { x.offset = std::min (scale (x.offset), v.first.frames - 1); x.length = std::clamp<int64> (scale (x.length), 1, v.first.frames - x.offset); x.fadeIn = std::min (scale (x.fadeIn), x.length); x.fadeOut = std::min (scale (x.fadeOut), x.length - x.fadeIn); }
-            if (x.reversed != r.reversed) x.offset = std::max<int64> (0, v.first.frames - x.offset - x.length); x.speed = r.speed; x.semitones = r.semitones; x.keepPitch = r.keepPitch; x.reversed = r.reversed; x.edits = r.edits; x.source = v.first; x.dry = v.second;
+            const double k = x.speed / r.speed; auto scale = [k] (int64 f) { return (int64) std::llround ((double) f * k); }; if (k != 1) { x.offset = std::min (scale (x.offset), v.first.frames - 1); x.length = std::clamp<int64> (scale (x.length), 1, v.first.frames - x.offset); x.fadeIn = std::min (scale (x.fadeIn), x.length); x.fadeOut = std::min (scale (x.fadeOut), x.length - x.fadeIn); for (auto& q : x.level) q.frame = scale (q.frame); }
+            if (x.reversed != r.reversed) { x.offset = std::max<int64> (0, v.first.frames - x.offset - x.length); for (auto& q : x.level) q.frame = v.first.frames - q.frame; std::reverse (x.level.begin(), x.level.end()); } x.speed = r.speed; x.semitones = r.semitones; x.keepPitch = r.keepPitch; x.reversed = r.reversed; x.edits = r.edits; x.source = v.first; x.dry = v.second;
         });
     }, Jobs::light, [this, id, r] (const String& e) { if (auto w = wanted.find (id); w != wanted.end() && w->second == r) wanted.erase (w); if (e.isNotEmpty()) say (e, true); });
 }
