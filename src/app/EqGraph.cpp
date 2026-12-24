@@ -6,7 +6,7 @@ namespace yosegi
 {
 using namespace ui; using juce::Graphics; using juce::Colour; using juce::MouseEvent; using Just = juce::Justification;
 
-Colour bandColour (int i) { static const juce::uint32 c[] { 0xffc98b52, 0xff7fa08a, 0xff6f93b5, 0xffb57a86, 0xffb3a75e, 0xff8c83b0, 0xff5f9ea0, 0xffb0785a }; return Colour (c[i & 7]); }
+Colour bandColour (int i) { return Colour (woodColour (i)); }
 static const BandType types[] { BandType::bell, BandType::lowShelf, BandType::highShelf, BandType::highPass, BandType::lowPass, BandType::bandPass, BandType::bandStop, BandType::notch };
 
 EqGraph::Row::Row (EqGraph& o, int i) : owner (o), id (i)
@@ -20,7 +20,7 @@ void EqGraph::Row::show (const Band& b, int i)
     const auto n = "Band " + String (i + 1) + " "; type.setTitle (n + "type"); freq.setTitle (n + "frequency"); gain.setTitle (n + "gain"); q.setTitle (n + "Q"); slope.setTitle (n + "slope"); repaint();
 }
 void EqGraph::Row::resized() { auto r = getLocalBounds().reduced (0, 1); r.removeFromLeft (20); close.setBounds (r.removeFromRight (20)); slope.setTooltip ("Steepness in dB per octave"); const int w = (r.getWidth() - 92) / 3; type.setBounds (r.removeFromLeft (88)); r.removeFromLeft (4); freq.setBounds (r.removeFromLeft (w).reduced (2, 0)); auto m = r.removeFromLeft (w).reduced (2, 0); gain.setBounds (m); slope.setBounds (m); q.setBounds (r.reduced (2, 0)); }
-void EqGraph::Row::paint (Graphics& g) { if (owner.selected == id) { g.setColour (col::raised); g.fillRect (getLocalBounds()); } const juce::Rectangle<float> d (4, (float) getHeight() / 2 - 5, 10, 10); g.setColour (on ? bandColour (index) : col::faint); if (on) g.fillEllipse (d); else g.drawEllipse (d.reduced (1), 1.5f); }
+void EqGraph::Row::paint (Graphics& g) { if (owner.selected == id) { g.setColour (col::raised); g.fillRect (getLocalBounds()); } const juce::Rectangle<float> d (5, (float) getHeight() / 2 - 5, 10, 10); g.setColour (on ? bandColour (index) : col::faint); const auto hex = hexagon (d.getCentre(), 8.5f); if (on) g.fillPath (hex); else g.strokePath (hexagon (d.getCentre(), 7.5f), juce::PathStrokeType (1.5f)); g.setColour (on ? col::ink : col::dim); g.setFont (ui::type (10.5f, semibold)); g.drawText (String (index + 1), d.expanded (4), Just::centred); }
 
 EqGraph::EqGraph (Session& x, const String& t, const String& f) : s (x), track (t), fx (f), frames (this, [this] { if (++count % 2 == 0 && isShowing()) { spectrum.update (track == "master" ? s.audio.engine().masterTap : s.audio.engine().trackTap, s.playing()); repaint (area().toNearestInt()); } })
 {
@@ -45,11 +45,11 @@ void EqGraph::remove (int id) { s.editEffect (track, fx, [id] (Effect& e) { std:
 void EqGraph::paint (Graphics& g)
 {
     const auto* e = effect(); if (! e) return; const auto a = area(); const double sr = s.project().sampleRate; juce::Graphics::ScopedSaveState st (g); g.reduceClipRegion (a.toNearestInt()); g.fillAll (col::well); LiveSpectrum::grid (g, a, lo, hi); auto y = [&] (double db) { return (float) (a.getHeight() / 2 - db / range * (a.getHeight() / 2 - 8)); };
-    for (int d : { -12, 0, 12 }) { g.setColour (Colour (d ? 0xff242a2e : 0xff454e53)); g.fillRect (0.f, y (d), a.getWidth(), 1.f); g.setColour (col::dim); g.drawText ((d > 0 ? "+" : "") + String (d), 3, (int) y (d) - 14, 30, 13, Just::centredLeft); } g.setColour (col::skin.withAlpha (0.1f)); g.fillPath (spectrum.trace (false, a, sr, lo, hi, -90, true));
+    for (int d : { -12, 0, 12 }) { g.setColour (d ? col::line.withAlpha (0.6f) : col::frame); g.fillRect (0.f, y (d), a.getWidth(), 1.f); g.setColour (col::dim); g.drawText ((d > 0 ? "+" : "") + String (d), 3, (int) y (d) - 14, 30, 13, Just::centredLeft); } g.setColour (col::skin.withAlpha (0.1f)); g.fillPath (spectrum.trace (false, a, sr, lo, hi, -90, true));
     std::vector<std::pair<Sections, int>> on; for (int i = 0; i < (int) e->bands.size(); ++i) if (e->bands[(size_t) i].on) on.emplace_back (designBand (e->bands[(size_t) i], sr), i); juce::Path sum, one; int chosen = -1; for (int i = 0; i < (int) e->bands.size(); ++i) if (e->bands[(size_t) i].id == selected) chosen = i;
     for (int px = 0; px <= getWidth(); px += 2) { const double f = std::min (freqAt ((float) px), sr * 0.499); double db = e->get ("output"), only = 0; for (auto& [c, i] : on) { const double v = responseDb (c, f, sr); db += v; if (i == chosen) only = v; } const float Y = juce::jlimit (-6.f, a.getHeight() + 6, y (db)), Z = juce::jlimit (-6.f, a.getHeight() + 6, y (only)); if (px) { sum.lineTo ((float) px, Y); one.lineTo ((float) px, Z); } else { sum.startNewSubPath (0, Y); one.startNewSubPath (0, Z); } }
-    if (chosen >= 0) { one.lineTo (a.getWidth() + 2, y (0)); one.lineTo (0, y (0)); one.closeSubPath(); g.setColour (bandColour (chosen).withAlpha (0.25f)); g.fillPath (one); } g.setColour (e->bypass ? col::faint : col::brass); g.strokePath (sum, juce::PathStrokeType (2));
-    for (int i = 0; i < (int) e->bands.size(); ++i) { const auto& b = e->bands[(size_t) i]; const bool me = b.id == selected; const auto d = juce::Rectangle<float> (me ? 15.f : 12.f, me ? 15.f : 12.f).withCentre (point (b)); g.setColour (b.on ? bandColour (i) : Colour (0xff3a4247)); g.fillEllipse (d); g.setColour (me ? col::skin : col::well); g.drawEllipse (d, 1.5f); }
+    if (chosen >= 0) { one.lineTo (a.getWidth() + 2, y (0)); one.lineTo (0, y (0)); one.closeSubPath(); fillInlay (g, one, bandColour (chosen), 20, {}, 0.12f, 0.8f, true); } g.setColour (e->bypass ? col::faint : col::brass); { juce::Path under (sum); under.lineTo (a.getWidth() + 2, y (0)); under.lineTo (0, y (0)); under.closeSubPath(); g.setColour ((e->bypass ? col::faint : col::brass).withAlpha (0.14f)); g.fillPath (under); g.setColour (e->bypass ? col::faint : col::brass); } g.strokePath (sum, juce::PathStrokeType (2.4f, juce::PathStrokeType::curved));
+    for (int i = 0; i < (int) e->bands.size(); ++i) { const auto& b = e->bands[(size_t) i]; const bool me = b.id == selected; const auto c = point (b); const float r = me ? 11.f : 9.f; g.setColour (me ? col::skin : col::edge); g.fillPath (hexagon (c, r + 2)); g.setColour (b.on ? bandColour (i) : col::frame); g.fillPath (hexagon (c, r)); g.setColour (b.on ? col::ink : col::text); g.setFont (type (11, semibold)); g.drawText (String (i + 1), juce::Rectangle<float> (22, 16).withCentre (c), Just::centred); }
 }
 void EqGraph::mouseDown (const MouseEvent& e)
 {
