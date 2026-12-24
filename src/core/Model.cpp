@@ -138,8 +138,8 @@ std::vector<Effect> cloneEffects (std::vector<Effect> fx)
 
 Track makeTrack (const String& name, int index, Track::Kind kind)
 {
-    static const juce::uint32 colours[] { 0xffc98b52, 0xff7fa08a, 0xff6f93b5, 0xffb57a86, 0xffa59a5b, 0xff8c83b0, 0xff5f9ea0, 0xffb0785a };
-    Track t; t.id = newId(); t.name = name; t.kind = kind; t.colour = colours[index & 7]; if (kind == Track::Kind::bus) t.height = 52; return t;
+    static const juce::uint32 colours[] { 0xff3aa59b, 0xffecae2e, 0xffc4619a, 0xff5f90da, 0xff9fb03c, 0xffe97b2a, 0xffd9c39a, 0xffe0454a }; // eight woods, each with its own weave
+    Track t; t.id = newId(); t.name = name; t.kind = kind; t.colour = colours[index & 7]; if (kind == Track::Kind::bus) t.height = 56; return t;
 }
 
 /* ---------- factory presets: starting points, since every source differs ---------- */

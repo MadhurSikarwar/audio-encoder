@@ -91,8 +91,8 @@ struct Track
     enum class Kind { audio, bus, master };
     String id, name;
     Kind kind = Kind::audio;
-    juce::uint32 colour = 0xffc98b52;
-    int height = 92;
+    juce::uint32 colour = 0xff3aa59b;
+    int height = 86;
     double inputGainDb = 0, volumeDb = 0, pan = 0;
     bool mute = false, solo = false, armed = false, monitor = false;
     int input = 0; // first hardware input; stereo pairs when stereoInput is set
