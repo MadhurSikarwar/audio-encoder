@@ -13,7 +13,9 @@ void DialogFrame::resized()
 }
 void DialogFrame::paint (Graphics& g)
 {
-    g.fillAll (juce::Colour (0x990a0c0d)); juce::DropShadow (juce::Colour (0x80000000), 30, { 0, 10 }).drawForRectangle (g, box); g.setColour (col::base); g.fillRoundedRectangle (box.toFloat(), 4); g.setColour (juce::Colour (0xff4a5359)); g.drawRoundedRectangle (box.toFloat().reduced (0.5f), 4, 1); g.setColour (col::skin); g.setFont (type (16, semibold)); g.drawText (body->title, box.withHeight (46).withTrimmedLeft (16).withTrimmedRight (50), Just::centredLeft, true); g.setColour (col::line); g.fillRect (box.getX() + 1, box.getY() + 45, box.getWidth() - 2, 1); if (! body->footer.isEmpty()) g.fillRect (box.getX() + 1, box.getBottom() - 50, box.getWidth() - 2, 1);
+    g.fillAll (col::edge.withAlpha (0.72f)); const auto b = box.toFloat(); const auto shape = mitre (b, 22); g.setColour (juce::Colours::black.withAlpha (0.45f)); g.fillPath (mitre (b.expanded (8), 26)); g.setColour (col::base); g.fillPath (shape);
+    { juce::Graphics::ScopedSaveState st (g); g.reduceClipRegion (shape); const auto head = b.withHeight (46); g.setColour (col::raised); g.fillRect (head); const float from = b.getX() + b.getWidth() * 0.62f; fillInlay (g, slant (head.withLeft (from).withTrimmedRight (46), 26, true, true), col::red, 30, head.getTopLeft(), 0.12f); }
+    g.setColour (col::frame); g.strokePath (shape, juce::PathStrokeType (1.2f)); g.setColour (col::skin); g.setFont (type (17, semibold)); g.drawText (body->title, box.withHeight (46).withTrimmedLeft (22).withWidth ((int) (box.getWidth() * 0.6f)), Just::centredLeft, true); if (! body->footer.isEmpty()) { g.setColour (col::line); g.fillRect (box.getX() + 16, box.getBottom() - 50, box.getWidth() - 32, 1); }
 }
 bool DialogFrame::keyPressed (const juce::KeyPress& k) { if (k == juce::KeyPress::escapeKey) ask(); return true; }
 void DialogFrame::mouseDown (const juce::MouseEvent& e) { if (! box.contains (e.getPosition())) ask(); }
@@ -103,7 +105,7 @@ private:
     void paint (Graphics& g) override
     {
         g.setFont (type()); g.setColour (col::dim); for (auto& [n, r] : labels) g.drawText (n, r, Just::centredLeft); g.setColour (col::well); g.fillRect (coverBox); if (cover.isValid()) g.drawImage (cover, coverBox.toFloat(), juce::RectanglePlacement::fillDestination); else { g.setColour (col::faint); g.drawText ("No cover", coverBox, Just::centred); }
-        if (job) { auto r = status.withTrimmedTop (4); g.setColour (col::text); const auto m = job->message(); g.drawText (m.isEmpty() ? "Starting" : m, r.removeFromLeft (r.getWidth() / 2), Just::centredLeft, true); g.drawText (String (juce::roundToInt (job->progress * 100)) + " %", r.removeFromRight (44), Just::centredRight); const auto b = r.toFloat().withSizeKeepingCentre ((float) r.getWidth() - 8, 4); g.setColour (col::raised); g.fillRect (b); g.setColour (col::brass); g.fillRect (b.withWidth (b.getWidth() * (float) job->progress.load())); }
+        if (job) { auto r = status.withTrimmedTop (4); g.setColour (col::text); const auto m = job->message(); g.drawText (m.isEmpty() ? "Starting" : m, r.removeFromLeft (r.getWidth() / 2), Just::centredLeft, true); g.drawText (String (juce::roundToInt (job->progress * 100)) + " %", r.removeFromRight (44), Just::centredRight); const auto b = r.toFloat().withSizeKeepingCentre ((float) r.getWidth() - 8, 10); g.setColour (col::raised); g.fillPath (slant (b, 5)); fillInlay (g, slant (b.withWidth (10 + (b.getWidth() - 10) * (float) job->progress.load()), 5), col::brass, 14, b.getTopLeft(), 0, 1, true); }
         else { const double secs = s.exportSeconds (scope, set.tail); const auto e = estimateSize (set, secs); g.setColour (col::dim); g.drawText (timeText ((int64) (secs * 1000), 1000, 0) + " of audio, " + (e ? (set.format == "wav" ? "" : "about ") + File::descriptionOfSizeInBytes ((int64) *e) : String ("size depends on the music")) + (set.format == "mp4" ? " plus the picture" : ""), status, Just::bottomLeft); }
     }
 };
@@ -192,7 +194,7 @@ const std::vector<Shortcut>& shortcuts()
 class ShortcutsDialog : public DialogBody
 {
 public:
-    ShortcutsDialog() { title = "Keyboard and mouse"; wantWidth = 760; wantHeight = 470; }
+    ShortcutsDialog() { title = "Keyboard and mouse"; wantWidth = 760; wantHeight = 490; }
     void paint (Graphics& g) override
     {
         static const std::vector<Shortcut> mouse { { "Scroll", "Move through tracks" }, { "Shift+scroll", "Move in time" }, { "Ctrl+scroll", "Zoom at the pointer" }, { "Alt+scroll", "Track height" }, { "Drag on the ruler", "Select time" }, { "Alt+drag a clip", "Copy it" }, { "Shift+drag a control", "Fine adjustment" }, { "Double-click a control", "Reset it" }, { "Middle drag", "Move the view" }, { "Drag on the spectrogram", "Select a region" }, { "Scroll on the spectrogram", "Zoom frequency" }, { "Scroll on an EQ point", "Change its Q" } };
