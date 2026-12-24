@@ -6,3 +6,4 @@ __pycache__/
 .playwright-mcp/
 e2e-output/
 *.log
+window-output/

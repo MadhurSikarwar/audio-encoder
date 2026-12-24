@@ -50,7 +50,27 @@ add_library(yosegi_app STATIC ${APP_SOURCES})
 target_link_libraries(yosegi_app PUBLIC yosegi_core yosegi_assets)
 target_precompile_headers(yosegi_app PRIVATE src/app/Look.h)
 
+juce_add_gui_app(Yosegi PRODUCT_NAME "Yosegi" COMPANY_NAME "Yosegi" VERSION ${PROJECT_VERSION} ICON_BIG assets/icon.png
+    DOCUMENT_EXTENSIONS yosegi MICROPHONE_PERMISSION_ENABLED TRUE)
+target_sources(Yosegi PRIVATE src/app/Main.cpp)
+target_link_libraries(Yosegi PRIVATE yosegi_app)
+add_custom_command(TARGET Yosegi POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/helper $<TARGET_FILE_DIR:Yosegi>/helper)
+
 file(GLOB TEST_SOURCES CONFIGURE_DEPENDS tests/*.cpp)
 juce_add_console_app(yosegi_tests PRODUCT_NAME yosegi_tests)
 target_sources(yosegi_tests PRIVATE ${TEST_SOURCES})
 target_link_libraries(yosegi_tests PRIVATE yosegi_core)
+
+# Drives the real interface in a window that stays off the screen.
+juce_add_console_app(yosegi_window_tests PRODUCT_NAME yosegi_window_tests)
+target_sources(yosegi_window_tests PRIVATE tests/window/window.cpp)
+target_include_directories(yosegi_window_tests PRIVATE tests)
+target_link_libraries(yosegi_window_tests PRIVATE yosegi_app)
+
+# A small effect that halves the level twice and delays by 100 samples, to test plugin hosting.
+juce_add_plugin(yosegi_test_plugin FORMATS VST3 PRODUCT_NAME "Test Attenuator" COMPANY_NAME "Yosegi" PLUGIN_MANUFACTURER_CODE Yosg PLUGIN_CODE Tatt)
+target_sources(yosegi_test_plugin PRIVATE tests/plugin/plugin.cpp)
+target_link_libraries(yosegi_test_plugin PRIVATE juce::juce_audio_utils yosegi_options juce::juce_recommended_config_flags)
+get_target_property(TEST_PLUGIN_FILE yosegi_test_plugin_VST3 JUCE_PLUGIN_ARTEFACT_FILE)
+target_compile_definitions(yosegi_window_tests PRIVATE YOSEGI_TEST_PLUGIN="${TEST_PLUGIN_FILE}")
+add_dependencies(yosegi_window_tests yosegi_test_plugin_VST3)
