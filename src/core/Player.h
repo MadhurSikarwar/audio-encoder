@@ -21,6 +21,8 @@ public:
     int64 heard() const { return position; }
     /** Frame the engine is rendering, ahead of `heard` by its latency. */
     int64 rendering() const { return pos.load(); }
+    /** Timeline frame at the very start of the next block of output, which can lie before the start position while effects fill up. */
+    int64 outputFrame() const { const auto t = target.load(); return (t >= 0 ? t : pos.load()) - engine.latency(); }
     void render (float* L, float* R, int n, Engine::Input = {});
     Engine& engine;
 

@@ -42,22 +42,21 @@ bool Audio::startRecording (const Project& p, const juce::File& folder)
         if (! t->armed || t->kind != Track::Kind::audio || t->input >= inputs) continue; const bool stereo = t->stereoInput && t->input + 1 < inputs; const auto f = folder.getNonexistentChildFile (juce::File::createLegalFileName (t->name + " " + stamp), ".wav"); std::unique_ptr<juce::OutputStream> o = f.createOutputStream(); if (! o) continue;
         if (auto wr = wav.createWriterFor (o, juce::AudioFormatWriterOptions{}.withSampleRate (deviceRate).withNumChannels (stereo ? 2 : 1).withBitsPerSample (32).withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint))) w.push_back ({ { t->id, f, 0 }, t->input, stereo, std::make_unique<juce::AudioFormatWriter::ThreadedWriter> (wr.release(), disk, 1 << 17) });
     }
-    if (w.empty()) return false; const juce::ScopedLock sl (devices.getAudioCallbackLock()); writers = std::move (w); recStart = -1; rec = true; return true;
+    if (w.empty()) return false; const juce::ScopedLock sl (devices.getAudioCallbackLock()); writers = std::move (w); recKnown = false; rec = true; return true;
 }
 
 std::vector<Audio::Take> Audio::stopRecording()
 {
     if (! rec) return {}; std::vector<Writer> w; { const juce::ScopedLock sl (devices.getAudioCallbackLock()); rec = false; w.swap (writers); } std::vector<Take> takes; auto* d = devices.getCurrentAudioDevice(); const int64 late = d ? (int64) ((d->getOutputLatencyInSamples() + d->getInputLatencyInSamples()) * projectRate / deviceRate) : 0;
     // The player hears a frame one output latency after it is rendered and reaches us one input latency later.
-    for (auto& x : w) { x.out.reset(); if (recStart >= 0) { x.take.start = recStart - late; takes.push_back (x.take); } else x.take.file.deleteFile(); } return takes;
+    for (auto& x : w) { x.out.reset(); if (recKnown) { x.take.start = recStart - late; takes.push_back (x.take); } else x.take.file.deleteFile(); } return takes;
 }
 
 void Audio::audioDeviceAboutToStart (juce::AudioIODevice* d) { deviceRate = d->getCurrentSampleRate(); fed = 0; for (auto& r : resample) r.reset(); }
 
-/** One block at the project rate. */
-void Audio::mix (float* L, float* R, int n, Engine::Input in)
+void Audio::render (float* L, float* R, int n, Engine::Input in)
 {
-    const int64 at = play->heard(); const bool rolling = play->playing(); play->render (L, R, n, in);
+    const int64 at = std::min (play->heard(), play->outputFrame()); const bool rolling = play->playing(); play->render (L, R, n, in);
     if (previewOn && previewFile) { float a[256], b[256]; for (int i = 0; i < n; i += 256) { const int m = std::min (256, n - i); previewFile->read (previewPos, m, a, b); for (int k = 0; k < m; ++k) { L[i + k] += a[k]; R[i + k] += b[k]; } previewPos += m; } if (previewPos >= previewFile->frames) previewOn = false; }
     if (const double t = bpm; metronome && rolling && t > 0)
     {
@@ -72,13 +71,13 @@ void Audio::mix (float* L, float* R, int n, Engine::Input in)
 void Audio::audioDeviceIOCallbackWithContext (const float* const* in, int nIn, float* const* out, int nOut, int n, const juce::AudioIODeviceCallbackContext&)
 {
     for (int c = 0; c < std::min (nIn, (int) inputPeaks.size()); ++c) { float m = inputPeaks[(size_t) c] * 0.9f; for (int i = 0; i < n; ++i) m = std::max (m, std::abs (in[c][i])); inputPeaks[(size_t) c] = m; }
-    if (rec && play->playing()) { if (recStart < 0) recStart = play->heard(); for (auto& w : writers) if (w.input < nIn) { const float* ch[] { in[w.input], w.stereo && w.input + 1 < nIn ? in[w.input + 1] : in[w.input] }; w.out->write (ch, n); } }
+    if (rec && play->playing()) { if (! recKnown) { recKnown = true; recStart = play->outputFrame() - (deviceRate == projectRate ? 0 : fed + (int) juce::WindowedSincInterpolator::getBaseLatency()); } for (auto& w : writers) if (w.input < nIn) { const float* ch[] { in[w.input], w.stereo && w.input + 1 < nIn ? in[w.input + 1] : in[w.input] }; w.out->write (ch, n); } }
     if (nOut == 0) return; float *L = out[0], *R = nOut > 1 ? out[1] : feed[1].data();
-    if (deviceRate == projectRate) { for (int i = 0; i < n;) { const int m = std::min (n - i, 4096); const float* shifted[32]; Engine::Input part { shifted, std::min (nIn, 32) }; for (int c = 0; c < part.count; ++c) shifted[c] = in[c] + i; mix (L + i, nOut > 1 ? R + i : R, m, part); i += m; } }
+    if (deviceRate == projectRate) { for (int i = 0; i < n;) { const int m = std::min (n - i, 4096); const float* shifted[32]; Engine::Input part { shifted, std::min (nIn, 32) }; for (int c = 0; c < part.count; ++c) shifted[c] = in[c] + i; render (L + i, nOut > 1 ? R + i : R, m, part); i += m; } }
     else
     {
         // The sound card runs at another rate than the project, so the mix is converted on the way out.
-        const double ratio = projectRate / deviceRate; const int want = (int) std::ceil (n * ratio) + 4; if (want > fed && want < (int) feed[0].size()) { mix (feed[0].data() + fed, feed[1].data() + fed, want - fed, {}); fed = want; }
+        const double ratio = projectRate / deviceRate; const int want = (int) std::ceil (n * ratio) + 4; if (want > fed && want < (int) feed[0].size()) { render (feed[0].data() + fed, feed[1].data() + fed, want - fed, {}); fed = want; }
         const int used = resample[0].process (ratio, feed[0].data(), L, n); if (nOut > 1) resample[1].process (ratio, feed[1].data(), R, n); fed = std::max (0, fed - used); for (auto& f : feed) std::memmove (f.data(), f.data() + used, (size_t) fed * sizeof (float));
     }
     if (nOut == 1 && deviceRate == projectRate && n <= 4096) for (int i = 0; i < n; ++i) L[i] = (L[i] + R[i]) * 0.5f; for (int c = 2; c < nOut; ++c) std::fill_n (out[c], n, 0.f);
