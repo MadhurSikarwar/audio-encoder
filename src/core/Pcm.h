@@ -51,5 +51,7 @@ public:
     static std::shared_ptr<const Peaks> build (const PcmFile&, const std::function<bool()>& cancelled = {});
     /** Extremes of [a, b) for one channel, from the finest level that is cheap at this width. */
     std::pair<float, float> range (int channel, double a, double b) const;
+    /** The same, but read from the recording itself where even the finest level would be too coarse. The first sample after the stretch is included, so neighbours meet. */
+    std::pair<float, float> exact (const PcmFile*, int channel, double a, double b) const;
 };
 } // namespace yosegi

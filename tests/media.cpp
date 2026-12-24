@@ -79,3 +79,7 @@ TEST ("model: Demucs splits a mix into stems that add back up")
     const auto r = separate (s, SR, "htdemucs", Device::automatic, 1, {}); std::cout << "    ran on " << r.device << (sup.gpu.isEmpty() ? String() : " (" + sup.gpu + ")") << std::endl; CHECK (r.stems.size() == 4); const auto mix = load (s); std::vector<float> sum (mix.x.size()); double drums = 0; for (auto& st : r.stems) { const auto a = load (st.source); for (size_t i = 0; i < sum.size(); ++i) sum[i] += a.x[i]; if (st.name == "drums") drums = a.level (0, a.frames()); }
     double d = 0, m = 0; for (size_t i = 0; i < sum.size(); ++i) { d += juce::square ((double) sum[i] - mix.x[i]); m += juce::square ((double) mix.x[i]); } CHECK (10 * std::log10 (d / m) < -12); CHECK (drums > -40); CHECK (separate (s, SR, "htdemucs", Device::automatic, 1, {}).cached);
 }
+TEST ("waveforms up close are read from the samples themselves")
+{
+    const auto s = makeSource (SR, 2, noise (0.9)); const auto f = PcmFile::open (s); const auto p = Peaks::build (*f); juce::Random r (2); for (int k = 0; k < 200; ++k) { const double w = 1 + r.nextDouble() * 120, a = r.nextDouble() * (SR - 400); const int ch = k & 1; float lo = 9, hi = -9; for (int64 i = (int64) a; i <= (int64) std::ceil (a + w); ++i) { lo = std::min (lo, f->data()[i * 2 + ch]); hi = std::max (hi, f->data()[i * 2 + ch]); } const auto got = p->exact (f.get(), ch, a, a + w); CHECK (got.first == lo && got.second == hi); }
+}

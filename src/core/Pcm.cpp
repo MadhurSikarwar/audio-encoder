@@ -74,4 +74,10 @@ std::pair<float, float> Peaks::range (int channel, double a, double b) const
     for (int64 i = i0; i < i1; ++i) { const float* v = l->v.data() + (size_t) i * stride + channel * 2; lo = std::min (lo, v[0]); hi = std::max (hi, v[1]); }
     return { lo, hi };
 }
+std::pair<float, float> Peaks::exact (const PcmFile* f, int channel, double a, double b) const
+{
+    if (f == nullptr || b - a >= factors[0] * 2) return range (channel, a, b);
+    const int64 i0 = std::clamp<int64> ((int64) std::floor (a), 0, std::max<int64> (0, f->frames - 1)), i1 = std::clamp<int64> ((int64) std::ceil (b) + 1, i0 + 1, std::max (i0 + 1, f->frames)); if (f->frames == 0) return { 0.f, 0.f };
+    const float* v = f->data() + i0 * f->channels + std::min (channel, f->channels - 1); float lo = *v, hi = *v; for (int64 i = i0; i < i1; ++i, v += f->channels) { lo = std::min (lo, *v); hi = std::max (hi, *v); } return { lo, hi };
+}
 } // namespace yosegi
