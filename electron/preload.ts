@@ -8,6 +8,7 @@ const bridge: ThekaBridge = {
   pathFor: (f) => webUtils.getPathForFile(f),
   render: (id, req) => ipcRenderer.invoke('render', id, req),
   cancelRender: (id) => ipcRenderer.send('render:cancel', id),
+  dropRender: (path) => ipcRenderer.send('render:drop', path),
   onRenderProgress: (fn) => void ipcRenderer.on('render:progress', (_, id, p) => fn(id, p)),
   reveal: (p) => ipcRenderer.send('reveal', p),
   setTitle: (t) => ipcRenderer.send('title', t),

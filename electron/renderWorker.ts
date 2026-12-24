@@ -62,7 +62,7 @@ function run(): RenderResult {
   if (req.mode === 'measure') return { loudness: bounce(reader, { project, start, end, target, cancelled, progress, write() {} }) };
 
   const norm = req.normalize, first = norm ? out.replace(/\.f32$/, '.pre.f32') : out, w = writer(first);
-  let loudness = bounce(reader, { project, start, end, target, cancelled, progress: (p) => progress(norm ? p * 0.85 : p), write: w.write });
+  let loudness = bounce(reader, { project, start, end, target, original: req.original, cancelled, progress: (p) => progress(norm ? p * 0.85 : p), write: w.write });
   w.close();
   let gainDb = 0;
   if (norm) {

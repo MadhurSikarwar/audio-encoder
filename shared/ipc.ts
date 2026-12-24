@@ -12,6 +12,8 @@ export interface RenderRequest {
   /** noise mode: stop the track's chain before this effect. */
   effectId?: string;
   quietest?: boolean;
+  /** Bypass effects and spectral edits, for A/B. */
+  original?: boolean;
 }
 export interface RenderResult { source?: SourceRef; loudness?: LoudnessReport; profile?: number[]; gainDb?: number }
 
@@ -25,6 +27,7 @@ export interface ThekaBridge {
   pathFor(file: File): string;
   render(id: string, req: RenderRequest): Promise<RenderResult>;
   cancelRender(id: string): void;
+  dropRender(path: string): void;
   onRenderProgress(fn: (id: string, p: number) => void): void;
   reveal(path: string): void;
   setTitle(title: string): void;
