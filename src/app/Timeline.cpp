@@ -19,6 +19,12 @@ juce::PopupMenu instrumentMenu (Session& s, std::function<void (Effect)> use)
     std::map<String, juce::PopupMenu> makers; for (auto& d : s.plugins.known.getTypes()) if (d.isInstrument) item (makers[d.manufacturerName.isEmpty() ? String ("Other") : d.manufacturerName], d.name, [use, d] { use (Plugins::effectFor (d)); }); for (auto& [n, p] : makers) m.addSubMenu (n, p); item (m, makers.empty() ? "Find VST3 instruments" : "Look for more", [&s] { s.findPlugins(); }); return m;
 }
 
+juce::PopupMenu selectionMenu (Session& s)
+{
+    juce::PopupMenu m; item (m, "Play it", [&s] { s.play(); }, true, "Space"); m.addSeparator(); item (m, "Cut", [&s] { s.copyClips(); s.deleteSelection(); }, true, "Ctrl+X"); item (m, "Copy", [&s] { s.copyClips(); }, true, "Ctrl+C"); item (m, "Paste over it", [&s] { s.pasteClips (false); }, true, "Ctrl+V"); item (m, "Duplicate", [&s] { s.duplicateClips(); }, true, "Ctrl+D"); item (m, "Delete", [&s] { s.deleteSelection(); }, true, "Del", false, true); item (m, "Delete and close the gap", [&s] { s.rippleDelete(); }, true, "Shift+Del", false, true); m.addSeparator();
+    item (m, "Fade in", [&s] { s.fadeSelected (true); }); item (m, "Fade out", [&s] { s.fadeSelected (false); }); item (m, "Reverse", [&s] { s.reverseSelected(); }); m.addSeparator(); item (m, "Make it a clip of its own", [&s] { s.isolateSelected(); }); item (m, "Export this stretch of the mix...", [&s] { s.openDialog ("export", "range"); }); item (m, "Zoom to it", [&s] { s.zoomToRange(); }, true, "Z"); return m;
+}
+
 static float laneY (double v, const LaneInfo& i, int y, int h) { return (float) (y + 7 + (1 - juce::jlimit (0.0, 1.0, i.position (v))) * (h - 14)); }
 
 /** Every curve a track can have. Curves that exist are ticked. */
@@ -53,12 +59,13 @@ TimelineCanvas::Hit TimelineCanvas::hit (Point<int> p) const
     int y = top - scroll; for (auto& t : pr.tracks)
     {
         const int h = t->height; if (p.y >= y + h) { y += h; continue; }
+        if (s.range && ! s.lanes.contains (t->id) && (s.rangeTracks.empty() || s.rangeTracks.contains (t->id)) && p.y > y + bar) for (int e = 0; e < 2; ++e) if (std::abs (x ((double) (e ? s.range->end : s.range->start)) - p.x) < 4) return { e ? Part::rangeEnd : Part::rangeStart, t->id, {}, {}, -1, y };
         if (auto l = s.lanes.find (t->id); l != s.lanes.end()) if (const auto info = s.lane (t->id, l->second)) { const auto& pts = lanePoints (*t, l->second); int at = -1; for (int i = 0; i < (int) pts.size(); ++i) if (std::hypot (x ((double) pts[(size_t) i].frame) - p.x, laneY (pts[(size_t) i].value, *info, y, h) - (float) p.y) < 8) at = i; return { Part::point, t->id, {}, {}, at, y }; }
         for (auto c = t->clips.rbegin(); c != t->clips.rend(); ++c)
         {
             const double a = x ((double) c->start), b = x ((double) c->end()); if (p.x < a - 3 || p.x > b + 3) continue; Part part = Part::clip;
             if (c->midi) { if (b - a > 20) part = p.x < a + 7 ? Part::left : p.x > b - 7 ? Part::right : Part::clip; } else if (b - a > 36) { const double in = a + (double) c->fadeIn / s.view.fpp, out = b - (double) c->fadeOut / s.view.fpp; if (p.y < y + 16 && (std::abs (p.x - in) < 7 || (p.x < a + 9 && ! c->fadeIn))) part = Part::fadeIn; else if (p.y < y + 16 && (std::abs (p.x - out) < 7 || (p.x > b - 9 && ! c->fadeOut))) part = Part::fadeOut; else if (p.x < a + 7) part = Part::left; else if (p.x > b - 7) part = Part::right; }
-            return { part, t->id, c->id, {}, -1, y };
+            if (part == Part::clip && p.y < y + bar) part = Part::header; return { part, t->id, c->id, {}, -1, y };
         }
         return { Part::lane, t->id, {}, {}, -1, y };
     }
@@ -85,19 +92,21 @@ void TimelineCanvas::paintClip (Graphics& g, const Track& t, const Clip& c, int 
     if (! peaks) { g.setColour (col::text); g.setFont (type (12)); g.drawText (present (c.source) ? "Drawing waveform..." : "Audio missing", box.reduced (8, 0).withTrimmedTop (14), Just::centredLeft); }
     else for (int q = 0; q < lanes; ++q)
     {
-        const float mid = body + bh * ((float) q + 0.5f), lim = bh / 2 - 1; const double amp = lim * dbToGain (c.gainDb); auto clipY = [&] (double val) { return mid - (float) juce::jlimit ((double) -lim, (double) lim, val * amp); }; juce::Path p;
-        if (v.fpp < 0.6)
+        const float mid = body + bh * ((float) q + 0.5f), lim = bh / 2 - 1; const double amp = lim * dbToGain (c.gainDb + s.tall); auto clipY = [&] (double val) { return mid - (float) juce::jlimit ((double) -lim, (double) lim, val * amp); }; juce::Path p;
+        const auto f = v.fpp < Peaks::factors[0] * 2 ? PcmFile::open (c.source) : nullptr;
+        if (v.fpp < 3)
         {
-            const auto f = PcmFile::open (c.source); if (! f) break; const int64 f0 = std::max<int64> (0, (int64) (v.start - (double) c.start)), f1 = std::min (c.length - 1, (int64) (v.start + getWidth() * v.fpp - (double) c.start) + 1); std::vector<float> L, R; const int n = (int) std::max<int64> (0, f1 - f0 + 1); L.resize ((size_t) n); R.resize ((size_t) n); if (n) f->read (c.offset + f0, n, L.data(), R.data()); juce::RectangleList<float> dots;
+            // Close up, the line runs through every sample.
+            if (! f) break; const int64 f0 = std::max<int64> (0, (int64) (v.start - (double) c.start)), f1 = std::min (c.length - 1, (int64) (v.start + getWidth() * v.fpp - (double) c.start) + 1); std::vector<float> L, R; const int n = (int) std::max<int64> (0, f1 - f0 + 1); L.resize ((size_t) n); R.resize ((size_t) n); if (n) f->read (c.offset + f0, n, L.data(), R.data()); juce::RectangleList<float> dots;
             for (int i = 0; i < n; ++i) { const float px = (float) x ((double) (c.start + f0 + i)), py = clipY ((q ? R : L)[(size_t) i] * fadeGain (c, f0 + i)); if (i) p.lineTo (px, py); else p.startNewSubPath (px, py); if (v.fpp < 0.16) dots.addWithoutMerging ({ px - 2, py - 2, 4, 4 }); } g.strokePath (p, juce::PathStrokeType (1.2f)); g.fillRectList (dots);
         }
         else
         {
-            const auto clip = g.getClipBounds(); const int x0 = std::max ((int) l, clip.getX() - 1), x1 = std::min ((int) std::ceil (r), clip.getRight() + 1); if (x1 <= x0) continue; std::vector<Point<float>> under; under.reserve ((size_t) (x1 - x0)); const bool fades = c.fadeIn || c.fadeOut; bool first = true;
-            for (int px = x0; px < x1; ++px)
+            const auto clip = g.getClipBounds(); const int x0 = std::max ((int) l, clip.getX() - 1), x1 = std::min ((int) std::ceil (r), clip.getRight() + 1); if (x1 <= x0) continue; std::vector<Point<float>> under; const float fine = 1 / juce::jlimit (1.f, 3.f, (float) g.getInternalContext().getPhysicalPixelScaleFactor()); const double wide = v.fpp * fine; const int columns = (int) std::ceil ((float) (x1 - x0) / fine); under.reserve ((size_t) columns); const bool fades = c.fadeIn || c.fadeOut; bool first = true;
+            for (int k = 0; k < columns; ++k) // one column for each pixel of the screen
             {
-                const double f = v.start + px * v.fpp - (double) c.start; if (f + v.fpp < 0 || f >= (double) c.length) continue; const double f0 = std::max (0.0, f), f2 = std::min ((double) c.length, f + v.fpp); auto [lo, hi] = peaks->range (std::min (q, peaks->channels - 1), (double) c.offset + f0, (double) c.offset + f2);
-                if (lanes == 1 && peaks->channels == 2) { const auto o = peaks->range (1, (double) c.offset + f0, (double) c.offset + f2); lo = std::min (lo, o.first); hi = std::max (hi, o.second); } const double e = fades ? fadeGain (c, (int64) f0) : 1; float yt = clipY (hi * e), yb = clipY (lo * e); if (yb - yt < 1) { yt -= 0.5f; yb += 0.5f; } if (first) p.startNewSubPath ((float) px, yt); else p.lineTo ((float) px, yt); first = false; under.push_back ({ (float) px, yb });
+                const float px = (float) x0 + (float) k * fine; const double at = v.start + px * v.fpp - (double) c.start; if (at + wide < 0 || at >= (double) c.length) continue; const double f0 = std::max (0.0, at), f2 = std::min ((double) c.length, at + wide); auto [lo, hi] = peaks->exact (f.get(), std::min (q, peaks->channels - 1), (double) c.offset + f0, (double) c.offset + f2);
+                if (lanes == 1 && peaks->channels == 2) { const auto o = peaks->exact (f.get(), 1, (double) c.offset + f0, (double) c.offset + f2); lo = std::min (lo, o.first); hi = std::max (hi, o.second); } const double e = fades ? fadeGain (c, (int64) f0) : 1; float yt = clipY (hi * e), yb = clipY (lo * e); if (yb - yt < 1) { yt -= 0.5f; yb += 0.5f; } if (first) p.startNewSubPath (px, yt); else p.lineTo (px, yt); first = false; under.push_back ({ px, yb });
             }
             for (size_t i = under.size(); i-- > 0;) p.lineTo (under[i]); if (! first) { p.closeSubPath(); cutOut (p); }
         }
@@ -155,7 +164,12 @@ void TimelineCanvas::paint (Graphics& g)
             } y += t->height;
         }
     }
-    if (s.range) { const float a = (float) x ((double) s.range->start), b = (float) x ((double) s.range->end); g.setColour (col::skin.withAlpha (0.09f)); g.fillRect (a, (float) ruler, b - a, (float) h); g.setColour (col::skin.withAlpha (0.5f)); g.fillRect (a, (float) ruler, 1.f, (float) h); g.fillRect (b, (float) ruler, 1.f, (float) h); }
+    if (s.range)
+    {
+        // On the ruler a selection spans everything. On tracks it is drawn only where it applies, and stronger.
+        const float a = (float) x ((double) s.range->start), b = (float) x ((double) s.range->end); auto mark = [&] (float from, float to, float strength) { g.setColour (col::skin.withAlpha (strength)); g.fillRect (a, from, b - a, to - from); g.setColour (col::skin.withAlpha (0.7f)); g.fillRect (a, from, 1.f, to - from); g.fillRect (b - 1, from, 1.f, to - from); };
+        if (s.rangeTracks.empty()) mark ((float) ruler, (float) h, 0.09f); else { mark ((float) ruler, (float) top, 0.2f); juce::Graphics::ScopedSaveState state (g); g.reduceClipRegion (0, top, w, h - top); int y = top - scroll; for (auto& t : p.tracks) { if (s.rangeTracks.contains (t->id)) mark ((float) y, (float) (y + t->height - 1), 0.2f); y += t->height; } }
+    }
     g.setColour (col::raised); g.fillRect (0, 0, w, ruler); g.setColour (col::base); g.fillRect (0, ruler, w, marks);
     if (p.loopEnd > p.loopStart) { g.setColour (p.loop ? col::brass : col::frame); g.fillPath (slant ({ (float) x ((double) p.loopStart), (float) ruler - 6, std::max (2.f, (float) ((double) (p.loopEnd - p.loopStart) / v.fpp)), 6.f }, 0)); }
     g.setFont (type (12)); const int digits = step >= 1 ? 0 : std::min (5, (int) std::ceil (-std::log10 (step))); for (double t = std::ceil (v.start / sr / step) * step; t * sr < end; t += step) { const int px = (int) x (t * sr); g.setColour (col::faint); g.fillRect (px, 14, 1, 8); g.setColour (col::dim); g.drawText (timeText ((int64) std::llround (t * sr), sr, digits), px + 4, 3, 90, 16, Just::centredLeft); }
@@ -166,6 +180,7 @@ void TimelineCanvas::paint (Graphics& g)
         const float px = (float) x ((double) m.frame); if (px < -200 || px > (float) w + 6) continue; if (m.kind == Marker::Kind::beat) { g.setColour (col::blue); g.fillRect (px, (float) ruler + 6, 1.f, (float) marks - 6); continue; }
         g.setColour (m.kind == Marker::Kind::sync ? col::green : col::brass); g.fillRect (px, (float) ruler, 1.2f, (float) h); juce::Path f; f.addTriangle (px, (float) ruler + 2, px + 9, (float) ruler + 6.5f, px, (float) ruler + 11); g.fillPath (f); if (m.label.isNotEmpty()) g.drawText (m.label, (int) px + 12, ruler, 180, marks, Just::centredLeft, true);
     }
+    if (s.tall > 0) { const auto text = "Waveforms " + String (juce::roundToInt (dbToGain (s.tall))) + "x taller"; const auto f = type (12, semibold); const Rectangle<float> tag ((float) w - (float) textWidth (text, f) - 24, (float) h - 22, (float) textWidth (text, f) + 18, 17); g.setColour (col::edge.withAlpha (0.92f)); g.fillPath (mitre (tag, 6)); g.setColour (col::brass); g.setFont (f); g.drawText (text, tag, Just::centred); }
     g.setColour (col::edge); g.fillRect (0, top - 1, w, 1); if (dropping) { g.setColour (col::brass); g.drawRect (getLocalBounds(), 2); }
 }
 
@@ -173,6 +188,21 @@ void TimelineCanvas::paint (Graphics& g)
 void TimelineCanvas::rangeDrag (const MouseEvent& e, std::function<void()> click)
 {
     const auto t = targets ({}); const auto a = snapped (frameAt (e.x), t); drag = [this, t, a] (const MouseEvent& m, const String&) { const auto b = snapped (frameAt (m.x), t); s.setRange (Range { std::min (a, b), std::max (a, b) }); }; release = [click] (bool did) { if (! did) click(); };
+}
+
+/** Selects sound by dragging, on every track the pointer passes over. `anchor` is the end that stays. */
+void TimelineCanvas::soundDrag (int64 anchor, const String& track, std::set<String> keep, std::function<void()> click)
+{
+    const auto t = targets ({}); const bool wide = keep.empty(); drag = [this, t, anchor, track, keep, wide] (const MouseEvent& m, const String&)
+    {
+        const auto b = edgeNear (frameAt (m.x), track, t); auto on = keep; if (wide) { const auto& all = s.project().tracks; int y = top - scroll, first = s.project().indexOf (track), last = first; for (int i = 0; i < (int) all.size(); ++i) { if (m.y >= y) last = i; y += all[(size_t) i]->height; } if (last < first) std::swap (first, last); for (int i = first; i <= last; ++i) if (holdsClips (*all[(size_t) i])) on.insert (all[(size_t) i]->id); }
+        s.setRange (Range { std::min (anchor, b), std::max (anchor, b) }, on);
+    }; release = [click] (bool did) { if (! did && click) click(); };
+}
+/** Where the edge of a selection goes: to a snap target, or else to the nearest point where the wave crosses zero, which is never more than a millisecond and a half away. */
+int64 TimelineCanvas::edgeNear (double f, const String& track, const std::vector<int64>& t) const
+{
+    const auto to = std::max<int64> (0, snapped (f, t)); if (! s.snap || std::abs ((double) to - f) > 0.51) return to; const auto* q = s.project().track (track); if (! q) return to; for (auto& c : q->clips) if (to > c.start && to < c.end()) return zeroNear (c, to, (int) (s.project().sampleRate * 0.0015)); return to;
 }
 
 void TimelineCanvas::mouseDown (const MouseEvent& e)
@@ -184,9 +214,15 @@ void TimelineCanvas::mouseDown (const MouseEvent& e)
     if (h.part == Part::ruler || h.part == Part::marks) { rangeDrag (e, [this, f] { s.seek ((int64) f); s.setRange ({}); }); return; }
     if (h.part == Part::marker) { int64 from = 0; for (auto& m : s.project().markers) if (m.id == h.marker) from = m.frame; auto t = targets ({}); std::erase (t, from); drag = [this, t, from, id = h.marker] (const MouseEvent& m, const String& k) { const auto to = std::max<int64> (0, snapped ((double) from + m.getDistanceFromDragStartX() * s.view.fpp, t)); s.editMarker (id, [to] (Marker& q) { q.frame = to; }, k); }; release = [this, from] (bool did) { if (! did) s.seek (from); }; return; }
     if (h.part == Part::tempo) { const int64 from = s.project().tempos[(size_t) h.point].frame; const auto t = targets ({}); drag = [this, t, from, i = h.point] (const MouseEvent& m, const String& k) { double f = (double) from + m.getDistanceFromDragStartX() * s.view.fpp, best = f, near_ = 8 * s.view.fpp; for (auto q : t) if (std::abs ((double) q - f) < near_) { near_ = std::abs ((double) q - f); best = (double) q; } s.moveTempo (i, std::max<int64> (0, (int64) best), k); }; release = [this, from] (bool did) { if (! did) s.seek (from); }; return; }
-    if (h.part == Part::nothing) { rangeDrag (e, clear); return; } s.selectTrack (h.track); if (h.part == Part::point) { pointDrag (h, e); return; } if (h.part == Part::lane) { rangeDrag (e, clear); return; }
+    if (h.part == Part::nothing) { rangeDrag (e, clear); return; }
+    if (h.part == Part::rangeStart || h.part == Part::rangeEnd) { soundDrag (h.part == Part::rangeEnd ? s.range->start : s.range->end, h.track, s.rangeTracks, {}); return; }
+    // Shift and a click stretch the selection to the pointer.
+    if (e.mods.isShiftDown() && s.range && (h.part == Part::clip || h.part == Part::lane)) { const auto r = *s.range; const auto at = edgeNear (f, h.track, targets ({})); const auto anchor = std::abs (at - r.start) < std::abs (at - r.end) ? r.end : r.start; soundDrag (anchor, h.track, s.rangeTracks, {}); s.setRange (Range { std::min (anchor, at), std::max (anchor, at) }, s.rangeTracks); return; }
+    s.selectTrack (h.track); if (h.part == Part::point) { pointDrag (h, e); return; } if (h.part == Part::lane) { soundDrag (edgeNear (f, h.track, targets ({})), h.track, {}, clear); return; }
     if (s.splitTool) { s.split (snapped (f, targets ({})), h.clip); return; }
-    auto ids = s.clips; const bool many = e.mods.isShiftDown() || e.mods.isCtrlDown(); if (many) { if (s.selected (h.clip)) std::erase (ids, h.clip); else ids.push_back (h.clip); } else if (! s.selected (h.clip)) ids = { h.clip }; s.selectClips (ids); if (std::find (ids.begin(), ids.end(), h.clip) == ids.end()) return; if (h.part == Part::clip) clipDrag (h, e); else edgeDrag (h);
+    auto ids = s.clips; const bool many = e.mods.isShiftDown() || e.mods.isCtrlDown(); if (many) { if (s.selected (h.clip)) std::erase (ids, h.clip); else ids.push_back (h.clip); } else if (! s.selected (h.clip)) ids = { h.clip }; s.selectClips (ids); if (std::find (ids.begin(), ids.end(), h.clip) == ids.end()) return;
+    if (h.part == Part::header || (h.part == Part::clip && (many || e.mods.isAltDown()))) { clipDrag (h, e); return; } if (h.part != Part::clip) { edgeDrag (h); return; }
+    soundDrag (edgeNear (f, h.track, targets ({})), h.track, {}, [this, f, id = h.clip] { s.selectClips ({ id }); s.setRange ({}); if (! s.playing()) s.seek ((int64) f); });
 }
 
 void TimelineCanvas::edgeDrag (const Hit& h)
@@ -231,13 +267,13 @@ void TimelineCanvas::mouseUp (const MouseEvent&) { const auto r = std::exchange 
 void TimelineCanvas::mouseExit (const MouseEvent&) { hoverX = -1; }
 void TimelineCanvas::mouseMove (const MouseEvent& e)
 {
-    const auto h = hit (e.getPosition()); using C = juce::MouseCursor; hoverX = e.x; if (const int now = h.part == Part::point ? h.point : -1; now != hot.point || (now >= 0 && h.track != hot.track)) { hot = h; hot.point = now; repaint(); } setMouseCursor (h.part == Part::clip ? (s.splitTool ? C::IBeamCursor : C::NormalCursor) : h.part == Part::left || h.part == Part::right ? C::LeftRightResizeCursor : h.part == Part::fadeIn || h.part == Part::fadeOut || h.part == Part::marker || h.part == Part::tempo ? C::PointingHandCursor : h.part == Part::point ? (h.point >= 0 ? C::DraggingHandCursor : C::CrosshairCursor) : C::NormalCursor);
+    const auto h = hit (e.getPosition()); using C = juce::MouseCursor; hoverX = e.x; if (const int now = h.part == Part::point ? h.point : -1; now != hot.point || (now >= 0 && h.track != hot.track)) { hot = h; hot.point = now; repaint(); } setMouseCursor (s.splitTool && (h.part == Part::clip || h.part == Part::header) ? C::CrosshairCursor : h.part == Part::clip ? C::IBeamCursor : h.part == Part::header ? C::DraggingHandCursor : h.part == Part::rangeStart || h.part == Part::rangeEnd ? C::LeftRightResizeCursor : h.part == Part::left || h.part == Part::right ? C::LeftRightResizeCursor : h.part == Part::fadeIn || h.part == Part::fadeOut || h.part == Part::marker || h.part == Part::tempo ? C::PointingHandCursor : h.part == Part::point ? (h.point >= 0 ? C::DraggingHandCursor : C::CrosshairCursor) : C::NormalCursor);
 }
-void TimelineCanvas::mouseDoubleClick (const MouseEvent& e) { const auto h = hit (e.getPosition()); if (h.part == Part::marker) renameMarker (h.marker); else if (h.part == Part::marks) s.addMarker (Marker::Kind::section, (int64) frameAt (e.x)); else if (h.part == Part::lane && s.project().track (h.track) && playsNotes (*s.project().track (h.track))) s.addMidiClip (h.track, (int64) frameAt (e.x)); else if (h.clip.isNotEmpty()) if (auto* c = s.project().clip (h.clip).second) s.setRange (Range { c->start, c->end() }); }
+void TimelineCanvas::mouseDoubleClick (const MouseEvent& e) { const auto h = hit (e.getPosition()); if (h.part == Part::marker) renameMarker (h.marker); else if (h.part == Part::marks) s.addMarker (Marker::Kind::section, (int64) frameAt (e.x)); else if (h.part == Part::lane && s.project().track (h.track) && playsNotes (*s.project().track (h.track))) s.addMidiClip (h.track, (int64) frameAt (e.x)); else if (h.clip.isNotEmpty()) if (auto* c = s.project().clip (h.clip).second) s.setRange (Range { c->start, c->end() }, { h.track }); }
 void TimelineCanvas::mouseMagnify (const MouseEvent& e, float k) { s.zoom (1 / (double) k, e.x); }
 void TimelineCanvas::mouseWheelMove (const MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    if (e.mods.isCtrlDown()) s.zoom (std::exp (-w.deltaY * 1.1), e.x); else if (e.mods.isAltDown()) s.edit ([k = std::exp (w.deltaY * 0.6)] (Project& p) { std::vector<String> ids; for (auto& t : p.tracks) ids.push_back (t->id); for (auto& i : ids) { auto* t = p.edit (i); t->height = juce::jlimit (44, 400, juce::roundToInt (t->height * k)); } }, "heights");
+    if (e.mods.isCtrlDown() && e.mods.isShiftDown()) s.setTall (s.tall + (w.deltaY > 0 || w.deltaX > 0 ? 3 : -3)); else if (e.mods.isCtrlDown()) s.zoom (std::exp (-w.deltaY * 1.1), e.x); else if (e.mods.isAltDown()) s.edit ([k = std::exp (w.deltaY * 0.6)] (Project& p) { std::vector<String> ids; for (auto& t : p.tracks) ids.push_back (t->id); for (auto& i : ids) { auto* t = p.edit (i); t->height = juce::jlimit (44, 400, juce::roundToInt (t->height * k)); } }, "heights");
     else if (e.mods.isShiftDown() || std::abs (w.deltaX) > std::abs (w.deltaY)) s.setView ({ s.view.start - (std::abs (w.deltaX) > std::abs (w.deltaY) ? w.deltaX : w.deltaY) * 500 * s.view.fpp, s.view.fpp }); else { scroll = juce::jlimit (0, std::max (0, contentHeight() + 60 - (getHeight() - top)), scroll - juce::roundToInt (w.deltaY * 260)); if (onScroll) onScroll(); }
 }
 
@@ -250,6 +286,8 @@ void TimelineCanvas::renameMarker (const String& id)
 void TimelineCanvas::menuFor (const Hit& h, double f)
 {
     juce::PopupMenu m; const auto at = (int64) f; auto& S = s;
+    // On selected sound the menu is about the selection.
+    if (s.range && at >= s.range->start && at < s.range->end && (h.part == Part::clip || h.part == Part::rangeStart || h.part == Part::rangeEnd) && s.rangeTracks.contains (h.track) && s.hasSound()) { showMenu (selectionMenu (s)); return; }
     if (h.clip.isNotEmpty())
     {
         const auto c = *s.project().clip (h.clip).second; const auto id = c.id;
@@ -270,7 +308,7 @@ void TimelineCanvas::menuFor (const Hit& h, double f)
     else if (h.part == Part::point) { const String lane = s.lanes[h.track]; item (m, "Delete point", [&S, h, lane] { S.editTrack (h.track, [&] (Track& t) { auto& p = lanePoints (t, lane); p.erase (p.begin() + h.point); }); }, h.point >= 0, {}, false, true); m.addSeparator(); m.addSubMenu ("Automation", laneMenu (S, h.track)); }
     else
     {
-        item (m, "Add section marker", [&S, at] { S.addMarker (Marker::Kind::section, at); }, true, "M"); item (m, "Add sync point", [&S, at] { S.addMarker (Marker::Kind::sync, at); }); item (m, "Change tempo here", [&S, at] { S.addTempo (at); }, ! s.tempo().empty()); item (m, "Paste at playhead", [&S] { S.pasteClips(); }, true, "Ctrl+V"); m.addSeparator(); item (m, "Loop time selection", [&S] { S.toggleLoop(); }, s.range.has_value(), "L"); item (m, "Clear audio in time selection", [&S] { S.clearRange(); }, s.range.has_value(), {}, false, true); item (m, "Cut time selection out of all tracks", [&S] { S.selectClips ({}); S.rippleDelete(); }, s.range.has_value(), {}, false, true); item (m, "Insert silence of this length on all tracks", [&S] { S.insertSilence(); }, s.range.has_value()); item (m, "Crossfade overlapping clips", [&S] { S.edit ([] (Project& p) { p.crossfade = ! p.crossfade; }); }, true, {}, s.project().crossfade); item (m, "Zoom to time selection", [&S] { S.zoomToRange(); }, s.range.has_value(), "Z"); m.addSeparator(); if (const auto* t = s.project().track (h.track); t && playsNotes (*t)) item (m, "Add clip for notes", [&S, at, i = h.track] { S.addMidiClip (i, at); }); item (m, "Add track", [&S] { S.addTrack(); }, true, "Ctrl+T"); item (m, "Add instrument", [&S] { S.addTrack (Track::Kind::instrument); }, true, "Ctrl+Shift+T"); item (m, "Add bus", [&S] { S.addTrack (Track::Kind::bus); }, true, "Ctrl+B");
+        item (m, "Add section marker", [&S, at] { S.addMarker (Marker::Kind::section, at); }, true, "M"); item (m, "Add sync point", [&S, at] { S.addMarker (Marker::Kind::sync, at); }); item (m, "Change tempo here", [&S, at] { S.addTempo (at); }, ! s.tempo().empty()); item (m, "Paste at playhead", [&S] { S.pasteClips (false); }, true, "Ctrl+V"); item (m, "Paste and make room", [&S] { S.pasteClips (true); }, true, "Ctrl+Shift+V"); m.addSeparator(); item (m, "Loop time selection", [&S] { S.toggleLoop(); }, s.range.has_value(), "L"); item (m, "Clear audio in time selection", [&S] { S.clearRange(); }, s.range.has_value(), {}, false, true); item (m, "Cut time selection out of all tracks", [&S] { S.selectClips ({}); S.rippleDelete(); }, s.range.has_value(), {}, false, true); item (m, "Insert silence of this length on all tracks", [&S] { S.insertSilence(); }, s.range.has_value()); { juce::PopupMenu q; for (int k : { 0, 6, 12, 18, 24, 36 }) item (q, k ? String (juce::roundToInt (dbToGain (k))) + "x" : String ("Normal"), [&S, k] { S.setTall (k); }, true, {}, std::abs (s.tall - k) < 0.1); m.addSubMenu ("Waveform height", q); } item (m, "Soften cuts", [&S] { S.edit ([] (Project& p) { p.softCuts = ! p.softCuts; }); }, true, {}, s.project().softCuts); item (m, "Crossfade overlapping clips", [&S] { S.edit ([] (Project& p) { p.crossfade = ! p.crossfade; }); }, true, {}, s.project().crossfade); item (m, "Zoom to time selection", [&S] { S.zoomToRange(); }, s.range.has_value(), "Z"); m.addSeparator(); if (const auto* t = s.project().track (h.track); t && playsNotes (*t)) item (m, "Add clip for notes", [&S, at, i = h.track] { S.addMidiClip (i, at); }); item (m, "Add track", [&S] { S.addTrack(); }, true, "Ctrl+T"); item (m, "Add instrument", [&S] { S.addTrack (Track::Kind::instrument); }, true, "Ctrl+Shift+T"); item (m, "Add bus", [&S] { S.addTrack (Track::Kind::bus); }, true, "Ctrl+B");
     }
     showMenu (m);
 }

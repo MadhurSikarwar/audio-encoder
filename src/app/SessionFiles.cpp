@@ -14,7 +14,7 @@ Project Session::withPluginState() const
 
 void Session::replace (Project p, const File& f, bool unsaved)
 {
-    audio.player().stop(); if (audio.recording()) audio.stopRecording(); plugins.closeAll(); wanted.clear(); if (referenceOn) { referenceOn = false; audio.setReference (nullptr, 0, false); } past.clear(); future.clear(); lastKey.clear(); clips.clear(); range.reset(); region.reset(); lanes.clear(); peakCache.clear(); current = std::make_shared<const Project> (std::move (p)); saved = unsaved ? nullptr : current; autosaved = nullptr; file = f; savedAt = {}; track = current->tracks.empty() ? "master" : current->tracks[0]->id; bars = TempoMap (*current);
+    audio.player().stop(); if (audio.recording()) audio.stopRecording(); plugins.closeAll(); wanted.clear(); if (referenceOn) { referenceOn = false; audio.setReference (nullptr, 0, false); } past.clear(); future.clear(); lastKey.clear(); clips.clear(); range.reset(); rangeTracks.clear(); region.reset(); lanes.clear(); peakCache.clear(); current = std::make_shared<const Project> (std::move (p)); saved = unsaved ? nullptr : current; autosaved = nullptr; file = f; savedAt = {}; track = current->tracks.empty() ? "master" : current->tracks[0]->id; bars = TempoMap (*current);
     { const auto* t = current->track (track); audio.setKeyboardTrack (track, t && playsNotes (*t)); } audio.sync (*current); audio.engine().tapHash = Engine::hash (track); audio.player().seek (0); fit(); notify (everything);
 }
 void Session::newProject() { replace (Project(), {}, false); }

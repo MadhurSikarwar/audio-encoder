@@ -37,7 +37,14 @@ void Session::redo() { if (future.empty()) return; lastKey.clear(); past.push_ba
 void Session::selectTrack (const String& id) { if (track == id) return; track = id; audio.engine().tapHash = Engine::hash (id); { const auto* t = current->track (id); audio.setKeyboardTrack (id, t && playsNotes (*t)); } notify (selectionChange); }
 void Session::selectClips (std::vector<String> v) { if (clips == v) return; clips = std::move (v); notify (selectionChange); }
 bool Session::selected (const String& id) const { return std::find (clips.begin(), clips.end(), id) != clips.end(); }
-void Session::setRange (std::optional<Range> r) { if (r && r->end <= r->start) r.reset(); range = r; notify (viewChange | selectionChange); }
+void Session::setRange (std::optional<Range> r, std::set<String> on) { if (r && r->end <= r->start) r.reset(); range = r; rangeTracks = r ? std::move (on) : std::set<String>(); notify (viewChange | selectionChange); }
+Selection Session::selection() const
+{
+    Selection x; if (! range) return x; x.start = range->start; x.end = range->end; x.tracks = rangeTracks; if (! x.tracks.empty()) return x;
+    // A selection from the ruler means the chosen clips, then the chosen track, then everything.
+    for (auto& id : clips) if (const auto [t, c] = current->clip (id); c && c->start < x.end && c->end() > x.start) x.clips.push_back (id); if (! x.clips.empty()) return x;
+    if (const auto* t = selectedTrack(); t && holdsClips (*t)) x.tracks = { t->id }; else for (auto& q : current->tracks) if (holdsClips (*q)) x.tracks.insert (q->id); return x;
+}
 void Session::setRegion (std::optional<Region> r) { region = r; notify (spectroChange); }
 void Session::setView (View v) { v.start = std::max (0.0, v.start); view = v; notify (viewChange); }
 void Session::setSpectro (const std::function<void (SpectroSettings&)>& f) { f (spectro); notify (spectroChange); }
@@ -57,8 +64,10 @@ void Session::timerCallback()
 }
 
 /* ---------- transport ---------- */
-void Session::play()
+void Session::play (bool wholeSong)
 {
+    // With sound selected, only that is played, and the playhead returns to its beginning.
+    if (range && ! wholeSong && ! current->loop && ! audio.recording()) { audio.player().seek (range->start); audio.player().setEnd (range->end, range->start); } else audio.player().setEnd();
     audio.stopPreview(); const auto& p = *current; const auto at = audio.heard(); if (p.loop && ! audio.recording() && (at < p.loopStart || at >= p.loopEnd)) audio.player().seek (p.loopStart); audio.engine().loudness.clipped = 0; audio.player().play(); notify (playChange);
 }
 void Session::stop() { audio.cancelCount(); audio.player().stop(); if (audio.recording()) finishRecording(); notify (playChange); }
@@ -92,7 +101,7 @@ void Session::setArmed (const String& id, bool on)
 void Session::toggleRecord()
 {
     if (audio.recording()) { stop(); return; } if (std::none_of (current->tracks.begin(), current->tracks.end(), [] (auto& t) { return t->armed; })) { say ("Press R on the track you want to record to first"); return; }
-    if (playing()) audio.player().stop(); const auto& p = *current; const double from = (double) (p.loop ? p.loopStart : punch && range ? range->start : audio.heard()), beat = bars.empty() ? p.sampleRate / 2.0 : bars.at (from).beat; const int inBar = bars.empty() ? 4 : bars.at (from).perBar; const auto lead = (int64) std::llround (beat * inBar * std::max (1, countBars)); punchRange.reset(); loopRange.reset(); bool clicks = countBars > 0;
+    if (playing()) audio.player().stop(); audio.player().setEnd(); const auto& p = *current; const double from = (double) (p.loop ? p.loopStart : punch && range ? range->start : audio.heard()), beat = bars.empty() ? p.sampleRate / 2.0 : bars.at (from).beat; const int inBar = bars.empty() ? 4 : bars.at (from).perBar; const auto lead = (int64) std::llround (beat * inBar * std::max (1, countBars)); punchRange.reset(); loopRange.reset(); bool clicks = countBars > 0;
     // A loop is recorded round and round. Punching in plays the music that leads up to the selection, so it needs no clicks.
     if (p.loop && p.loopEnd > p.loopStart) { loopRange = Range { p.loopStart, p.loopEnd }; audio.player().seek (p.loopStart); }
     else if (punch) { if (! range) { say ("Drag across the ruler to choose what to record, or turn off punch-in"); return; } punchRange = range; audio.player().seek (std::max<int64> (0, range->start - lead)); clicks = false; }
@@ -186,18 +195,19 @@ void Session::split (int64 f, const String& only)
 {
     std::vector<String> sel; if (only.isNotEmpty()) sel = { only }; else sel = clips; edit ([&] (Project& p) { for (auto& id : trackIds (p)) { if (! crosses (*p.track (id), f)) continue; auto* t = p.edit (id); std::vector<Clip> more; for (auto& c : t->clips) if (sel.empty() || std::find (sel.begin(), sel.end(), c.id) != sel.end()) if (auto r = splitClip (c, f)) more.push_back (*r); t->clips.insert (t->clips.end(), more.begin(), more.end()); } });
 }
-void Session::deleteSelection() { if (! clips.empty()) edit ([sel = clips] (Project& p) { for (auto& s : sel) if (auto [t, c] = p.editClip (s); c) std::erase_if (t->clips, [&] (auto& x) { return x.id == s; }); }); else if (range) clearRange(); }
-void Session::clearRange()
-{
-    if (! range) return; const auto r = *range; const auto* sel = selectedTrack(); const String only = sel && holdsClips (*sel) ? sel->id : String();
-    edit ([&] (Project& p) { for (auto& id : trackIds (p)) { if (only.isNotEmpty() && id != only) continue; auto* t = p.edit (id); for (int64 f : { r.start, r.end }) { std::vector<Clip> more; for (auto& c : t->clips) if (auto x = splitClip (c, f)) more.push_back (*x); t->clips.insert (t->clips.end(), more.begin(), more.end()); } std::erase_if (t->clips, [&] (auto& c) { return c.start >= r.start && c.end() <= r.end; }); } });
-}
+void Session::deleteSelection() { if (hasSound()) { clearRange(); return; } if (! clips.empty()) edit ([sel = clips] (Project& p) { for (auto& s : sel) if (auto [t, c] = p.editClip (s); c) std::erase_if (t->clips, [&] (auto& x) { return x.id == s; }); }); else if (range) clearRange(); }
+void Session::clearRange() { if (range) edit ([x = selection()] (Project& p) { clearSelection (p, x); }); }
 void Session::rippleDelete()
 {
-    if (! clips.empty()) edit ([sel = clips] (Project& p) { removeAndClose (p, sel); });
+    // Sound that was chosen closes up on its own tracks. A stretch of time alone is taken out of the whole song.
+    if (range && (! rangeTracks.empty() || ! clips.empty()) && hasSound()) { const auto at = range->start; edit ([x = selection()] (Project& p) { closeSelection (p, x); }); setRange ({}); seek (at); }
+    else if (! clips.empty()) edit ([sel = clips] (Project& p) { removeAndClose (p, sel); });
     else if (range) { const auto r = *range; edit ([r] (Project& p) { cutTime (p, r.start, r.end); }); setRange ({}); seek (r.start); }
     else say ("Select clips, or drag across the ruler, to choose what to take out");
 }
+void Session::fadeSelected (bool in) { if (hasSound()) edit ([&] (Project& p) { fadeSelection (p, selection(), in); }); else say ("Drag across a waveform to choose where to fade"); }
+void Session::isolateSelected() { if (! hasSound()) return; std::vector<String> made; edit ([&] (Project& p) { made = isolate (p, selection()); }); setRange ({}); selectClips (made); }
+void Session::reverseSelected() { if (! hasSound()) return; const auto r = *range; const auto on = rangeTracks; isolateSelected(); for (auto& id : std::vector<String> (clips)) if (const auto* c = current->clip (id).second; c && ! c->midi) changeRecipe (id, [] (Recipe& q) { q.reversed = ! q.reversed; }); setRange (r, on); }
 void Session::insertSilence() { if (! range) { say ("Drag across the ruler to choose where, and how much"); return; } edit ([r = *range] (Project& p) { insertTime (p, r.start, r.end - r.start); }); }
 void Session::nudge (int64 by)
 {
@@ -213,7 +223,7 @@ void Session::useTake (const String& id, int index)
 }
 void Session::stepTake (int by) { for (auto& id : std::vector<String> (clips)) if (const auto* c = current->clip (id).second; c && ! c->takes.empty()) { const int n = (int) c->takes.size(); useTake (id, ((c->take + by) % n + n) % n); } }
 void Session::keepTake (const String& id) { editClip (id, [] (Clip& c) { c.takes.clear(); c.take = 0; }); }
-void Session::cropToRange() { if (! range) { say ("Drag across the ruler to choose what to keep first"); return; } edit ([sel = clips, r = *range] (Project& p) { for (auto& s : sel) if (auto [t, c] = p.editClip (s); c) if (const int64 a = std::max (c->start, r.start), b = std::min (c->end(), r.end); b > a) trim (*c, a, b); }); }
+void Session::cropToRange() { if (! hasSound()) { say ("Drag across a waveform to choose what to keep first"); return; } edit ([x = selection()] (Project& p) { std::vector<String> in; for (auto& t : p.tracks) for (auto& c : t->clips) if (x.covers (t->id, c)) in.push_back (c.id); for (auto& id : in) if (auto [t, c] = p.editClip (id); c) trim (*c, std::max (c->start, x.start), std::min (c->end(), x.end)); }); }
 void Session::trim (Clip& c, int64 a, int64 b)
 {
     // Notes have room on both sides; a recording ends where it ends.
@@ -221,14 +231,20 @@ void Session::trim (Clip& c, int64 a, int64 b)
 }
 void Session::duplicateClips()
 {
+    if (hasSound())
+    {
+        // The copy follows the original, and stays selected so that pressing the key again adds one more.
+        const auto r = *range; const auto on = rangeTracks; const auto copied = copySelection (*current, selection()); std::vector<String> made; edit ([&] (Project& p) { made = paste (p, copied, r.end, {}, false); }); selectClips (made); setRange (Range { r.end, r.end + copied.length }, on); return;
+    }
     if (clips.empty()) return; int64 lo = std::numeric_limits<int64>::max(), hi = 0; for (auto& s : clips) if (auto* c = current->clip (s).second) { lo = std::min (lo, c->start); hi = std::max (hi, c->end()); } std::vector<String> made;
-    edit ([&] (Project& p) { for (auto& s : clips) if (auto [t, c] = p.editClip (s); c) { Clip n = *c; n.id = newId(); n.start += hi - lo; made.push_back (n.id); t->clips.push_back (n); } }); selectClips (made);
+    edit ([&] (Project& p) { for (auto& s : clips) if (auto [t, c] = p.editClip (s); c) { Clip n = twinOf (*c); n.start += hi - lo; made.push_back (n.id); t->clips.push_back (n); } }); selectClips (made);
 }
-void Session::copyClips() { if (clips.empty()) return; clipboard.clear(); clipboardStart = std::numeric_limits<int64>::max(); for (auto& s : clips) if (auto [t, c] = current->clip (s); c) { clipboard.push_back ({ *c, t->id }); clipboardStart = std::min (clipboardStart, c->start); } }
-void Session::pasteClips()
+void Session::copyClips() { if (hasSound()) clipboard = copySelection (*current, selection()); else if (! clips.empty()) clipboard = yosegi::copyClips (*current, clips); }
+void Session::pasteClips (bool makeRoom)
 {
-    if (clipboard.empty()) return; const int64 at = audio.heard(); std::vector<String> made; const auto* sel = selectedTrack(); const bool one = std::all_of (clipboard.begin(), clipboard.end(), [&] (auto& c) { return c.track == clipboard[0].track; });
-    edit ([&] (Project& p) { for (auto& [c, from] : clipboard) { if (! c.midi && ! p.media.contains (c.mediaId)) continue; auto* t = one && sel && holdsClips (*sel) && playsNotes (*sel) == c.midi ? p.edit (sel->id) : p.edit (from); if (! t) continue; Clip n = c; n.id = newId(); n.start = at + c.start - clipboardStart; made.push_back (n.id); t->clips.push_back (n); } }); selectClips (made);
+    if (clipboard.empty()) return; auto what = clipboard; std::erase_if (what.pieces, [this] (auto& q) { return ! q.clip.midi && ! current->media.contains (q.clip.mediaId); }); const auto at = range ? range->start : audio.heard(); const auto* sel = selectedTrack(); std::vector<String> made;
+    // Pasting over a selection replaces it, whatever its length.
+    edit ([&] (Project& p) { if (hasSound() && ! makeRoom) clearSelection (p, selection()); made = paste (p, what, at, sel ? sel->id : String(), makeRoom); }); if (made.empty()) { say ("There is no track here that can hold what you copied"); return; } setRange ({}); selectClips (made); if (! playing()) seek (at + what.length);
 }
 
 void Session::changeRecipe (const String& id, const std::function<void (Recipe&)>& fn)

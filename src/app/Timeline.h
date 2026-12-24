@@ -10,6 +10,9 @@ void showMenu (juce::PopupMenu, juce::Component* at = nullptr);
 /** Built-in sounds and plugin instruments. Without `use`, the chosen one goes on a new track. */
 juce::PopupMenu instrumentMenu (Session&, std::function<void (Effect)> use = {});
 
+/** What can be done with a selected stretch of sound. */
+juce::PopupMenu selectionMenu (Session&);
+
 constexpr int headWidth = 232;
 
 /** Clips, automation, markers and the ruler. Painted into a buffer that is redrawn only when something changes. */
@@ -17,7 +20,7 @@ class TimelineCanvas : public juce::Component, public juce::FileDragAndDropTarge
 {
 public:
     explicit TimelineCanvas (Session&);
-    static constexpr int ruler = 26, marks = 18, top = ruler + marks;
+    static constexpr int bar = 17; /* the name bar of a clip, which moves it */ static constexpr int ruler = 26, marks = 18, top = ruler + marks;
     int scroll = 0; std::function<void()> onScroll; int contentHeight() const;
     void paint (juce::Graphics&) override; void resized() override;
     void mouseDown (const juce::MouseEvent&) override; void mouseDrag (const juce::MouseEvent&) override; void mouseUp (const juce::MouseEvent&) override; void mouseMove (const juce::MouseEvent&) override; void mouseExit (const juce::MouseEvent&) override; void mouseDoubleClick (const juce::MouseEvent&) override; void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override; void mouseMagnify (const juce::MouseEvent&, float) override;
@@ -28,14 +31,14 @@ public:
     double frameAt (double px) const { return std::max (0.0, s.view.start + px * s.view.fpp); }
 
 private:
-    enum class Part { ruler, marks, marker, tempo, nothing, lane, clip, left, right, fadeIn, fadeOut, point };
+    enum class Part { ruler, marks, marker, tempo, nothing, lane, header, rangeStart, rangeEnd, clip, left, right, fadeIn, fadeOut, point };
     struct Hit { Part part = Part::nothing; String track, clip, marker; int point = -1, y = 0; };
     Hit hot; // the automation point under the pointer
     Session& s; bool dropping = false; int hoverX = -1; std::unique_ptr<juce::TextEditor> rename;
     using Drag = std::function<void (const juce::MouseEvent&, const String& key)>; Drag drag; std::function<void (bool moved)> release; bool moved = false; int dragId = 0;
     Hit hit (juce::Point<int>) const; std::vector<int64> targets (const std::set<String>& skip) const; int64 snapped (double frame, const std::vector<int64>&) const;
     /** Up to `lap` the clip crossfades with an earlier one, which stays visible underneath. */ void paintClip (juce::Graphics&, const Track&, const Clip&, int y, int h, int64 lap); void paintNotes (juce::Graphics&, const Track&, const Clip&, juce::Rectangle<float>, float top); void paintAutomation (juce::Graphics&, const Track&, const String& lane, int y);
-    void rangeDrag (const juce::MouseEvent&, std::function<void()> click); void clipDrag (const Hit&, const juce::MouseEvent&); void edgeDrag (const Hit&); void pointDrag (const Hit&, const juce::MouseEvent&); void menuFor (const Hit&, double frame); void renameMarker (const String&);
+    void rangeDrag (const juce::MouseEvent&, std::function<void()> click); void soundDrag (int64 anchor, const String& track, std::set<String> keep, std::function<void()> click); int64 edgeNear (double frame, const String& track, const std::vector<int64>& targets) const; void clipDrag (const Hit&, const juce::MouseEvent&); void edgeDrag (const Hit&); void pointDrag (const Hit&, const juce::MouseEvent&); void menuFor (const Hit&, double frame); void renameMarker (const String&);
 };
 
 /** Name and switches of one track, at the left of its clips. */
