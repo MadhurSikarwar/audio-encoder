@@ -4,12 +4,12 @@ namespace yosegi
 {
 static juce::File setupFile() { return Folders::home().getChildFile ("audio.xml"); }
 
-Audio::Audio (Plugins& p) : Thread ("Yosegi read-ahead"), plugins (p), eng (std::make_unique<Engine> (48000, &p)), play (std::make_unique<Player> (*eng)) { for (auto& f : feed) f.resize (1 << 16); disk.startThread(); startThread(); }
-Audio::~Audio() { stopRecording(); devices.removeAudioCallback (this); devices.closeAudioDevice(); stopThread (2000); disk.stopThread (2000); }
+Audio::Audio (Plugins& p) : Thread ("Yosegi read-ahead"), plugins (p), eng (std::make_unique<Engine> (48000, &p)), play (std::make_unique<Player> (*eng)) { for (auto& f : feed) f.resize (1 << 16); arriving.ensureSize (1 << 14); performance.messages.reserve (1 << 16); disk.startThread(); startThread(); }
+Audio::~Audio() { stopRecording(); devices.removeMidiInputDeviceCallback ({}, &keys); devices.removeAudioCallback (this); devices.closeAudioDevice(); stopThread (2000); disk.stopThread (2000); }
 
 String Audio::open()
 {
-    const auto xml = juce::parseXML (setupFile()); auto e = devices.initialise (0, 2, xml.get(), true); if (devices.getCurrentAudioDevice() == nullptr && e.isEmpty()) e = "No sound output was found"; devices.addAudioCallback (this); return e;
+    const auto xml = juce::parseXML (setupFile()); auto e = devices.initialise (0, 2, xml.get(), true); if (devices.getCurrentAudioDevice() == nullptr && e.isEmpty()) e = "No sound output was found"; devices.addAudioCallback (this); keys.reset (48000); for (auto& d : juce::MidiInput::getAvailableDevices()) devices.setMidiInputDeviceEnabled (d.identifier, true); devices.addMidiInputDeviceCallback ({}, &keys); return e;
 }
 void Audio::saveSetup() { if (auto x = devices.createStateXml()) x->writeTo (setupFile()); }
 
@@ -27,10 +27,14 @@ void Audio::sync (const Project& p)
         auto e = std::make_unique<Engine> (p.sampleRate, &plugins); auto n = std::make_unique<Player> (*e); plugins.closeAll();
         { const juce::ScopedLock sl (devices.getAudioCallbackLock()); const std::lock_guard g (prefetchLock); n->level = play->level.load(); eng.swap (e); play.swap (n); projectRate = p.sampleRate; fed = 0; previewOn = false; reference.reset(); referenceOn = false; for (auto& r : resample) r.reset(); } n.reset(); e.reset();
     }
-    eng->setProject (p); play->setLoop (p.loop && (! rec || loopTakes), p.loopStart, p.loopEnd); play->monitoring = std::any_of (p.tracks.begin(), p.tracks.end(), [] (auto& t) { return t->monitor; }); if (auto next = std::make_shared<const TempoMap> (p); ! (*next == *tempo)) { const juce::ScopedLock sl (devices.getAudioCallbackLock()); tempo.swap (next); }
+    eng->setProject (p); play->setLoop (p.loop && (! rec || loopTakes), p.loopStart, p.loopEnd); anyMonitor = std::any_of (p.tracks.begin(), p.tracks.end(), [] (auto& t) { return t->monitor || (playsNotes (*t) && t->armed); }); { const auto* k = p.track (keyboardTrack); keyboardListens = k && playsNotes (*k); } eng->midiHash = Engine::hash (keyboardTrack); updateMonitoring(); if (auto next = std::make_shared<const TempoMap> (p); ! (*next == *tempo)) { const juce::ScopedLock sl (devices.getAudioCallbackLock()); tempo.swap (next); }
 }
 
 int64 Audio::deviceLatency() const { auto* d = devices.getCurrentAudioDevice(); return d ? (int64) (d->getOutputLatencyInSamples() * projectRate / deviceRate) : 0; }
+
+void Audio::setKeyboardTrack (const String& id, bool listens) { keyboardTrack = id; eng->midiHash = Engine::hash (id); keyboardListens = listens; updateMonitoring(); }
+void Audio::note (int pitch, int velocity) { auto m = velocity > 0 ? juce::MidiMessage::noteOn (1, pitch, (juce::uint8) velocity) : juce::MidiMessage::noteOff (1, pitch); m.setTimeStamp (juce::Time::getMillisecondCounterHiRes() * 0.001); keys.addMessageToQueue (m); }
+Audio::Performance Audio::takePerformance() { Performance p; { const juce::ScopedLock sl (devices.getAudioCallbackLock()); p = performance; performance.messages.clear(); } return p; }
 
 void Audio::preview (const Source& s) { auto f = PcmFile::open (s); if (! f) return; play->stop(); const juce::ScopedLock sl (devices.getAudioCallbackLock()); previewFile = f; previewPos = 0; previewOn = true; }
 
@@ -42,7 +46,7 @@ bool Audio::startRecording (const Project& p, const juce::File& folder)
         if (! t->armed || t->kind != Track::Kind::audio || t->input >= inputs) continue; const bool stereo = t->stereoInput && t->input + 1 < inputs; const auto f = folder.getNonexistentChildFile (juce::File::createLegalFileName (t->name + " " + stamp), ".wav"); std::unique_ptr<juce::OutputStream> o = f.createOutputStream(); if (! o) continue;
         if (auto wr = wav.createWriterFor (o, juce::AudioFormatWriterOptions{}.withSampleRate (deviceRate).withNumChannels (stereo ? 2 : 1).withBitsPerSample (32).withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint))) w.push_back ({ { t->id, f, 0 }, t->input, stereo, std::make_unique<juce::AudioFormatWriter::ThreadedWriter> (wr.release(), disk, 1 << 17) });
     }
-    if (w.empty()) return false; const juce::ScopedLock sl (devices.getAudioCallbackLock()); writers = std::move (w); recKnown = false; rec = true; return true;
+    const bool notes = std::any_of (p.tracks.begin(), p.tracks.end(), [] (auto& t) { return t->armed && playsNotes (*t); }); if (w.empty() && ! notes) return false; const juce::ScopedLock sl (devices.getAudioCallbackLock()); writers = std::move (w); recKnown = false; recNotes = notes; performance.messages.clear(); performance.start = performance.end = 0; rec = true; return true;
 }
 
 std::vector<Audio::Take> Audio::stopRecording()
@@ -52,7 +56,7 @@ std::vector<Audio::Take> Audio::stopRecording()
     for (auto& x : w) { x.out.reset(); if (recKnown) { x.take.start = recStart - late; takes.push_back (x.take); } else x.take.file.deleteFile(); } return takes;
 }
 
-void Audio::audioDeviceAboutToStart (juce::AudioIODevice* d) { deviceRate = d->getCurrentSampleRate(); fed = 0; for (auto& r : resample) r.reset(); }
+void Audio::audioDeviceAboutToStart (juce::AudioIODevice* d) { deviceRate = d->getCurrentSampleRate(); keys.reset (deviceRate); fed = 0; for (auto& r : resample) r.reset(); }
 
 void StereoMeter::add (const float* L, const float* R, int n, double sr)
 {
@@ -78,7 +82,7 @@ void Audio::render (float* L, float* R, int n, Engine::Input in)
         const int m = (int) std::min<int64> (n, left); play->render (L, R, m, in); const double beat = countBeat;
         for (int i = 0; i < m; ++i) { const double before = (double) (left - i), k = std::ceil (before / beat); if (k * beat - before < 1) { clickPhase = 0; const int bar = countBar; clickHz = (int64) k % bar == 0 ? 1600 : 1050; } click (L + i, R + i); }
         auto expected = left; if (! counting.compare_exchange_strong (expected, left - m)) return; if (left > m) return;
-        play->play(); if (m == n) return; const float* shifted[32]; Engine::Input rest { shifted, std::min (in.count, 32) }; for (int c = 0; c < rest.count; ++c) shifted[c] = in.channels[c] + m; render (L + m, R + m, n - m, rest); return;
+        play->play(); if (m == n) return; const float* shifted[32]; Engine::Input rest { shifted, std::min (in.count, 32), in.midi, in.midiCount, in.midiBase + m }; for (int c = 0; c < rest.count; ++c) shifted[c] = in.channels[c] + m; render (L + m, R + m, n - m, rest); return;
     }
     const int64 at = std::min (play->heard(), play->outputFrame()); const bool rolling = play->playing(); play->render (L, R, n, in);
     referenceMix.target = referenceOn && rolling ? 1 : 0;
@@ -110,13 +114,21 @@ void Audio::render (float* L, float* R, int n, Engine::Input in)
 void Audio::audioDeviceIOCallbackWithContext (const float* const* in, int nIn, float* const* out, int nOut, int n, const juce::AudioIODeviceCallbackContext&)
 {
     for (int c = 0; c < std::min (nIn, (int) inputPeaks.size()); ++c) { float m = inputPeaks[(size_t) c] * 0.9f; for (int i = 0; i < n; ++i) m = std::max (m, std::abs (in[c][i])); inputPeaks[(size_t) c] = m; }
+    // What was played on a keyboard since the last block. The collector hands it over one block late, spread as it was played.
+    arriving.clear(); keys.removeNextBlockOfMessages (arriving, n); liveCount = 0; const double perSample = projectRate / deviceRate; for (const auto m : arriving) { const auto* d = m.data; const int status = d[0] & 0xf0; if (status < 0x80 || status == 0xc0 || status == 0xf0 || m.numBytes < 2 || liveCount == (int) live.size()) continue; if (status == 0x90) ++keysPlayed; live[(size_t) liveCount++] = { (int) (m.samplePosition * perSample), (juce::uint8) status, d[1], (juce::uint8) (m.numBytes > 2 ? d[2] : 0) }; }
+    if (rec && recNotes && play->playing())
+    {
+        // Someone who plays along hears the song one output latency late, so their notes belong that much earlier.
+        auto* dev = devices.getCurrentAudioDevice(); const auto now = play->outputFrame() - (int64) ((n + (dev ? dev->getOutputLatencyInSamples() : 0)) * perSample); if (performance.end == 0) performance.start = std::max<int64> (0, now); performance.end = std::max<int64> (1, now + (int64) (n * perSample));
+        for (int i = 0; i < liveCount; ++i) if (performance.messages.size() < performance.messages.capacity()) performance.messages.push_back ({ now + live[(size_t) i].offset, live[(size_t) i].status, live[(size_t) i].a, live[(size_t) i].b });
+    }
     if (rec && play->playing()) { if (! recKnown) { recKnown = true; recStart = play->outputFrame() - (deviceRate == projectRate ? 0 : fed + (int) juce::WindowedSincInterpolator::getBaseLatency()); } for (auto& w : writers) if (w.input < nIn) { const float* ch[] { in[w.input], w.stereo && w.input + 1 < nIn ? in[w.input + 1] : in[w.input] }; w.out->write (ch, n); } }
     if (nOut == 0) return; float *L = out[0], *R = nOut > 1 ? out[1] : feed[1].data();
-    if (deviceRate == projectRate) { for (int i = 0; i < n;) { const int m = std::min (n - i, 4096); const float* shifted[32]; Engine::Input part { shifted, std::min (nIn, 32) }; for (int c = 0; c < part.count; ++c) shifted[c] = in[c] + i; render (L + i, nOut > 1 ? R + i : R, m, part); i += m; } }
+    if (deviceRate == projectRate) { for (int i = 0; i < n;) { const int m = std::min (n - i, 4096); const float* shifted[32]; Engine::Input part { shifted, std::min (nIn, 32), live.data(), liveCount, i }; for (int c = 0; c < part.count; ++c) shifted[c] = in[c] + i; render (L + i, nOut > 1 ? R + i : R, m, part); i += m; } }
     else
     {
         // The sound card runs at another rate than the project, so the mix is converted on the way out.
-        const double ratio = projectRate / deviceRate; const int want = (int) std::ceil (n * ratio) + 4; if (want > fed && want < (int) feed[0].size()) { render (feed[0].data() + fed, feed[1].data() + fed, want - fed, {}); fed = want; }
+        const double ratio = projectRate / deviceRate; const int want = (int) std::ceil (n * ratio) + 4; if (want > fed && want < (int) feed[0].size()) { for (int i = 0; i < liveCount; ++i) live[(size_t) i].offset = std::min (live[(size_t) i].offset, want - fed - 1); render (feed[0].data() + fed, feed[1].data() + fed, want - fed, { nullptr, 0, live.data(), liveCount, 0 }); fed = want; }
         const int used = resample[0].process (ratio, feed[0].data(), L, n); if (nOut > 1) resample[1].process (ratio, feed[1].data(), R, n); fed = std::max (0, fed - used); for (auto& f : feed) std::memmove (f.data(), f.data() + used, (size_t) fed * sizeof (float));
     }
     if (nOut == 1 && deviceRate == projectRate && n <= 4096) for (int i = 0; i < n; ++i) L[i] = (L[i] + R[i]) * 0.5f; for (int c = 2; c < nOut; ++c) std::fill_n (out[c], n, 0.f);

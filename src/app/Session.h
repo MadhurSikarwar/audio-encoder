@@ -4,6 +4,7 @@
 #include "core/Automation.h"
 #include "core/Edit.h"
 #include "core/Encode.h"
+#include "core/Midi.h"
 #include "core/Render.h"
 #include "core/Separate.h"
 #include "core/Spectral.h"
@@ -63,6 +64,11 @@ public:
     /* ---------- clips ---------- */
     void editClip (const String& id, const std::function<void (Clip&)>&, const String& key = {}); void split (int64 frame, const String& only = {}); void deleteSelection(); void clearRange(); void rippleDelete(); void insertSilence(); void nudge (int64 frames); void cropToRange(); void useTake (const String& clipId, int index); void stepTake (int by); void keepTake (const String& clipId); void duplicateClips(); void copyClips(); void pasteClips(); static void trim (Clip&, int64 from, int64 to);
     void changeRecipe (const String& clipId, const std::function<void (Recipe&)>&); void applyRegion (double gainDb); void matchLoudness (const String& clipId, double lufs); void findBeats (const String& clipId, bool follow = false); void align (const String& clipId, const String& referenceId); void separate (const SeparateOptions&);
+
+    /* ---------- notes ---------- */
+    void findPlugins(); /** A new track with an instrument. */ void addInstrument (Effect); /** An empty clip of four bars, or as much as fits. */ void addMidiClip (const String& trackId, int64 at); void importMidi (const juce::File&); void exportMidi (const juce::File&);
+    /** Renders an instrument track to a recording on a new track, and mutes the original. */ void bounceTrack (const String& trackId); const Clip* selectedNotes() const { const auto* c = selectedClip(); return c && c->midi ? c : nullptr; }
+    /** While on, letter keys play notes instead of running commands. */ bool typing = false;
 
     /* ---------- effects ---------- */
     void editEffect (const String& trackId, const String& fxId, const std::function<void (Effect&)>&, const String& key = {}); void addEffect (const String& trackId, Effect); void removeEffect (const String& trackId, const String& fxId); void moveEffect (const String& trackId, const String& fxId, int to); void loadChain (const String& trackId, const std::vector<Effect>&); void learnNoise (const String& trackId, const String& fxId); /** Uses a recorded impulse response in a Room effect. */ void loadRoom (const String& trackId, const String& fxId, const juce::File&);

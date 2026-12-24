@@ -41,6 +41,13 @@ public:
     bool startRecording (const Project&, const juce::File& folder); std::vector<Take> stopRecording(); bool recording() const { return rec; }
     float inputLevel (int channel) const { return channel < (int) inputPeaks.size() ? inputPeaks[(size_t) channel].load() : 0.f; }
 
+    /** Plays a note on the instrument that is listening, as a keyboard would. Velocity 0 lets go. */
+    void note (int pitch, int velocity);
+    /** The track whose instrument hears the keyboard while it is selected. */
+    void setKeyboardTrack (const String& id, bool listens); std::atomic<int> keysPlayed { 0 }; // counts notes that arrive, for the interface
+    /** What was played during the last recording, by timeline position. */
+    struct Performance { std::vector<TimedMessage> messages; int64 start = 0, end = 0; }; Performance takePerformance();
+
     void preview (const Source&); void stopPreview() { previewOn = false; } bool previewing() const { return previewOn; }
     std::atomic<bool> metronome { false }, mono { false };
     /** Plays this in place of the mix, at the same timeline position, while `on`. */
@@ -59,6 +66,7 @@ private:
     Plugins& plugins; std::unique_ptr<Engine> eng; std::unique_ptr<Player> play; std::mutex prefetchLock; double projectRate = 48000; std::atomic<double> deviceRate { 48000 }; juce::TimeSliceThread disk { "Yosegi recording" };
     std::vector<Writer> writers; std::atomic<bool> rec { false }; std::atomic<int64> recStart { 0 }; std::atomic<bool> recKnown { false }; std::array<std::atomic<float>, 32> inputPeaks {};
     std::shared_ptr<const PcmFile> previewFile, reference; std::atomic<double> referenceGain { 1 }; std::atomic<bool> referenceOn { false }; Smooth referenceMix { 0 }; std::atomic<bool> previewOn { false }; int64 previewPos = 0; std::shared_ptr<const TempoMap> tempo = std::make_shared<TempoMap>(); /* swapped under the callback lock */ double clickPhase = 1, clickHz = 1000; std::atomic<int64> counting { 0 }; std::atomic<double> countBeat { 24000 }; std::atomic<int> countBar { 4 }; void click (float* L, float* R);
+    juce::MidiMessageCollector keys; juce::MidiBuffer arriving; std::array<MidiMessage, 256> live {}; int liveCount = 0; Performance performance; std::atomic<bool> recNotes { false }; String keyboardTrack; bool anyMonitor = false, keyboardListens = false; void updateMonitoring() { play->monitoring = anyMonitor || keyboardListens; }
     juce::WindowedSincInterpolator resample[2]; std::vector<float> feed[2]; int fed = 0;
 
     void audioDeviceIOCallbackWithContext (const float* const*, int, float* const*, int, int, const juce::AudioIODeviceCallbackContext&) override;

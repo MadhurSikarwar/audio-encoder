@@ -10,20 +10,23 @@ class Hosted final : public Processor
 public:
     Hosted (std::unique_ptr<juce::AudioPluginInstance> p, double sr) : plugin (std::move (p))
     {
-        plugin->enableAllBuses(); juce::AudioProcessor::BusesLayout stereo; stereo.inputBuses.add (juce::AudioChannelSet::stereo()); stereo.outputBuses.add (juce::AudioChannelSet::stereo()); plugin->setBusesLayout (stereo);
-        plugin->setRateAndBufferSizeDetails (sr, kBlock); plugin->prepareToPlay (sr, kBlock); delay = plugin->getLatencySamples(); channels = std::max ({ 2, plugin->getTotalNumInputChannels(), plugin->getTotalNumOutputChannels() }); space.setSize (channels, kBlock); midi.ensureSize (512);
+        instrument = plugin->getPluginDescription().isInstrument; if (instrument) { auto l = plugin->getBusesLayout(); if (! l.outputBuses.isEmpty()) { l.outputBuses.getReference (0) = juce::AudioChannelSet::stereo(); plugin->setBusesLayout (l); } } else {
+        plugin->enableAllBuses(); juce::AudioProcessor::BusesLayout stereo; stereo.inputBuses.add (juce::AudioChannelSet::stereo()); stereo.outputBuses.add (juce::AudioChannelSet::stereo()); plugin->setBusesLayout (stereo); }
+        plugin->setRateAndBufferSizeDetails (sr, kBlock); plugin->prepareToPlay (sr, kBlock); delay = plugin->getLatencySamples(); channels = std::max ({ 2, plugin->getTotalNumInputChannels(), plugin->getTotalNumOutputChannels() }); space.setSize (channels, kBlock); notes.ensureSize (1 << 14);
     }
     ~Hosted() override { plugin->releaseResources(); }
     int latency() const override { return delay; }
     void update (const FxParams&) override {}
-    void reset() override { plugin->reset(); }
+    void reset() override { plugin->reset(); notes.clear(); }
     void process (float* L, float* R, int n, const float*, const float*) override
     {
         for (int c = 0; c < channels; ++c) if (c < 2) space.copyFrom (c, 0, c ? R : L, n); else space.clear (c, 0, n);
-        juce::AudioBuffer<float> part (space.getArrayOfWritePointers(), channels, n); midi.clear(); plugin->processBlock (part, midi); const int outs = plugin->getTotalNumOutputChannels(); const float *l = part.getReadPointer (0), *r = part.getReadPointer (outs > 1 ? 1 : 0);
+        juce::AudioBuffer<float> part (space.getArrayOfWritePointers(), channels, n); plugin->processBlock (part, notes); notes.clear(); const int outs = plugin->getTotalNumOutputChannels(); const float *l = part.getReadPointer (0), *r = part.getReadPointer (outs > 1 ? 1 : 0);
         // A broken plugin must not be able to poison the whole mix.
         for (int i = 0; i < n; ++i) { L[i] = std::isfinite (l[i]) ? l[i] : 0.f; R[i] = std::isfinite (r[i]) ? r[i] : 0.f; }
     }
+    bool generates() const override { return instrument; }
+    void midi (const MidiBlock& b) override { for (int i = 0; i < b.count; ++i) { const auto& e = b.events[(size_t) i]; const juce::uint8 raw[] { e.status, e.a, e.b }; notes.addEvent (raw, e.status == 0xd0 ? 2 : 3, e.offset); } }
     void automate (int i, double v) override { if (auto* p = param (i)) p->setValue ((float) v); }
     int paramCount() const override { return plugin->getParameters().size(); }
     String paramName (int i) const override { auto* p = param (i); return p ? p->getName (60) : String(); }
@@ -32,7 +35,7 @@ public:
     std::unique_ptr<juce::AudioPluginInstance> plugin;
 
 private:
-    int delay = 0, channels = 2; juce::AudioBuffer<float> space; juce::MidiBuffer midi;
+    bool instrument = false; int delay = 0, channels = 2; juce::AudioBuffer<float> space; juce::MidiBuffer notes;
 };
 } // namespace
 

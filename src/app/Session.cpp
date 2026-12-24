@@ -34,7 +34,7 @@ void Session::edit (const std::function<void (Project&)>& fn, const String& key)
 void Session::undo() { if (past.empty()) return; lastKey.clear(); future.push_back (current); current = past.back(); past.pop_back(); publish (selectionChange); }
 void Session::redo() { if (future.empty()) return; lastKey.clear(); past.push_back (current); current = future.back(); future.pop_back(); publish (selectionChange); }
 
-void Session::selectTrack (const String& id) { if (track == id) return; track = id; audio.engine().tapHash = Engine::hash (id); notify (selectionChange); }
+void Session::selectTrack (const String& id) { if (track == id) return; track = id; audio.engine().tapHash = Engine::hash (id); { const auto* t = current->track (id); audio.setKeyboardTrack (id, t && playsNotes (*t)); } notify (selectionChange); }
 void Session::selectClips (std::vector<String> v) { if (clips == v) return; clips = std::move (v); notify (selectionChange); }
 bool Session::selected (const String& id) const { return std::find (clips.begin(), clips.end(), id) != clips.end(); }
 void Session::setRange (std::optional<Range> r) { if (r && r->end <= r->start) r.reset(); range = r; notify (viewChange | selectionChange); }
@@ -86,6 +86,7 @@ void Session::toggleLoop()
 File Session::recordings() { auto f = File::getSpecialLocation (File::userMusicDirectory).getChildFile ("Yosegi Recordings"); return f; }
 void Session::setArmed (const String& id, bool on)
 {
+    if (const auto* t = current->track (id); t && playsNotes (*t)) { editTrack (id, [on] (Track& q) { q.armed = on; }); return; }
     if (on) { const auto* t = current->track (id); if (const auto e = audio.openInputs (t->input + (t->stereoInput ? 2 : 1)); e.isNotEmpty()) { say ("Recording is not available: " + e, true); return; } } editTrack (id, [on] (Track& t) { t.armed = on; if (! on) t.monitor = false; });
 }
 void Session::toggleRecord()
@@ -101,6 +102,11 @@ void Session::toggleRecord()
 void Session::finishRecording()
 {
     const auto takes = audio.stopRecording(); audio.loopTakes = false; audio.sync (*current); const auto in = punchRange.value_or (Range()), round = loopRange.value_or (Range());
+    if (std::any_of (current->tracks.begin(), current->tracks.end(), [] (auto& t) { return t->armed && playsNotes (*t); }))
+    {
+        const auto played = audio.takePerformance(); const auto from = punchRange ? in.start : 0, to = punchRange ? in.end : std::numeric_limits<int64>::max(); auto kept = played.messages; std::erase_if (kept, [&] (auto& m) { return m.status == 0x90 && (m.frame < from || m.frame >= to); }); std::vector<String> made;
+        edit ([&] (Project& p) { for (auto& id : trackIds (p)) if (const auto* t = p.track (id); t->armed && playsNotes (*t)) if (const auto c = placeMidi (p, id, kept, played.start, loopRange ? round.end : played.end); c.isNotEmpty()) made.push_back (c); }); if (made.empty()) say (takes.empty() ? "No notes were played" : "No notes were played on the instrument"); else selectClips (made);
+    }
     for (auto& t : takes) jobs.start ("Save recording", [f = t.file, rate = current->sampleRate] (const Job& j) { return importMedia (f, rate, j); }, [this, t, in, round, id = current->id] (Media m)
     {
         if (current->id != id) return; m.kind = Media::Kind::recording; String made; edit ([&] (Project& p) { made = placeRecording (p, { t.trackId, m, t.start, in.start, in.end, round.start, round.end, p.sampleRate }); });
@@ -117,7 +123,7 @@ static Clip clipFrom (const Media& m, int64 at) { Clip c; c.id = newId(); c.name
 
 void Session::importFiles (const juce::StringArray& paths, std::optional<int64> at, const String& trackId)
 {
-    juce::Array<File> files; int skipped = 0; for (auto& p : paths) { const File f (p); if (f.hasFileExtension ("yosegi")) { open (f); return; } if (isMediaFile (f)) files.add (f); else ++skipped; } if (skipped) say (String (skipped) + (skipped == 1 ? " file is" : " files are") + " not a supported audio or video format", true); if (files.isEmpty()) return;
+    juce::Array<File> files; int skipped = 0; for (auto& p : paths) { const File f (p); if (f.hasFileExtension ("mid;midi")) { importMidi (f); if (paths.size() == 1) return; continue; } if (f.hasFileExtension ("yosegi")) { open (f); return; } if (isMediaFile (f)) files.add (f); else ++skipped; } if (skipped) say (String (skipped) + (skipped == 1 ? " file is" : " files are") + " not a supported audio or video format", true); if (files.isEmpty()) return;
     auto start = [this, at, trackId, id = current->id] (const File& f, int rate, bool first)
     {
         jobs.start ("Import " + f.getFileName(), [f, rate] (const Job& j) { return importMedia (f, rate, j); }, [this, at, first, trackId, id] (const Media& m)
@@ -148,7 +154,7 @@ void Session::removeMedia (const String& id)
 void Session::extract (const String& id, const File& folder) { const auto it = current->media.find (id); if (it == current->media.end()) return; jobs.start ("Copy original audio", [f = File (it->second.originalPath), folder] (const Job& j) { return extractOriginal (f, folder, j); }, [this] (const File& f) { say ("Copied the audio without re-encoding", false, "Show in folder", [f] { f.revealToUser(); }); }); }
 
 /* ---------- tracks ---------- */
-void Session::addTrack (Track::Kind k) { int n = 1; for (auto& t : current->tracks) n += t->kind == k; auto t = makeTrack ((k == Track::Kind::bus ? "Bus " : "Track ") + String (n), (int) current->tracks.size(), k); edit ([&] (Project& p) { p.add (t); }); selectTrack (t.id); }
+void Session::addTrack (Track::Kind k) { int n = 1; for (auto& t : current->tracks) n += t->kind == k; auto t = makeTrack ((k == Track::Kind::bus ? "Bus " : k == Track::Kind::instrument ? "Instrument " : "Track ") + String (n), (int) current->tracks.size(), k); if (k == Track::Kind::instrument) t.effects.push_back (makeEffect (FxType::synth)); edit ([&] (Project& p) { p.add (t); }); selectTrack (t.id); selectClips ({}); }
 void Session::editTrack (const String& id, const std::function<void (Track&)>& f, const String& key) { edit ([&] (Project& p) { if (auto* t = p.edit (id)) f (*t); }, key.isEmpty() ? key : key + ":" + id); }
 void Session::mixTrack (const String& id, const std::function<void (Track&)>& f, const String& key)
 {
@@ -183,7 +189,7 @@ void Session::split (int64 f, const String& only)
 void Session::deleteSelection() { if (! clips.empty()) edit ([sel = clips] (Project& p) { for (auto& s : sel) if (auto [t, c] = p.editClip (s); c) std::erase_if (t->clips, [&] (auto& x) { return x.id == s; }); }); else if (range) clearRange(); }
 void Session::clearRange()
 {
-    if (! range) return; const auto r = *range; const auto* sel = selectedTrack(); const String only = sel && sel->kind == Track::Kind::audio ? sel->id : String();
+    if (! range) return; const auto r = *range; const auto* sel = selectedTrack(); const String only = sel && holdsClips (*sel) ? sel->id : String();
     edit ([&] (Project& p) { for (auto& id : trackIds (p)) { if (only.isNotEmpty() && id != only) continue; auto* t = p.edit (id); for (int64 f : { r.start, r.end }) { std::vector<Clip> more; for (auto& c : t->clips) if (auto x = splitClip (c, f)) more.push_back (*x); t->clips.insert (t->clips.end(), more.begin(), more.end()); } std::erase_if (t->clips, [&] (auto& c) { return c.start >= r.start && c.end() <= r.end; }); } });
 }
 void Session::rippleDelete()
@@ -210,7 +216,8 @@ void Session::keepTake (const String& id) { editClip (id, [] (Clip& c) { c.takes
 void Session::cropToRange() { if (! range) { say ("Drag across the ruler to choose what to keep first"); return; } edit ([sel = clips, r = *range] (Project& p) { for (auto& s : sel) if (auto [t, c] = p.editClip (s); c) if (const int64 a = std::max (c->start, r.start), b = std::min (c->end(), r.end); b > a) trim (*c, a, b); }); }
 void Session::trim (Clip& c, int64 a, int64 b)
 {
-    const int64 s = std::max ({ a, c.start - c.offset, (int64) 0 }), e = std::min (b, c.start - c.offset + c.source.frames); if (e - s < 16) return; c.offset += s - c.start; c.length = e - s; c.start = s; c.fadeIn = std::min (c.fadeIn, c.length); c.fadeOut = std::min (c.fadeOut, c.length - c.fadeIn);
+    // Notes have room on both sides; a recording ends where it ends.
+    const int64 s = c.midi ? std::max<int64> (a, 0) : std::max ({ a, c.start - c.offset, (int64) 0 }), e = c.midi ? b : std::min (b, c.start - c.offset + c.source.frames); if (e - s < 16) return; c.offset += s - c.start; c.length = e - s; c.start = s; c.fadeIn = std::min (c.fadeIn, c.length); c.fadeOut = std::min (c.fadeOut, c.length - c.fadeIn);
 }
 void Session::duplicateClips()
 {
@@ -221,7 +228,7 @@ void Session::copyClips() { if (clips.empty()) return; clipboard.clear(); clipbo
 void Session::pasteClips()
 {
     if (clipboard.empty()) return; const int64 at = audio.heard(); std::vector<String> made; const auto* sel = selectedTrack(); const bool one = std::all_of (clipboard.begin(), clipboard.end(), [&] (auto& c) { return c.track == clipboard[0].track; });
-    edit ([&] (Project& p) { for (auto& [c, from] : clipboard) { if (! p.media.contains (c.mediaId)) continue; auto* t = one && sel && sel->kind == Track::Kind::audio ? p.edit (sel->id) : p.edit (from); if (! t) continue; Clip n = c; n.id = newId(); n.start = at + c.start - clipboardStart; made.push_back (n.id); t->clips.push_back (n); } }); selectClips (made);
+    edit ([&] (Project& p) { for (auto& [c, from] : clipboard) { if (! c.midi && ! p.media.contains (c.mediaId)) continue; auto* t = one && sel && holdsClips (*sel) && playsNotes (*sel) == c.midi ? p.edit (sel->id) : p.edit (from); if (! t) continue; Clip n = c; n.id = newId(); n.start = at + c.start - clipboardStart; made.push_back (n.id); t->clips.push_back (n); } }); selectClips (made);
 }
 
 void Session::changeRecipe (const String& id, const std::function<void (Recipe&)>& fn)
@@ -298,6 +305,42 @@ void Session::separate (const SeparateOptions& o)
     }, Jobs::heavy);
 }
 
+/* ---------- notes ---------- */
+void Session::findPlugins() { jobs.start ("Find plugins", [&p = plugins] (const Job& j) { return p.scan (j); }, [this] (int n) { say (n ? "Found " + String (n) + " plugins" : "No VST3 plugins were found in the standard folder"); }); }
+void Session::addInstrument (Effect e)
+{
+    const bool hosted = e.type == FxType::plugin; const auto fx = e.id; auto name = hosted ? e.pluginName : e.type == FxType::synth ? String (spec (e.type).params[0].options[(size_t) juce::roundToInt (e.get ("sound"))]) : String (spec (e.type).label); auto t = makeTrack (name, (int) current->tracks.size(), Track::Kind::instrument); t.effects.push_back (std::move (e)); edit ([&] (Project& p) { p.add (t); }); selectTrack (t.id); selectClips ({});
+    if (hosted && audio.engine().processor (fx) == nullptr) say ("The plugin could not be loaded: " + plugins.lastError, true);
+}
+void Session::addMidiClip (const String& id, int64 at)
+{
+    const auto* t = current->track (id); if (! t || ! playsNotes (*t)) return; String made;
+    edit ([&] (Project& p)
+    {
+        // Notes need bars to sit in, so a project without a tempo gets the usual one.
+        if (p.bpm <= 0) { p.bpm = 120; p.beatOffset = 0; } const TempoMap m (p); const auto bar = m.position ((double) at).bar; const auto a = std::max<int64> (0, (int64) std::llround (m.frameOf (bar))); auto b = (int64) std::llround (m.frameOf (bar + 4)); auto* x = p.edit (id); for (auto& c : x->clips) { if (c.start <= a && c.end() > a) return; if (c.start > a) b = std::min (b, c.start); }
+        Clip c; c.id = made = newId(); c.midi = true; c.name = x->name; c.start = a; c.length = std::max<int64> (32, b - a); x->clips.push_back (c);
+    }); if (made.isNotEmpty()) { selectTrack (id); selectClips ({ made }); }
+}
+void Session::importMidi (const File& f)
+{
+    try
+    {
+        Project p = *current; const auto tracks = readMidi (f, p); std::vector<String> made; for (auto& x : tracks) { auto t = makeTrack (x.name, (int) p.tracks.size(), Track::Kind::instrument); auto e = makeEffect (FxType::synth); if (x.drums) e.set ("sound", 7); t.effects = { e }; t.clips = { x.clip }; made.push_back (x.clip.id); p.add (t); } const auto first = p.tracks[p.tracks.size() - tracks.size()]->id; edit ([&] (Project& q) { q = p; }); selectTrack (first); selectClips ({ made[0] }); if (current->tracks.size() == tracks.size()) fit(); say ("Added " + String ((int) tracks.size()) + (tracks.size() == 1 ? " track from " : " tracks from ") + f.getFileName());
+    }
+    catch (const std::exception& e) { say (e.what(), true); }
+}
+void Session::exportMidi (const File& f) { try { writeMidi (*current, f.withFileExtension ("mid")); say ("Saved " + f.withFileExtension ("mid").getFileName(), false, "Show in folder", [f] { f.withFileExtension ("mid").revealToUser(); }); } catch (const std::exception& e) { say (e.what(), true); } }
+void Session::bounceTrack (const String& id)
+{
+    const auto* t = current->track (id); if (! t || t->clips.empty()) { say ("There is nothing on this track yet"); return; } auto p = withPluginState(); { auto* x = p.edit (id); x->volume.clear(); x->panning.clear(); x->volumeDb = x->pan = 0; x->mute = false; std::erase_if (x->lanes, [] (auto& l) { return l.target == "mute"; }); } int64 a = std::numeric_limits<int64>::max(), b = 0; for (auto& c : t->clips) { a = std::min (a, c.start); b = std::max (b, c.end()); } b += current->sampleRate * 3;
+    auto r = std::make_shared<Render> (p, id, &plugins); const auto out = recordings().getNonexistentChildFile (File::createLegalFileName (t->name) + " " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H.%M.%S"), ".wav"); recordings().createDirectory();
+    jobs.start ("Turn " + t->name + " into audio", [r, a, b, out, rate = current->sampleRate] (const Job& j) { const auto temp = Folders::cache ("bounces").getChildFile (newId() + ".f32"); struct Clean { File f; ~Clean() { f.deleteFile(); } } clean { temp }; bounceToFile (*r, a, b, temp, {}, { [&] (double v) { j.update (v * 0.8); }, j.cancelled }); ExportSettings s; s.sampleRate = rate; s.bitDepth = 32; s.dither = false; encode ({ temp.getFullPathName(), b - a, 2 }, rate, s, out, { [] (double, const String&) {}, j.cancelled }); return importMedia (out, rate, j); }, [this, id, a, name = t->name, project = current->id] (Media m)
+    {
+        if (current->id != project) return; m.kind = Media::Kind::recording; auto c = clipFrom (m, a); String made; edit ([&] (Project& q) { q.media[m.id] = m; auto n = makeTrack (name + " audio", (int) q.tracks.size()); if (const auto* o = q.track (id)) { n.volumeDb = o->volumeDb; n.pan = o->pan; n.output = o->output; } n.clips = { c }; made = n.id; q.add (n, q.indexOf (id) + 1); if (auto* o = q.edit (id)) o->mute = true; }); selectTrack (made); selectClips ({ c.id }); say (name + " is now a recording. The instrument is muted, so you can still change it.");
+    });
+}
+
 /* ---------- effects ---------- */
 void Session::editEffect (const String& t, const String& id, const std::function<void (Effect&)>& f, const String& key) { editTrack (t, [&] (Track& x) { for (auto& e : x.effects) if (e.id == id) f (e); }, key.isEmpty() ? key : key + ":" + id); }
 void Session::addEffect (const String& t, Effect e) { const bool hosted = e.type == FxType::plugin; const auto id = e.id; editTrack (t, [&] (Track& x) { x.effects.push_back (std::move (e)); }); if (hosted && audio.engine().processor (id) == nullptr) say ("The plugin could not be loaded: " + plugins.lastError, true); }
@@ -314,7 +357,7 @@ void Session::learnNoise (const String& trackId, const String& fxId)
 
 void Session::loadRoom (const String& trackId, const String& fxId, const File& f)
 {
-    jobs.start ("Load " + f.getFileName(), [f, rate = current->sampleRate] (const Job& j) { return importMedia (f, rate, j); }, [this, trackId, fxId, f] (const Media& m) { editEffect (trackId, fxId, [&] (Effect& e) { e.impulse = m.source; e.impulsePath = f.getFullPathName(); e.set ("room", 8); }); say ("Loaded the room " + m.name); });
+    jobs.start ("Load " + f.getFileName(), [f, rate = current->sampleRate] (const Job& j) { return importMedia (f, rate, j); }, [this, trackId, fxId, f] (const Media& m) { editEffect (trackId, fxId, [&] (Effect& e) { e.impulse = m.source; e.impulsePath = f.getFullPathName(); if (e.type == FxType::room) e.set ("room", 8); }); say ("Loaded " + m.name); });
 }
 
 /* ---------- automation ---------- */
@@ -341,14 +384,14 @@ void Session::writeLane (const String& id, const String& name, double v, const S
 /* ---------- markers ---------- */
 void Session::addMarker (Marker::Kind k, int64 f) { edit ([&] (Project& p) { p.markers.push_back ({ newId(), {}, std::max<int64> (0, f), k }); }); }
 void Session::editMarker (const String& id, const std::function<void (Marker&)>& f, const String& key) { edit ([&] (Project& p) { for (auto& m : p.markers) if (m.id == id) f (m); }, key.isEmpty() ? key : key + ":" + id); }
-void Session::setTempoHere (double bpm, int perBar, const String& key) { edit ([&, at = audio.heard()] (Project& p) { setTempo (p, at, bpm, perBar); }, key); }
+void Session::setTempoHere (double bpm, int perBar, const String& key) { edit ([&, at = audio.heard()] (Project& p) { setTempo (p, at, bpm, perBar); followTempo (p, bars); }, key); }
 void Session::addTempo (int64 f)
 {
     if (bars.empty()) { say ("Set the first tempo below, then add changes"); return; } const auto at = std::max<int64> (0, (int64) std::llround (bars.nearest ((double) f, bars.at ((double) f).beat * 0.99, bars.at ((double) f).beat * 1.01))); const auto now = bars.at ((double) at);
     edit ([&] (Project& p) { std::erase_if (p.tempos, [at] (auto& c) { return c.frame == at; }); p.tempos.push_back ({ at, now.bpm, now.perBar }); std::sort (p.tempos.begin(), p.tempos.end(), [] (auto& a, auto& b) { return a.frame < b.frame; }); }); seek (at); say ("The tempo below now applies from " + ui::timeText (at, current->sampleRate, 2) + " on");
 }
-void Session::removeTempo (int i) { edit ([i] (Project& p) { if (i >= 0 && i < (int) p.tempos.size()) p.tempos.erase (p.tempos.begin() + i); }); }
-void Session::moveTempo (int i, int64 f, const String& key) { edit ([=] (Project& p) { if (i < 0 || i >= (int) p.tempos.size()) return; const int64 lo = i ? p.tempos[(size_t) i - 1].frame + 1 : 0, hi = i + 1 < (int) p.tempos.size() ? p.tempos[(size_t) i + 1].frame - 1 : std::numeric_limits<int64>::max(); p.tempos[(size_t) i].frame = std::clamp (f, lo, hi); }, key); }
+void Session::removeTempo (int i) { edit ([this, i] (Project& p) { if (i >= 0 && i < (int) p.tempos.size()) p.tempos.erase (p.tempos.begin() + i); followTempo (p, bars); }); }
+void Session::moveTempo (int i, int64 f, const String& key) { edit ([=, this] (Project& p) { if (i < 0 || i >= (int) p.tempos.size()) return; const int64 lo = i ? p.tempos[(size_t) i - 1].frame + 1 : 0, hi = i + 1 < (int) p.tempos.size() ? p.tempos[(size_t) i + 1].frame - 1 : std::numeric_limits<int64>::max(); p.tempos[(size_t) i].frame = std::clamp (f, lo, hi); followTempo (p, bars); }, key); }
 void Session::removeMarker (const String& id) { edit ([&] (Project& p) { std::erase_if (p.markers, [&] (auto& m) { return m.id == id; }); }); }
 
 /* ---------- view ---------- */

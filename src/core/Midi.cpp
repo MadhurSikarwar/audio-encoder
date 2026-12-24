@@ -19,7 +19,7 @@ std::shared_ptr<const MidiPart> midiPart (const Track& t)
 
 void collectNotes (const std::vector<TimedMessage>& in, int64 end, std::vector<Note>& notes, std::vector<Control>& controls)
 {
-    std::array<int, 128> open; open.fill (-1); auto close = [&] (int pitch, int64 at) { if (auto& o = open[(size_t) pitch]; o >= 0) { notes[(size_t) o].length = std::max<int64> (1, at - notes[(size_t) o].start); o = -1; } };
+    std::array<int, 128> open; open.fill (-1); auto close = [&] (int pitch, int64 at) { if (auto& o = open[(size_t) pitch]; o >= 0) { const auto from = notes[(size_t) o].start; notes[(size_t) o].length = std::max<int64> (1, (at < from ? std::max (end, from + 1) : at) - from); o = -1; /* let go after a loop went round: it lasts to the end */ } };
     for (auto& m : in)
     {
         const int kind = m.status & 0xf0, pitch = m.a & 127;
