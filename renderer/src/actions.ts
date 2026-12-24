@@ -44,12 +44,9 @@ export async function importFiles(paths: string[], place?: { frame: number; trac
   }));
 }
 export function placeMedia(mediaId: string, frame = playhead(), trackId?: string): void {
-  edit((p) => {
-    const m = p.media[mediaId]; if (!m) return;
-    let t = p.tracks.find((x) => x.id === trackId);
-    if (!t) { p.tracks.push(newTrack(m.name, p.tracks.length)); t = p.tracks[p.tracks.length - 1]; }
-    t.clips.push(newClip(m, frame));
-  });
+  const m = S().project.media[mediaId]; if (!m) return; const clip = newClip(m, frame), track = newTrack(m.name, S().project.tracks.length); let id = track.id;
+  edit((p) => { const t = p.tracks.find((x) => x.id === trackId); if (t) { t.clips.push(clip); id = t.id; } else p.tracks.push({ ...track, clips: [clip] }); });
+  set({ selClips: [clip.id], selTrack: id });
 }
 export function removeMedia(id: string): void {
   edit((p) => {

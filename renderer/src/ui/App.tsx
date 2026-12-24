@@ -11,7 +11,7 @@ import { Mixer, Transport } from './Mixer';
 import { Spectrogram } from './Spectrogram';
 import { Timeline } from './Timeline';
 
-const load = () => { try { return { left: 250, right: 372, spec: 250, bottom: 268, ...JSON.parse(localStorage.getItem('layout') ?? '{}') } as Record<'left' | 'right' | 'spec' | 'bottom', number>; } catch { return { left: 250, right: 372, spec: 250, bottom: 268 }; } };
+const load = () => { try { return { left: 240, right: 372, spec: 232, bottom: 236, ...JSON.parse(localStorage.getItem('layout') ?? '{}') } as Record<'left' | 'right' | 'spec' | 'bottom', number>; } catch { return { left: 240, right: 372, spec: 232, bottom: 236 }; } };
 
 export const KEYS: [string, string, (() => void)?][] = [
   ['Space', 'Play or pause', togglePlay], ['Home', 'Go to start', () => seek(0)], ['S', 'Split at playhead', () => A.splitAt()], ['Del', 'Delete selected clips, or audio in the selection', A.deleteSelection], ['Ctrl+D', 'Duplicate clips', A.duplicateClips],
