@@ -199,6 +199,13 @@ void project()
     gui ([] { for (auto& t : session->project().tracks) if (t->name == "Drum take" && t->mute) session->editTrack (t->id, [] (Track& q) { q.mute = false; }); }); press ("Mute Drum take"); until ("a recovery copy is written", [] { return ! session->autosaves().empty(); }, 12000); closeShell(); openShell(); check ("the recovery copy is found after a crash", gui ([] { return session->autosaves().size() == 1; })); gui ([] { session->openDialog ("recover", {}); }); rest (100); shot ("recover-dialog"); press ("Recover"); until ("the work is recovered", [] { return ! session->project().tracks.empty(); }); const auto p = now(); bool muted = false; for (auto& t : p.tracks) muted |= t->name == "Drum take" && t->mute; check ("the unsaved change survived", muted && gui ([] { return session->dirty(); }));
     gui ([] { session->openDialog ("shortcuts", {}); }); rest (80); shot ("shortcuts"); gui ([] { shell->closeDialog(); }); gui ([] { session->openDialog ("audio", {}); }); rest (150); shot ("audio-settings"); gui ([] { shell->closeDialog(); }); gui ([] { shell->whenSafe ([] {}); }); rest (80); shot ("save-question"); gui ([] { shell->closeDialog(); });
 }
+void lost()
+{
+    // The recordings move to another folder and the cache is gone, as after a tidy-up or on another computer.
+    const auto f = work.getChildFile ("Moved mix.yosegi"), away = work.getChildFile ("elsewhere").getChildFile ("deep"); away.createDirectory(); gui ([&] { session->save (f); session->newProject(); }); rest (300); const File from[] { song, take, video }; for (auto& x : from) x.moveFileTo (away.getChildFile (x.getFileName())); const auto pcm = work.getChildFile ("home/cache/pcm"); check ("the cache can be cleared", pcm.deleteRecursively());
+    gui ([&] { session->open (f); }); until ("the project opens", [] { return ! session->project().tracks.empty(); }); check ("the app says what is missing", gui ([] { for (auto& n : session->notices) if (n.error && n.text.startsWith ("Could not find")) return session->missing().size() == 3; return false; })); rest (100); shot ("missing"); gui ([] { while (! session->notices.empty()) session->dismiss (session->notices.front().id); });
+    gui ([&] { session->searchFolder (work.getChildFile ("elsewhere")); }); until ("the search finishes", [] { return session->missing().empty(); }); idle(); check ("every clip has its audio back", gui ([] { for (auto& t : session->project().tracks) for (auto& c : t->clips) if (! present (c.source)) return false; return true; })); key (juce::KeyPress::homeKey); key (juce::KeyPress::spaceKey); check ("and can be heard", listen (600) > 0.05f); key (juce::KeyPress::spaceKey); for (auto& x : from) away.getChildFile (x.getFileName()).moveFileTo (x);
+}
 } // namespace
 
 int main (int argc, char** argv)
@@ -209,7 +216,7 @@ int main (int argc, char** argv)
     {
         try
         {
-            makeRecordings(); openShell(); const std::pair<const char*, void (*)()> all[] { { "import", import }, { "playback", playback }, { "look", appearance }, { "editing", editing }, { "spectrogram", spectrogram }, { "effects", effects }, { "clips", clips }, { "curves", curves }, { "separation", separation }, { "exporting", exporting }, { "recording", recording }, { "takes", takes }, { "long", longSong }, { "plugins", pluginsTest }, { "project", project } };
+            makeRecordings(); openShell(); const std::pair<const char*, void (*)()> all[] { { "import", import }, { "playback", playback }, { "look", appearance }, { "editing", editing }, { "spectrogram", spectrogram }, { "effects", effects }, { "clips", clips }, { "curves", curves }, { "separation", separation }, { "exporting", exporting }, { "recording", recording }, { "takes", takes }, { "long", longSong }, { "plugins", pluginsTest }, { "project", project }, { "lost", lost } };
             for (auto& [n, f] : all) if (only.isEmpty() || String (n) == "import" || juce::StringArray::fromTokens (only, ",", {}).contains (n)) { step = n; const auto t = juce::Time::getMillisecondCounter(); f(); std::cout << "     " << n << " took " << (juce::Time::getMillisecondCounter() - t) / 1000.0 << " s" << std::endl; }
             check ("no error messages were left over", gui ([] { for (auto& n : session->notices) if (n.error) { std::cout << "     " << n.text << std::endl; return false; } return true; }));
         }

@@ -42,18 +42,52 @@ void Session::open (const File& f)
 void Session::restore (Project p, const File& f, bool unsaved)
 {
     struct Result { Project project; juce::StringArray missing; };
-    jobs.start ("Open " + p.name, [p] (const Job& job)
+    jobs.start ("Open " + p.name, [p, f] (const Job& job)
     {
         Result r { p, {} }; auto& q = r.project; int n = 0; for (int pass = 0; pass < 2; ++pass) for (auto& [id, m] : q.media)
         {
             if ((m.kind == Media::Kind::stem) != (pass == 1)) continue; job.update ((double) n++ / (double) (q.media.size() + 1), "Loading " + m.name); if (present (m.source)) continue;
-            try { if (pass == 0) { const auto x = importMedia (File (m.originalPath), q.sampleRate, job); if (x.hash != m.hash) r.missing.add (m.name + " (the file has changed)"); m.source = x.source; m.hash = x.hash; } else if (const auto o = q.media.find (m.parentId); o != q.media.end()) for (auto& s : yosegi::separate (o->second.source, q.sampleRate, m.model, Device::automatic, 1, job).stems) if (s.name == m.stem) m.source = s.source; }
+            try { if (pass == 0) { if (! File (m.originalPath).existsAsFile() && f != File()) for (auto& nextTo : { f.getParentDirectory(), f.getSiblingFile (f.getFileNameWithoutExtension() + " media") }) if (const auto x = nextTo.getChildFile (File (m.originalPath).getFileName()); x.existsAsFile()) { m.originalPath = x.getFullPathName(); break; } const auto x = importMedia (File (m.originalPath), q.sampleRate, job); if (x.hash != m.hash) r.missing.add (m.name + " (the file has changed)"); m.source = x.source; m.hash = x.hash; } else if (const auto o = q.media.find (m.parentId); o != q.media.end()) for (auto& s : yosegi::separate (o->second.source, q.sampleRate, m.model, Device::automatic, 1, job).stems) if (s.name == m.stem) m.source = s.source; }
             catch (const Cancelled&) { throw; } catch (const std::exception&) { r.missing.add (m.name); }
         }
         std::vector<String> ids; for (auto& t : q.tracks) ids.push_back (t->id);
         for (auto& id : ids) for (auto& c : q.edit (id)->clips) if (const auto m = q.media.find (c.mediaId); m != q.media.end()) { if (present (c.source) && present (c.dry)) continue; try { const auto s = renderRecipe (m->second.source, q.sampleRate, { c.speed, c.semitones, c.keepPitch, c.reversed, c.edits }, job); c.source = s.first; c.dry = s.second; } catch (const Cancelled&) { throw; } catch (const std::exception&) {} }
         return r;
-    }, [this, f, unsaved] (const Result& r) { replace (r.project, f, unsaved); if (f != File()) remember (f); if (! r.missing.isEmpty()) say ("Could not find: " + r.missing.joinIntoString (", ") + ". Those clips stay silent until the files are back.", true); });
+    }, [this, f, unsaved] (const Result& r) { replace (r.project, f, unsaved); if (f != File()) remember (f); if (! r.missing.isEmpty()) { const bool gone = ! missing().empty(); say ((gone ? "Could not find: " : "Changed since last time: ") + r.missing.joinIntoString (", ") + (gone ? ". Those clips stay silent until you show where the files are." : ""), gone, gone ? "Search a folder..." : "", [this] { if (openDialog) openDialog ("search", {}); }); } });
+}
+
+/* ---------- lost files ---------- */
+bool Session::lost (const Media& m) const { return m.kind != Media::Kind::stem && ! present (m.source); }
+std::vector<String> Session::missing() const { std::vector<String> v; for (auto& [id, m] : current->media) if (lost (m)) v.push_back (id); return v; }
+
+void Session::searchFolder (const File& folder)
+{
+    struct Want { String id, name; }; std::vector<Want> want; for (auto& id : missing()) want.push_back ({ id, File (current->media.at (id).originalPath).getFileName() }); if (want.empty()) return;
+    jobs.start ("Search " + folder.getFileName(), [want, folder] (const Job& j)
+    {
+        std::map<String, File> found; int n = 0;
+        for (const auto& e : juce::RangedDirectoryIterator (folder, true, "*", File::findFiles)) { if ((++n & 255) == 0) { j.check(); j.update (0.5, String (n) + " files"); } for (auto& w : want) if (! found.contains (w.id) && e.getFile().getFileName().equalsIgnoreCase (w.name)) found[w.id] = e.getFile(); if (found.size() == want.size()) break; }
+        return found;
+    }, [this, n = want.size()] (const std::map<String, File>& found) { if (found.empty()) { say (n == 1 ? "That recording is not in this folder" : "None of the missing recordings are in this folder", true); return; } relink (found, false); });
+}
+void Session::locate (const String& id, const File& f) { relink ({ { id, f } }, true); }
+
+/** Reads the files again, then renders the clips and stems that depend on them. */
+void Session::relink (const std::map<String, File>& found, bool lookAround)
+{
+    struct Result { std::map<String, Media> media; std::map<String, std::pair<Source, Source>> clips; juce::StringArray changed; };
+    jobs.start ("Load found files", [found, lookAround, p = *current] (const Job& job)
+    {
+        Result r; auto files = found; if (lookAround && ! found.empty()) for (auto& [id, m] : p.media) if (m.kind != Media::Kind::stem && ! present (m.source) && ! files.contains (id)) if (const auto f = found.begin()->second.getSiblingFile (File (m.originalPath).getFileName()); f.existsAsFile()) files[id] = f;
+        int n = 0; for (auto& [id, f] : files) { job.update ((double) n++ / (double) files.size(), f.getFileName()); auto m = p.media.at (id); const auto x = importMedia (f, p.sampleRate, job); if (m.hash.isNotEmpty() && x.hash != m.hash) r.changed.add (m.name); m.source = x.source; m.info = x.info; m.hash = x.hash; m.originalPath = f.getFullPathName(); r.media[id] = m; }
+        for (auto& [id, m] : p.media) if (m.kind == Media::Kind::stem && ! present (m.source) && r.media.contains (m.parentId)) { auto stem = m; for (auto& s : yosegi::separate (r.media[m.parentId].source, p.sampleRate, m.model, Device::automatic, 1, job).stems) if (s.name == m.stem) stem.source = s.source; stem.originalPath = r.media[m.parentId].originalPath; r.media[id] = stem; }
+        for (auto& t : p.tracks) for (auto& c : t->clips) if (const auto m = r.media.find (c.mediaId); m != r.media.end()) r.clips[c.id] = renderRecipe (m->second.source, p.sampleRate, { c.speed, c.semitones, c.keepPitch, c.reversed, c.edits }, job);
+        return r;
+    }, [this, id = current->id] (const Result& r)
+    {
+        if (current->id != id) return; edit ([&] (Project& p) { for (auto& [k, m] : r.media) if (p.media.contains (k)) p.media[k] = m; for (auto& [k, v] : r.clips) if (auto [t, c] = p.editClip (k); c) { c->source = v.first; c->dry = v.second; } }); peakCache.clear(); notify (everything);
+        const int left = (int) missing().size(); String text = "Found " + String ((int) r.media.size()) + (r.media.size() == 1 ? " recording" : " recordings"); if (left) text << ", " << left << " still missing"; if (! r.changed.isEmpty()) text << ". Different from before: " << r.changed.joinIntoString (", "); say (text, false, left ? "Search a folder..." : "", [this] { if (openDialog) openDialog ("search", {}); });
+    });
 }
 
 /* ---------- recovery ---------- */

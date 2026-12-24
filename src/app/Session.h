@@ -1,6 +1,7 @@
 #pragma once
 #include "Audio.h"
 #include "core/Analysis.h"
+#include "core/Automation.h"
 #include "core/Edit.h"
 #include "core/Encode.h"
 #include "core/Render.h"
@@ -41,7 +42,7 @@ public:
     /* ---------- state ---------- */
     Plugins plugins; Audio audio { plugins }; Jobs jobs;
     const Project& project() const { return *current; } ProjectPtr snapshot() const { return current; }
-    juce::File file; std::vector<String> clips; String track = "master"; std::optional<Range> range; std::optional<Region> region; View view; SpectroSettings spectro; bool splitTool = false, snap = true, follow = true; std::map<String, int> lanes; /* 1 volume, 2 pan */ std::vector<Notice> notices; int viewWidth = 1000; juce::Time savedAt;
+    juce::File file; std::vector<String> clips; String track = "master"; std::optional<Range> range; std::optional<Region> region; View view; SpectroSettings spectro; bool splitTool = false, snap = true, follow = true; std::map<String, String> lanes; /* the automation shown on each track, named as in Automation.h */ std::vector<Notice> notices; int viewWidth = 1000; juce::Time savedAt;
     std::function<void (const String& name, const String& arg)> openDialog;
 
     /** Applies an undoable change. Edits with the same key become one step while a drag lasts, or within a second. */
@@ -66,11 +67,24 @@ public:
     /* ---------- effects ---------- */
     void editEffect (const String& trackId, const String& fxId, const std::function<void (Effect&)>&, const String& key = {}); void addEffect (const String& trackId, Effect); void removeEffect (const String& trackId, const String& fxId); void moveEffect (const String& trackId, const String& fxId, int to); void loadChain (const String& trackId, const std::vector<Effect>&); void learnNoise (const String& trackId, const String& fxId);
 
+    /* ---------- automation ---------- */
+    /** What a lane moves, with the names and values of plugin parameters filled in. */
+    std::optional<LaneInfo> lane (const String& trackId, const String& lane) const;
+    void showLane (const String& trackId, const String& lane); bool automated (const String& trackId, const String& lane) const { auto* t = current->track (trackId); return t && yosegi::automated (*t, lane); }
+    /** Puts a point at the playhead. While playing, moving a control this way draws its curve. */
+    void writeLane (const String& trackId, const String& lane, double value, const String& key); void clearLane (const String& trackId, const String& lane);
+
     /* ---------- markers ---------- */
     void addMarker (Marker::Kind, int64 frame); void editMarker (const String&, const std::function<void (Marker&)>&, const String& key = {}); void removeMarker (const String&); void tapTempo();
 
     /* ---------- files ---------- */
     void newProject(); void open (const juce::File&); bool save (const juce::File&); juce::StringArray recent() const; std::vector<Autosaved> autosaves() const; void recover (const Autosaved&); void discard (const Autosaved&); void clearAutosave(); void collect();
+    /** Recordings whose audio is neither where it was nor in the cache. */
+    std::vector<String> missing() const; bool lost (const Media&) const;
+    /** Uses this file for a missing recording, and looks for the others in the same folder. */
+    void locate (const String& mediaId, const juce::File&);
+    /** Looks for every missing recording by name in a folder and the folders inside it. */
+    void searchFolder (const juce::File&);
     Range exportRange (const ExportScope&, double tail) const; double exportSeconds (const ExportScope&, double tail) const;
     Jobs::Ptr runExport (const ExportScope&, const ExportSettings&, const std::vector<juce::File>& targets, std::function<void (std::vector<Exported>)> done, std::function<void (const String&)> ended);
     std::vector<ChainPreset> chainPresets() const; void saveChainPreset (const String& name, const std::vector<Effect>&); void deletePreset (const char* kind, const String& name); std::vector<std::pair<String, ExportSettings>> exportPresets() const; void saveExportPreset (const String& name, const ExportSettings&);
@@ -80,8 +94,8 @@ public:
     static juce::File recordings();
 
 private:
-    juce::ListenerList<Listener> listeners; ProjectPtr current, saved, autosaved; std::vector<ProjectPtr> past, future; String lastKey; juce::uint32 lastEdit = 0; int noticeId = 0; bool wasPlaying = false; std::vector<juce::int64> taps; int ticks = 0;
+    juce::ListenerList<Listener> listeners; ProjectPtr current, saved, autosaved; std::vector<ProjectPtr> past, future; String lastKey; juce::uint32 lastEdit = 0; int noticeId = 0; int64 lastWrite = -1; String writing; bool wasPlaying = false; std::vector<juce::int64> taps; int ticks = 0;
     std::map<String, Recipe> wanted; std::map<String, std::shared_ptr<const Peaks>> peakCache; std::set<String> peakPending; struct Copied { Clip clip; String track; }; std::vector<Copied> clipboard; int64 clipboardStart = 0;
-    void timerCallback() override; void publish (int extra = 0); void replace (Project, const juce::File&, bool asUnsaved); void restore (Project, const juce::File& path, bool asUnsaved); Project withPluginState() const; void finishRecording(); std::optional<Range> punchRange, loopRange; void remember (const juce::File&); juce::File autosaveFile (const String& id) const; static juce::File presetFile (const char* kind);
+    void timerCallback() override; void publish (int extra = 0); void replace (Project, const juce::File&, bool asUnsaved); void restore (Project, const juce::File& path, bool asUnsaved); void relink (const std::map<String, juce::File>&, bool lookAround); Project withPluginState() const; void finishRecording(); std::optional<Range> punchRange, loopRange; void remember (const juce::File&); juce::File autosaveFile (const String& id) const; static juce::File presetFile (const char* kind);
 };
 } // namespace yosegi
