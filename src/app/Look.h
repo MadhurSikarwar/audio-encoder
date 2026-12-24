@@ -1,0 +1,144 @@
+#pragma once
+#include "core/Dsp.h"
+#include <juce_audio_utils/juce_audio_utils.h>
+#include <juce_gui_extra/juce_gui_extra.h>
+
+/** Colours, type and drawing shared by every panel: iron surfaces, drumhead-coloured text, brass only for what is active. */
+namespace sg::ui
+{
+namespace col
+{
+inline const juce::Colour well { 0xff15181a }, base { 0xff1e2225 }, raised { 0xff282d31 }, hover { 0xff333a3f }, line { 0xff353c41 }, edge { 0xff0e1011 }, skin { 0xffe6dfcf }, text { 0xffc5c4bb }, dim { 0xff92958f }, faint { 0xff6d726f },
+    brass { 0xffd6ae5c }, brassDeep { 0xff7d6332 }, red { 0xffd9604a }, green { 0xff78ad84 }, blue { 0xff6d8f9c }, ink { 0xff191409 };
+}
+
+enum Weight { regular, medium, semibold };
+juce::Font type (float size = 13.f, Weight = regular);
+int textWidth (const juce::String&, const juce::Font&);
+
+enum class Icon { none, play, pause, stop, start, loop, record, undo, redo, close, plus, minus, split, arrow, more, click };
+void draw (juce::Graphics&, Icon, juce::Rectangle<float>, juce::Colour);
+
+/** Text or icon button. */
+class Button : public juce::Button
+{
+public:
+    enum class Style { normal, quiet, primary, tag, segment };
+    explicit Button (const juce::String& label = {}, Style s = Style::normal) : juce::Button (label), style (s) { setTitle (label); setWantsKeyboardFocus (true); setMouseClickGrabsKeyboardFocus (false); }
+    Button (Icon i, const juce::String& name, Style s = Style::quiet) : juce::Button (name), icon (i), style (s) { setTitle (name); setTooltip (name); setMouseClickGrabsKeyboardFocus (false); }
+    void paintButton (juce::Graphics&, bool over, bool down) override;
+    int idealWidth() const { return icon != Icon::none ? 26 : textWidth (getButtonText(), type()) + 20; }
+    juce::Button* on (bool state) { setToggleState (state, juce::dontSendNotification); return this; }
+    Icon icon = Icon::none; Style style; juce::Colour onColour = col::brass;
+};
+
+/** A number that can be typed. Accepts units, and k for thousands. */
+class NumberBox : public juce::Label
+{
+public:
+    NumberBox();
+    void setRange (double lo, double hi, int decimals, const juce::String& unitText) { min = lo; max = hi; digits = decimals; unit = unitText; }
+    void setValue (double v) { value = v; if (! isBeingEdited()) setText (format (v), juce::dontSendNotification); }
+    juce::String format (double) const;
+    std::function<void (double)> onValue;
+
+private:
+    double value = 0, min = -1e12, max = 1e12; int digits = 1; juce::String unit;
+    juce::TextEditor* createEditorComponent() override;
+    void textWasEdited() override;
+};
+
+/** Slider that resets on double-click and tells when a gesture begins, so one drag becomes one undo step. */
+class Control : public juce::Slider
+{
+public:
+    enum class Kind { bar, knob, fader };
+    explicit Control (Kind);
+    void setSpec (double min, double max, double def, double step, bool log = false);
+    void show (double v) { if (! isMouseButtonDown()) setValue (v, juce::dontSendNotification); }
+    /** Called with the new value and a key that is the same for the whole gesture. */
+    std::function<void (double, const juce::String& gesture)> onEdit;
+    Kind kind; double zero = 0;
+
+private:
+    int gesture = 0; void startedDragging() override; void valueChanged() override; void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+};
+
+/** Name, slider and number in one row. */
+class ParamRow : public juce::Component
+{
+public:
+    ParamRow (const juce::String& name, double min, double max, double def, double step, const juce::String& unit, bool log = false);
+    void show (double v) { slider.show (v); box.setValue (v); }
+    std::function<void (double, const juce::String& gesture)> onEdit;
+    /** For values that are expensive to apply: called once when the control is let go. */
+    std::function<void (double)> onCommit;
+    void resized() override; void paint (juce::Graphics&) override;
+    Control slider { Control::Kind::bar }; NumberBox box; int labelWidth = 92;
+
+private:
+    juce::String name;
+};
+
+/** Choices side by side, one of them active. */
+class Segments : public juce::Component
+{
+public:
+    explicit Segments (const juce::StringArray& labels, const juce::String& name = {});
+    void show (int index); void setTooltip (const juce::String& t) { for (auto* b : buttons) b->setTooltip (t); } void resized() override; std::function<void (int)> onPick; juce::OwnedArray<Button> buttons;
+};
+
+/** Drop-down with typed values behind the labels. */
+class Choice : public juce::ComboBox
+{
+public:
+    explicit Choice (const juce::String& name) : juce::ComboBox (name) { setTitle (name); }
+    void setItems (const juce::StringArray& labels) { clear (juce::dontSendNotification); for (int i = 0; i < labels.size(); ++i) addItem (labels[i], i + 1); }
+    void show (int index) { setSelectedId (index + 1, juce::dontSendNotification); }
+    int index() const { return getSelectedId() - 1; }
+};
+
+/** Draggable divider between panels. */
+class Divider : public juce::Component
+{
+public:
+    Divider (bool upright, const juce::String& name) : vertical (upright) { setTitle (name); setMouseCursor (upright ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::UpDownResizeCursor); setRepaintsOnMouseActivity (true); }
+    std::function<int()> get; std::function<void (int)> set; int sign = 1;
+    void paint (juce::Graphics& g) override { g.fillAll (isMouseOverOrDragging() ? col::brassDeep : col::edge); }
+    void mouseDown (const juce::MouseEvent&) override { from = get(); }
+    void mouseDrag (const juce::MouseEvent& e) override { const auto d = e.getEventRelativeTo (getParentComponent()).getOffsetFromDragStart(); set (from + sign * (vertical ? d.x : d.y)); }
+
+private:
+    bool vertical; int from = 0;
+};
+
+class Look : public juce::LookAndFeel_V4
+{
+public:
+    Look();
+    juce::Typeface::Ptr getTypefaceForFont (const juce::Font&) override;
+    void drawLinearSlider (juce::Graphics&, int, int, int, int, float, float, float, juce::Slider::SliderStyle, juce::Slider&) override;
+    void drawRotarySlider (juce::Graphics&, int, int, int, int, float, float, float, juce::Slider&) override;
+    int getSliderThumbRadius (juce::Slider&) override { return 6; }
+    void drawComboBox (juce::Graphics&, int, int, bool, int, int, int, int, juce::ComboBox&) override;
+    juce::Font getComboBoxFont (juce::ComboBox&) override { return type(); }
+    void positionComboBoxText (juce::ComboBox&, juce::Label&) override;
+    void drawPopupMenuBackground (juce::Graphics&, int, int) override;
+    void drawPopupMenuItem (juce::Graphics&, const juce::Rectangle<int>&, bool, bool, bool, bool, bool, const juce::String&, const juce::String&, const juce::Drawable*, const juce::Colour*) override;
+    void getIdealPopupMenuItemSize (const juce::String&, bool, int, int&, int&) override;
+    juce::Font getPopupMenuFont() override { return type(); }
+    void drawToggleButton (juce::Graphics&, juce::ToggleButton&, bool, bool) override;
+    void drawScrollbar (juce::Graphics&, juce::ScrollBar&, int, int, int, int, bool, int, int, bool, bool) override;
+    int getDefaultScrollbarWidth() override { return 10; }
+    void fillTextEditorBackground (juce::Graphics&, int, int, juce::TextEditor&) override;
+    void drawTextEditorOutline (juce::Graphics&, int, int, juce::TextEditor&) override;
+    void drawTooltip (juce::Graphics&, const juce::String&, int, int) override;
+    juce::Rectangle<int> getTooltipBounds (const juce::String&, juce::Point<int>, juce::Rectangle<int>) override;
+    void drawLabel (juce::Graphics&, juce::Label&) override;
+    juce::Font getTextButtonFont (juce::TextButton&, int) override { return type(); }
+    void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool, bool) override;
+};
+
+/** Minutes, seconds and as many decimals as asked for. */
+juce::String timeText (int64 frames, double rate, int decimals = 3);
+} // namespace sg::ui
