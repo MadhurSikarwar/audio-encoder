@@ -3,15 +3,15 @@
 
 namespace yosegi
 {
-class Window : public juce::DocumentWindow
+class MainWindow : public juce::DocumentWindow
 {
 public:
-    explicit Window (Session& s) : DocumentWindow ("Yosegi", ui::col::edge, allButtons), shell (new Shell (s))
+    explicit MainWindow (Session& s) : DocumentWindow ("Yosegi", ui::col::edge, allButtons), shell (new Shell (s))
     {
         setUsingNativeTitleBar (true); setIcon (juce::ImageCache::getFromMemory (BinaryData::icon_png, BinaryData::icon_pngSize)); shell->onTitle = [this] (const String& t) { setName (t + " - Yosegi"); }; setContentOwned (shell, false); setResizable (true, false); setResizeLimits (1060, 640, 10000, 10000); centreWithSize (1500, 900);
         const auto saved = place().loadFileAsString(); if (saved.isEmpty() || ! restoreWindowStateFromString (saved)) setFullScreen (true); setVisible (true); shell->onTitle (s.project().name); shell->grabKeyboardFocus();
     }
-    ~Window() override { place().replaceWithText (getWindowStateAsString()); }
+    ~MainWindow() override { place().replaceWithText (getWindowStateAsString()); }
     void closeButtonPressed() override { shell->whenSafe ([] { juce::JUCEApplication::quit(); }); }
     Shell* shell;
 
@@ -23,12 +23,12 @@ class App : public juce::JUCEApplication
 {
 public:
     const String getApplicationName() override { return "Yosegi"; }
-    const String getApplicationVersion() override { return JUCE_APPLICATION_VERSION_STRING; }
+    const String getApplicationVersion() override { return YOSEGI_VERSION; }
     bool moreThanOneInstanceAllowed() override { return false; }
     void initialise (const String& args) override
     {
         juce::LookAndFeel::setDefaultLookAndFeel (&look); for (auto& f : Folders::cache ("bounces").findChildFiles (juce::File::findFiles, false)) f.deleteFile(); // temporary by definition; left over only after a crash
-        session = std::make_unique<Session>(); window = std::make_unique<Window> (*session); if (const auto e = session->audio.open(); e.isNotEmpty()) session->say (e, true, "Audio settings", [this] { session->openDialog ("audio", {}); });
+        session = std::make_unique<Session>(); window = std::make_unique<MainWindow> (*session); if (const auto e = session->audio.open(); e.isNotEmpty()) session->say (e, true, "Audio settings", [this] { session->openDialog ("audio", {}); });
         const juce::File f (args.unquoted()); if (args.isNotEmpty() && f.existsAsFile()) session->open (f); else if (! session->autosaves().empty()) session->openDialog ("recover", {});
     }
     void anotherInstanceStarted (const String& args) override { if (window) window->toFront (true); if (const juce::File f (args.unquoted()); args.isNotEmpty() && f.existsAsFile()) window->shell->open (f); }
@@ -36,7 +36,7 @@ public:
     void shutdown() override { window.reset(); session.reset(); juce::LookAndFeel::setDefaultLookAndFeel (nullptr); }
 
 private:
-    ui::Look look; std::unique_ptr<Session> session; std::unique_ptr<Window> window;
+    ui::Look look; std::unique_ptr<Session> session; std::unique_ptr<MainWindow> window;
 };
 } // namespace yosegi
 

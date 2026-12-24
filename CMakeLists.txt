@@ -54,6 +54,7 @@ juce_add_gui_app(Yosegi PRODUCT_NAME "Yosegi" COMPANY_NAME "Yosegi" VERSION ${PR
     DOCUMENT_EXTENSIONS yosegi MICROPHONE_PERMISSION_ENABLED TRUE)
 target_sources(Yosegi PRIVATE src/app/Main.cpp)
 target_link_libraries(Yosegi PRIVATE yosegi_app)
+target_compile_definitions(Yosegi PRIVATE YOSEGI_VERSION="${PROJECT_VERSION}")
 add_custom_command(TARGET Yosegi POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/helper $<TARGET_FILE_DIR:Yosegi>/helper)
 
 file(GLOB TEST_SOURCES CONFIGURE_DEPENDS tests/*.cpp)
