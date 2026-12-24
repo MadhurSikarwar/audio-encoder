@@ -1,9 +1,3 @@
-node_modules/
-dist/
-__pycache__/
-*.pyc
-.pytest_cache/
-.playwright-mcp/
-e2e-output/
-*.log
 window-output/
+__pycache__/
+*.log
