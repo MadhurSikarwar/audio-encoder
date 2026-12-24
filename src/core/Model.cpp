@@ -39,6 +39,9 @@ std::pair<Track*, Clip*> Project::editClip (const String& clipId)
     return {};
 }
 
+const std::vector<Effect>* Project::effectsOf (const String& id) const { if (const auto* t = track (id)) return &t->effects; const auto* c = clip (id).second; return c ? &c->effects : nullptr; }
+std::vector<Effect>* Project::editEffects (const String& id) { if (auto* t = edit (id)) return &t->effects; auto* c = editClip (id).second; return c ? &c->effects : nullptr; }
+
 bool Project::wouldLoop (const String& from, const String& to, int depth) const
 {
     if (from == to || depth > (int) tracks.size()) return true;

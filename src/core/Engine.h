@@ -71,7 +71,7 @@ public:
 private:
     struct Slot; struct Node; struct Plan; struct Edge; struct ClipPlan; struct SlotPlan; struct NodePlan;
     PluginFactory* factory; String target = "master";
-    std::map<String, std::shared_ptr<Slot>> slots; std::map<String, std::shared_ptr<Node>> nodes; std::map<String, std::shared_ptr<DelayLine>> delays;
+    std::map<String, std::shared_ptr<Slot>> slots; std::map<String, std::shared_ptr<Node>> nodes; std::map<String, std::shared_ptr<DelayLine>> delays; std::map<String, std::shared_ptr<bool>> running;
     std::atomic<Plan*> pending { nullptr }; Plan* current = nullptr; std::array<std::atomic<Plan*>, 8> retired {}; std::atomic<int> totalLatency { 0 };
     std::shared_ptr<const std::vector<ClipPlan>> clipsForPrefetch; mutable juce::CriticalSection prefetchLock;
     void collect(); void takePlan(); void run (NodePlan&, int64 pos, int n, bool rolling, bool dry, Input); void gather (NodePlan&, int64 pos, int n, bool rolling, Input);

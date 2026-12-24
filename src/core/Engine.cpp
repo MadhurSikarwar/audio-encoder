@@ -84,6 +84,7 @@ static std::vector<ParamLane> lanesFor (const Project& p, const Track& t, const 
 struct Engine::ClipPlan
 {
     Clip clip; std::shared_ptr<const PcmFile> wet, dry; double gain; Lips lips;
+    std::vector<SlotPlan> chain; int late = 0; int64 tail = 0; std::shared_ptr<bool> running; // effects of its own, their delay, how long they ring on, and whether they were heard last time
     /** Level at a frame counted from the clip's start, which may lie a little outside it. */
     double level (int64 i) const { return edge (i) * lineGain (clip, i); }
     double edge (int64 i) const { if (i < 0) return gain * (0.5 - 0.5 * std::cos (pi * (double) (i + lips.before + 1) / (lips.before + 1))); if (i >= clip.length) return gain * (0.5 + 0.5 * std::cos (pi * (double) (i - clip.length + 1) / (lips.after + 1))); return i < clip.fadeIn || clip.length - i <= clip.fadeOut ? gain * fadeGain (clip, i) : gain; }
@@ -98,7 +99,7 @@ struct Engine::Node
 };
 struct Engine::NodePlan
 {
-    std::shared_ptr<Node> node; std::vector<SlotPlan> chain; std::vector<ClipPlan> clips; std::vector<Edge> inputs; std::vector<AutoPoint> volume, pan, mute; std::shared_ptr<const MidiPart> part; bool notes = false, armed = false; int inLatency = 0; std::shared_ptr<DelayLine> align;
+    std::shared_ptr<Node> node; std::vector<SlotPlan> chain; std::vector<ClipPlan> clips; std::vector<Edge> inputs; std::vector<AutoPoint> volume, pan, mute; std::shared_ptr<const MidiPart> part; bool notes = false, armed = false; int inLatency = 0, stage = 0; /* the delay of the slowest clip */ std::shared_ptr<DelayLine> align;
     double inGain = 1, volumeDb = 0, panPos = 0; bool audible = true, monitor = false, stereoIn = false, used = true; int input = 0, outLatency = 0; juce::uint32 idHash = 0;
 };
 struct Engine::Plan { std::vector<NodePlan> nodes; int output = 0; TempoMap tempo; };
@@ -140,13 +141,27 @@ void Engine::setProject (const Project& p)
     }
     for (int i = 0; i < master; ++i) if (all[(size_t) i]->mute && ! automated (*all[(size_t) i], "mute") && ! (alone && i == out)) audible[(size_t) i] = false;
 
-    std::map<String, std::shared_ptr<Slot>> nextSlots; std::map<String, std::shared_ptr<Node>> nextNodes; std::map<String, std::shared_ptr<DelayLine>> nextDelays; std::vector<int> place ((size_t) count), lat ((size_t) count); auto files = std::make_shared<std::vector<ClipPlan>>();
+    std::map<String, std::shared_ptr<Slot>> nextSlots; std::map<String, std::shared_ptr<Node>> nextNodes; std::map<String, std::shared_ptr<DelayLine>> nextDelays; std::map<String, std::shared_ptr<bool>> nextRunning; std::vector<int> place ((size_t) count), lat ((size_t) count); auto files = std::make_shared<std::vector<ClipPlan>>();
     for (int i : order)
     {
         const auto& t = *all[(size_t) i]; NodePlan n; place[(size_t) i] = (int) plan->nodes.size(); n.used = used[(size_t) i]; n.idHash = hash (t.id);
         auto& node = nextNodes[t.id] = nodes.contains (t.id) ? nodes[t.id] : std::make_shared<Node>(); n.node = node;
         int before = 0; for (int f : feeds[(size_t) i]) before = std::max (before, lat[(size_t) f]);
-        n.align = delayFor (t.id, before, nextDelays); int here = before;
+        const auto played = playedClips (t, p.crossfade); const auto lips = p.softCuts ? cutLips (played, (int) (sr * 0.001)) : std::vector<Lips> (played.size());
+        for (size_t q = 0; q < played.size(); ++q) { const auto& c = played[q]; ClipPlan cp { c, PcmFile::open (c.source), PcmFile::open (c.dry), dbToGain (c.gainDb), lips[q] }; cp.clip.name.clear(); cp.clip.edits.clear(); files->push_back (cp);
+            if (! c.effects.empty() && ! c.midi)
+            {
+                bool rings = false; for (auto& e : c.effects)
+                {
+                    // Copies of a clip have effects of their own. Should two ever share one, each still gets its own state.
+                    const auto key = nextSlots.contains (e.id) ? e.id + ":" + c.id : e.id; auto sl = slots.contains (key) ? slots[key] : nullptr; if (! sl || sl->type != e.type) sl = std::make_shared<Slot> (e.type, e.type == FxType::plugin ? (factory ? factory->create (e, sr) : nullptr) : makeProcessor (e.type, sr)); nextSlots[key] = sl;
+                    cp.chain.push_back ({ sl, FxParams (e, sr), e.bypass, -1, nullptr }); cp.chain.back().syncs = e.type == FxType::delay && e.get ("sync") > 0.5; cp.late += sl->dry.len; rings |= ! e.bypass && (e.type == FxType::reverb || e.type == FxType::delay || e.type == FxType::room || e.type == FxType::plugin);
+                }
+                const bool goesOn = std::any_of (played.begin(), played.end(), [&] (auto& o) { return o.start == c.end() && o.source == c.source && o.offset == c.offset + c.length; }); cp.tail = rings && c.fadeOut == 0 && ! goesOn ? (int64) (sr * 6) : 0; auto& state = nextRunning[c.id] = running.contains (c.id) ? running[c.id] : std::make_shared<bool> (false); cp.running = state; n.stage = std::max (n.stage, cp.late);
+            }
+            n.clips.push_back (std::move (cp)); }
+        // Clips without effects are read a little later, so that all of them leave the track together.
+        before = std::max (before, n.stage); n.align = delayFor (t.id, before - n.stage, nextDelays); int here = before;
         for (auto& e : t.effects)
         {
             auto s = slots.contains (e.id) ? slots[e.id] : nullptr;
@@ -162,21 +177,20 @@ void Engine::setProject (const Project& p)
             if (outputOf (f) == i && k != i) add (true, false, 0);
             if (t.kind == Track::Kind::bus && k != i) for (auto& s : f.sends) if (s.bus == t.id && ! needs (k, i)) { add (false, s.preFader, s.db, lanePoints (f, "send:" + s.bus)); break; }
         }
-        const auto played = playedClips (t, p.crossfade); const auto lips = p.softCuts ? cutLips (played, (int) (sr * 0.001)) : std::vector<Lips> (played.size());
-        for (size_t q = 0; q < played.size(); ++q) { const auto& c = played[q]; ClipPlan cp { c, PcmFile::open (c.source), PcmFile::open (c.dry), dbToGain (c.gainDb), lips[q] }; cp.clip.name.clear(); cp.clip.edits.clear(); files->push_back (cp); n.clips.push_back (std::move (cp)); }
         n.volume = t.volume; n.pan = t.panning; n.mute = lanePoints (t, "mute"); n.inLatency = before; n.inGain = dbToGain (t.inputGainDb); n.volumeDb = t.volumeDb; n.panPos = t.pan; n.audible = audible[(size_t) i]; n.monitor = t.monitor && t.kind == Track::Kind::audio; n.notes = playsNotes (t); n.armed = t.armed; if (n.notes) n.part = midiPart (t); n.input = t.input; n.stereoIn = t.stereoInput;
         plan->nodes.push_back (std::move (n));
     }
     plan->tempo = TempoMap (p); plan->output = place[(size_t) out]; totalLatency = lat[(size_t) out];
     { const juce::ScopedLock sl (prefetchLock); clipsForPrefetch = files; slots.swap (nextSlots); nodes.swap (nextNodes); }
-    delays.swap (nextDelays); delete pending.exchange (plan.release());
+    delays.swap (nextDelays); running.swap (nextRunning); delete pending.exchange (plan.release());
 }
 
 /* ---------- audio thread ---------- */
 void Engine::takePlan()
 {
     auto* p = pending.exchange (nullptr); if (p == nullptr) return;
-    for (auto& n : p->nodes) for (auto& s : n.chain) { s.slot->bypass = s.bypass; if (s.slot->proc) s.slot->proc->update (s.params); }
+    auto begin = [] (SlotPlan& s) { s.slot->bypass = s.bypass; if (s.slot->proc) s.slot->proc->update (s.params); };
+    for (auto& n : p->nodes) { for (auto& s : n.chain) begin (s); for (auto& c : n.clips) for (auto& s : c.chain) begin (s); }
     if (auto* old = std::exchange (current, p)) for (auto& r : retired) { Plan* none = nullptr; if (r.compare_exchange_strong (none, old)) break; }
 }
 
@@ -208,11 +222,21 @@ void Engine::gather (NodePlan& p, int64 pos, int n, bool rolling, Input in)
 void Engine::run (NodePlan& p, int64 pos, int n, bool rolling, bool dry, Input in)
 {
     auto& nd = *p.node; float *L = nd.L.data(), *R = nd.R.data(); std::fill_n (L, n, 0.f); std::fill_n (R, n, 0.f); Buf a, b;
+    const int64 out = pos - p.stage; // the moment of the song that leaves the clips now
+    if (! rolling) for (auto& c : p.clips) if (c.running) *c.running = false;
     if (rolling) for (auto& c : p.clips)
     {
-        const int64 s = std::max (pos, c.from()), e = std::min (pos + n, c.to()); if (e <= s) continue;
+        if (! c.chain.empty())
+        {
+            // Effects hear half a second of what comes before the clip, so that they have settled when it starts, and are fed ahead by their own delay.
+            const int64 fed = out + c.late, warm = c.from() - (int64) (sr * 0.5); if (fed + n <= warm || out >= c.to() + c.tail) { *c.running = false; continue; } if (! std::exchange (*c.running, true)) for (auto& s : c.chain) s.slot->reset();
+            std::fill_n (a.data(), n, 0.f); std::fill_n (b.data(), n, 0.f); const auto& file = dry ? c.dry : c.wet; if (const int64 s = std::max (fed, warm), e = std::min (fed + n, c.to()); file && e > s) file->read (c.clip.offset + s - c.clip.start, (int) (e - s), a.data() + (s - fed), b.data() + (s - fed));
+            for (auto& s : c.chain) { if (s.synced()) s.follow (fed, 0, current->tempo, sr); s.slot->process (a.data(), b.data(), n, dry, sr, a.data(), b.data()); }
+            const double last = c.tail > 0 ? c.gain * lineGain (c.clip, c.clip.length - 1) : 0; for (int i = 0; i < n; ++i) { const int64 at = out + i - c.clip.start; if (at < -c.lips.before) continue; const double g = at < c.clip.length + (c.tail > 0 ? 0 : c.lips.after) ? c.level (at) : c.tail > 0 ? last * std::max (0.0, 1 - (double) (at - c.clip.length) / (double) c.tail) : 0; L[i] += (float) (a[(size_t) i] * g); R[i] += (float) (b[(size_t) i] * g); } continue;
+        }
+        const int64 s = std::max (out, c.from()), e = std::min (out + n, c.to()); if (e <= s) continue;
         const auto& file = dry ? c.dry : c.wet; if (! file) continue;
-        const int m = (int) (e - s), at = (int) (s - pos); const int64 rel = s - c.clip.start; file->read (c.clip.offset + rel, m, a.data(), b.data());
+        const int m = (int) (e - s), at = (int) (s - out); const int64 rel = s - c.clip.start; file->read (c.clip.offset + rel, m, a.data(), b.data());
         const bool plain = c.clip.level.empty() && rel >= c.clip.fadeIn && rel >= 0 && c.clip.length - rel - m >= c.clip.fadeOut && rel + m <= c.clip.length;
         for (int i = 0; i < m; ++i) { const double g = plain ? c.gain : c.level (rel + i); L[at + i] += (float) (a[(size_t) i] * g); R[at + i] += (float) (b[(size_t) i] * g); }
     }
@@ -252,7 +276,7 @@ void Engine::process (int64 pos, int n, float* L, float* R, bool rolling, Input 
 void Engine::reset()
 {
     takePlan(); if (current == nullptr) return;
-    for (auto& n : current->nodes) { n.node->reset(); n.align->reset(); for (auto& e : n.inputs) { e.delay->reset(); e.smooth->cur = NAN; } for (auto& s : n.chain) { s.slot->reset(); if (s.sideDelay) s.sideDelay->reset(); } }
+    for (auto& n : current->nodes) { n.node->reset(); n.align->reset(); for (auto& e : n.inputs) { e.delay->reset(); e.smooth->cur = NAN; } for (auto& s : n.chain) { s.slot->reset(); if (s.sideDelay) s.sideDelay->reset(); } for (auto& c : n.clips) if (c.running) { *c.running = false; for (auto& s : c.chain) s.slot->reset(); } }
 }
 
 /* ---------- other threads ---------- */

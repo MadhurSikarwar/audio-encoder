@@ -6,10 +6,12 @@
 
 namespace yosegi
 {
+Clip twinOf (const Clip& c) { Clip n = c; n.id = newId(); n.effects = cloneEffects (n.effects); return n; }
+
 std::optional<Clip> splitClip (Clip& c, int64 at)
 {
     const int64 d = at - c.start; if (d <= 0 || d >= c.length) return {};
-    Clip r = c; r.id = newId(); r.start += d; r.offset += d; r.length -= d; r.fadeIn = 0; r.fadeOut = std::min (r.fadeOut, r.length);
+    Clip r = twinOf (c); r.start += d; r.offset += d; r.length -= d; r.fadeIn = 0; r.fadeOut = std::min (r.fadeOut, r.length);
     c.length = d; c.fadeOut = 0; c.fadeIn = std::min (c.fadeIn, d); return r;
 }
 
@@ -133,7 +135,6 @@ String placeRecording (Project& p, const Recorded& r)
 
 bool Selection::covers (const String& track, const Clip& c) const { return c.start < end && c.end() > start && (clips.empty() ? tracks.contains (track) : std::find (clips.begin(), clips.end(), c.id) != clips.end()); }
 bool touches (const Project& p, const Selection& s) { for (auto& t : p.tracks) for (auto& c : t->clips) if (s.covers (t->id, c)) return true; return false; }
-Clip twinOf (const Clip& c) { Clip n = c; n.id = newId(); return n; }
 
 std::vector<String> isolate (Project& p, const Selection& s)
 {

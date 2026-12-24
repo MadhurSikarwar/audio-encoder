@@ -47,30 +47,6 @@ struct AutoPoint { int64 frame = 0; double value = 0; bool operator== (const Aut
 /** One recording of a moment that was recorded more than once. `shift` is its position relative to the other takes, in media frames. */
 struct Take { String mediaId, name; int64 shift = 0; std::vector<SpectralEdit> edits; bool operator== (const Take&) const = default; };
 
-/** A note of a MIDI clip. Its start counts from where the clip's content begins. */
-struct Note { int64 start = 0, length = 1; int pitch = 60, velocity = 100; bool operator== (const Note&) const = default; };
-/** Pedal, bend, pressure and other controllers. */
-struct Control { int64 frame = 0; juce::uint8 status = 0xb0, a = 0, b = 0; bool operator== (const Control&) const = default; };
-
-struct Clip
-{
-    String id, name, mediaId;
-    bool midi = false; std::vector<Note> notes; std::vector<Control> controls; // a clip holds either notes or a recording
-    int64 start = 0, offset = 0, length = 0, fadeIn = 0, fadeOut = 0;
-    double gainDb = 0;
-    std::vector<AutoPoint> level; // volume line in dB on top of gainDb. Frames count from the start of the source, so trimming and splitting leave it in place
-    FadeCurve curve = FadeCurve::equalPower;
-    bool reversed = false;
-    double speed = 1, semitones = 0;
-    bool keepPitch = true;
-    std::vector<SpectralEdit> edits;
-    std::vector<Take> takes; // empty, or every take including the one in use
-    int take = 0;
-    Source source; // rendered with speed, pitch, reverse and spectral edits
-    Source dry;    // same timing without spectral edits, for A/B
-    int64 end() const { return start + length; }
-};
-
 enum class FxType { synth, sampler, eq, compressor, multiband, limiter, gate, deesser, transient, saturation, reverb, delay, chorus, width, bass, clarity, hum, denoise, declick, declip, pitch, room, amp, gain, plugin };
 enum class BandType { bell, lowShelf, highShelf, highPass, lowPass, bandPass, bandStop, notch };
 
@@ -98,6 +74,31 @@ struct Effect
     String sidechain;                                // track that drives the detector; empty means the track itself
     double get (const char* key) const;
     void set (const char* key, double v);
+};
+
+/** A note of a MIDI clip. Its start counts from where the clip's content begins. */
+struct Note { int64 start = 0, length = 1; int pitch = 60, velocity = 100; bool operator== (const Note&) const = default; };
+/** Pedal, bend, pressure and other controllers. */
+struct Control { int64 frame = 0; juce::uint8 status = 0xb0, a = 0, b = 0; bool operator== (const Control&) const = default; };
+
+struct Clip
+{
+    String id, name, mediaId;
+    bool midi = false; std::vector<Note> notes; std::vector<Control> controls; // a clip holds either notes or a recording
+    int64 start = 0, offset = 0, length = 0, fadeIn = 0, fadeOut = 0;
+    double gainDb = 0;
+    std::vector<Effect> effects;  // heard on this clip only, before its fades and volume line
+    std::vector<AutoPoint> level; // volume line in dB on top of gainDb. Frames count from the start of the source, so trimming and splitting leave it in place
+    FadeCurve curve = FadeCurve::equalPower;
+    bool reversed = false;
+    double speed = 1, semitones = 0;
+    bool keepPitch = true;
+    std::vector<SpectralEdit> edits;
+    std::vector<Take> takes; // empty, or every take including the one in use
+    int take = 0;
+    Source source; // rendered with speed, pitch, reverse and spectral edits
+    Source dry;    // same timing without spectral edits, for A/B
+    int64 end() const { return start + length; }
 };
 
 /** The curve of one control. Automation.h explains the names of targets. */
@@ -174,6 +175,8 @@ struct Project
     int64 end() const;
     std::pair<const Track*, const Clip*> clip (const String& clipId) const;
     std::pair<Track*, Clip*> editClip (const String& clipId);
+    /** The effects of a track, a bus, the master or a clip. Null when there is no such thing. */
+    const std::vector<Effect>* effectsOf (const String& owner) const; std::vector<Effect>* editEffects (const String& owner);
     /** True when routing `from` into `to` would feed a bus back into itself. */
     bool wouldLoop (const String& from, const String& to, int depth = 0) const;
 };
