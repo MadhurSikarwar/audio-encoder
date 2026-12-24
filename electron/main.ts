@@ -96,6 +96,8 @@ ipcMain.handle('render', (e, id: string, req: RenderRequest) => new Promise((ok,
   w.on('error', fail);
   w.on('exit', () => { renders.delete(id); fail(new Error('Render stopped')); });
 }));
+// Renders made only for display are dropped as soon as they are replaced.
+ipcMain.on('render:drop', (_, path: string) => { if (inside(BOUNCES, path)) try { unlinkSync(path); } catch { /* already gone */ } });
 ipcMain.on('render:cancel', (_, id: string) => { const f = renders.get(id); if (f) Atomics.store(f, 0, 1); });
 
 /* ---------- window and dialogs ---------- */
@@ -140,7 +142,7 @@ void app.whenReady().then(() => {
     // Autosave holds the session, so reloading offers it back.
     win?.reload();
   });
-  void win.loadURL('thk://app/');
+  void win.loadURL(`thk://app/${process.env.THEKA_E2E ? '?e2e' : ''}`);
 });
 app.on('window-all-closed', () => app.quit());
 app.on('quit', () => { closing = true; child?.stdin?.end(); });
