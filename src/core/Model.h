@@ -89,6 +89,8 @@ struct Effect
 };
 
 struct AutoPoint { int64 frame = 0; double value = 0; };
+/** The curve of one control. Automation.h explains the names of targets. */
+struct Lane { String target; std::vector<AutoPoint> points; };
 struct Send { String bus; double db = 0; bool preFader = false; };
 
 struct Track
@@ -106,7 +108,8 @@ struct Track
     std::vector<Send> sends;
     std::vector<Effect> effects;
     std::vector<Clip> clips;
-    std::vector<AutoPoint> volume, panning;
+    std::vector<AutoPoint> volume, panning; // these add to the fader and pan control
+    std::vector<Lane> lanes;                // these replace what their control is set to
 };
 using TrackPtr = std::shared_ptr<const Track>;
 

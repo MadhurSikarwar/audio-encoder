@@ -32,7 +32,6 @@ struct Tap
 
 /** Gain of a clip at a frame counted from its start, including fades but not gainDb. */
 double fadeGain (const Clip&, int64 frame);
-double automation (const std::vector<AutoPoint>&, int64 frame);
 
 /** The mix graph: clips to tracks to buses to the master, with sends, sidechains and latency compensation.
     setProject may be called at any time from one thread while another calls process. */

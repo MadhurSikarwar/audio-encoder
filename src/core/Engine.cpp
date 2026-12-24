@@ -1,5 +1,6 @@
 #include "Engine.h"
 #include "Edit.h"
+#include "Automation.h"
 
 namespace yosegi
 {
@@ -19,14 +20,6 @@ void Meter::add (const float* L, const float* R, int n, double sr)
 }
 void Tap::add (const float* L, const float* R, int n) { const auto w = written.load(); for (int i = 0; i < n; ++i) data[(size_t) ((w + i) & (size - 1))] = (L[i] + R[i]) * 0.5f; written = w + n; }
 void Tap::latest (float* d, int n) const { const auto w = written.load(); for (int i = 0; i < n; ++i) { const auto k = w - n + i; d[i] = k < 0 ? 0.f : data[(size_t) (k & (size - 1))]; } }
-
-double automation (const std::vector<AutoPoint>& p, int64 f)
-{
-    if (p.empty()) return 0;
-    if (f <= p.front().frame) return p.front().value; if (f >= p.back().frame) return p.back().value;
-    const auto b = std::upper_bound (p.begin(), p.end(), f, [] (int64 x, auto& q) { return x < q.frame; }), a = b - 1;
-    return a->value + (b->value - a->value) * (double) (f - a->frame) / (double) (b->frame - a->frame);
-}
 
 static double shape (FadeCurve c, double t) { return c == FadeCurve::linear ? t : c == FadeCurve::equalPower ? std::sin (t * pi / 2) : t * t * (3 - 2 * t); }
 double fadeGain (const Clip& c, int64 i)
@@ -51,9 +44,39 @@ struct Engine::Slot
         wet.finish (d, w); if (wet.cur == 0) proc->reduction = 0;
     }
 };
-struct Engine::SlotPlan { std::shared_ptr<Slot> slot; FxParams params; bool bypass; int side = -1; std::shared_ptr<DelayLine> sideDelay; };
+/** A curve for one setting of an effect. Below 100 the index is a parameter, from 100 on an EQ band's frequency, gain or Q, and -1 switches the effect on and off. */
+struct ParamLane { int index; std::vector<AutoPoint> points; bool stepped, log; double last = NAN; };
+struct Engine::SlotPlan
+{
+    std::shared_ptr<Slot> slot; FxParams params; bool bypass; int side = -1; std::shared_ptr<DelayLine> sideDelay; int late = 0; std::vector<ParamLane> lanes;
+    /** Moves the settings to where their curves are. Effects glide to a new value over some milliseconds, so curves are read that much `ahead`; switches are not. Allocates nothing. */
+    void follow (int64 frame, int64 ahead)
+    {
+        bool moved = false;
+        for (auto& l : lanes)
+        {
+            const double v = curveAt (l.points, l.stepped || slot->type == FxType::plugin ? frame : frame + ahead, l.stepped, l.log); if (v == l.last) continue; l.last = v;
+            if (l.index < 0) { slot->bypass = v < 0.5; continue; }
+            if (slot->type == FxType::plugin) { if (slot->proc) slot->proc->automate (l.index, v); continue; }
+            if (l.index < 100) params.p[(size_t) l.index] = v; else { auto& b = params.bands[(size_t) (l.index - 100) / 3]; (l.index % 3 == 1 ? b.freq : l.index % 3 == 2 ? b.gain : b.q) = v; } moved = true;
+        }
+        if (moved && slot->proc) slot->proc->update (params);
+    }
+};
+static std::vector<ParamLane> lanesFor (const Project& p, const Track& t, const Effect& e)
+{
+    std::vector<ParamLane> r;
+    for (auto& l : t.lanes)
+    {
+        const auto [id, what] = effectLane (l.target); if (id != e.id || l.points.empty()) continue; const auto info = laneInfo (p, t, l.target); if (! info || (what.startsWith ("band") && what.substring (4).getIntValue() >= maxBands)) continue; int index = -1;
+        if (what == "on") {} else if (e.type == FxType::plugin) index = what.substring (1).getIntValue(); else if (what.startsWith ("band")) index = 100 + 3 * what.substring (4).getIntValue() + (what.endsWith (".freq") ? 0 : what.endsWith (".gain") ? 1 : 2);
+        else { const auto& ps = spec (e.type).params; for (size_t i = 0; i < ps.size(); ++i) if (what == ps[i].key) index = (int) i; }
+        r.push_back ({ index, l.points, info->stepped, info->log });
+    }
+    return r;
+}
 struct Engine::ClipPlan { Clip clip; std::shared_ptr<const PcmFile> wet, dry; double gain; };
-struct Engine::Edge { int from; bool pre, main; double gain; std::shared_ptr<DelayLine> delay; std::shared_ptr<Smooth> smooth; };
+struct Engine::Edge { int from; bool pre, main; double gain; std::shared_ptr<DelayLine> delay; std::shared_ptr<Smooth> smooth; std::vector<AutoPoint> points; };
 struct Engine::Node
 {
     Meter meter; Smooth in { 1 }, gl { 1 }, gr { 1 }, gate { 1 }; Buf L {}, R {}, preL {}, preR {}; std::map<String, std::shared_ptr<Smooth>> sends;
@@ -61,7 +84,7 @@ struct Engine::Node
 };
 struct Engine::NodePlan
 {
-    std::shared_ptr<Node> node; std::vector<SlotPlan> chain; std::vector<ClipPlan> clips; std::vector<Edge> inputs; std::vector<AutoPoint> volume, pan; std::shared_ptr<DelayLine> align;
+    std::shared_ptr<Node> node; std::vector<SlotPlan> chain; std::vector<ClipPlan> clips; std::vector<Edge> inputs; std::vector<AutoPoint> volume, pan, mute; int inLatency = 0; std::shared_ptr<DelayLine> align;
     double inGain = 1, volumeDb = 0, panPos = 0; bool audible = true, monitor = false, stereoIn = false, used = true; int input = 0, outLatency = 0; juce::uint32 idHash = 0;
 };
 struct Engine::Plan { std::vector<NodePlan> nodes; int output = 0; };
@@ -101,7 +124,7 @@ void Engine::setProject (const Project& p)
         std::function<void (int)> up = [&] (int i) { audible[(size_t) i] = true; for (int k = 0; k < master; ++k) if (k != i && outputOf (*all[(size_t) k]) == i) up (k); };
         for (int i = 0; i < master; ++i) if (all[(size_t) i]->solo) { down (i); up (i); } audible[(size_t) master] = true;
     }
-    for (int i = 0; i < master; ++i) if (all[(size_t) i]->mute && ! (alone && i == out)) audible[(size_t) i] = false;
+    for (int i = 0; i < master; ++i) if (all[(size_t) i]->mute && ! automated (*all[(size_t) i], "mute") && ! (alone && i == out)) audible[(size_t) i] = false;
 
     std::map<String, std::shared_ptr<Slot>> nextSlots; std::map<String, std::shared_ptr<Node>> nextNodes; std::map<String, std::shared_ptr<DelayLine>> nextDelays; std::vector<int> place ((size_t) count), lat ((size_t) count); auto files = std::make_shared<std::vector<ClipPlan>>();
     for (int i : order)
@@ -114,19 +137,19 @@ void Engine::setProject (const Project& p)
         {
             auto s = slots.contains (e.id) ? slots[e.id] : nullptr;
             if (! s || s->type != e.type) s = std::make_shared<Slot> (e.type, e.type == FxType::plugin ? (factory ? factory->create (e, sr) : nullptr) : makeProcessor (e.type, sr));
-            nextSlots[e.id] = s; SlotPlan sp { s, FxParams (e), e.bypass, -1, nullptr };
+            nextSlots[e.id] = s; SlotPlan sp { s, FxParams (e), e.bypass, -1, nullptr, here, lanesFor (p, t, e) };
             if (auto it = side.find (e.id); it != side.end()) { sp.side = place[(size_t) it->second]; sp.sideDelay = delayFor ("side" + e.id, here - lat[(size_t) it->second], nextDelays); }
             n.chain.push_back (std::move (sp)); here += s->dry.len;
         }
         n.outLatency = lat[(size_t) i] = here;
         for (int k = 0; k < master; ++k)
         {
-            const auto& f = *all[(size_t) k]; auto add = [&] (bool main, bool pre, double db) { const auto key = f.id + ">" + t.id + (main ? "" : "send"); auto& smooth = node->sends[key]; if (! smooth) smooth = std::make_shared<Smooth> (1); n.inputs.push_back ({ place[(size_t) k], pre, main, dbToGain (db), delayFor (key, before - lat[(size_t) k], nextDelays), smooth }); };
+            const auto& f = *all[(size_t) k]; auto add = [&] (bool main, bool pre, double db, std::vector<AutoPoint> points = {}) { const auto key = f.id + ">" + t.id + (main ? "" : "send"); auto& smooth = node->sends[key]; if (! smooth) smooth = std::make_shared<Smooth> (1); n.inputs.push_back ({ place[(size_t) k], pre, main, dbToGain (db), delayFor (key, before - lat[(size_t) k], nextDelays), smooth, std::move (points) }); };
             if (outputOf (f) == i && k != i) add (true, false, 0);
-            if (t.kind == Track::Kind::bus && k != i) for (auto& s : f.sends) if (s.bus == t.id && ! needs (k, i)) { add (false, s.preFader, s.db); break; }
+            if (t.kind == Track::Kind::bus && k != i) for (auto& s : f.sends) if (s.bus == t.id && ! needs (k, i)) { add (false, s.preFader, s.db, lanePoints (f, "send:" + s.bus)); break; }
         }
         for (auto& c : playedClips (t, p.crossfade)) { ClipPlan cp { c, PcmFile::open (c.source), PcmFile::open (c.dry), dbToGain (c.gainDb) }; cp.clip.name.clear(); cp.clip.edits.clear(); files->push_back (cp); n.clips.push_back (std::move (cp)); }
-        n.volume = t.volume; n.pan = t.panning; n.inGain = dbToGain (t.inputGainDb); n.volumeDb = t.volumeDb; n.panPos = t.pan; n.audible = audible[(size_t) i]; n.monitor = t.monitor; n.input = t.input; n.stereoIn = t.stereoInput;
+        n.volume = t.volume; n.pan = t.panning; n.mute = lanePoints (t, "mute"); n.inLatency = before; n.inGain = dbToGain (t.inputGainDb); n.volumeDb = t.volumeDb; n.panPos = t.pan; n.audible = audible[(size_t) i]; n.monitor = t.monitor; n.input = t.input; n.stereoIn = t.stereoInput;
         plan->nodes.push_back (std::move (n));
     }
     plan->output = place[(size_t) out]; totalLatency = lat[(size_t) out];
@@ -165,18 +188,19 @@ void Engine::run (NodePlan& p, int64 pos, int n, bool rolling, bool dry, Input i
     {
         auto& f = *current->nodes[(size_t) e.from].node; e.delay->process (e.pre ? f.preL.data() : f.L.data(), e.pre ? f.preR.data() : f.R.data(), a.data(), b.data(), n);
         // Without effects a send would only add a second copy, so comparing with the original leaves sends out.
-        e.smooth->target = dry && ! e.main ? 0 : e.gain; const double d = e.smooth->step (n, sr, 0.006); double g = e.smooth->cur;
+        const bool moving = ! e.points.empty(); e.smooth->target = dry && ! e.main ? 0 : moving ? dbToGain (curveAt (e.points, pos + n - p.inLatency)) : e.gain; const double d = e.smooth->step (n, sr, moving ? 1e-9 : 0.006); double g = e.smooth->cur;
         for (int i = 0; i < n; ++i) { g += d; L[i] = (float) (L[i] + a[(size_t) i] * g); R[i] = (float) (R[i] + b[(size_t) i] * g); } e.smooth->finish (d, g);
     }
     nd.in.target = p.inGain; { Smooth copy = nd.in; ramp (nd.in, copy, L, R, n, sr); }
     for (auto& s : p.chain)
     {
+        if (! s.lanes.empty()) s.follow (pos + n - s.late, (int64) (sr * 0.011));
         const float *sl = L, *srr = R; if (s.side >= 0) { auto& f = *current->nodes[(size_t) s.side].node; s.sideDelay->process (f.L.data(), f.R.data(), a.data(), b.data(), n); sl = a.data(); srr = b.data(); }
         s.slot->process (L, R, n, dry, sr, sl, srr);
     }
-    nd.gate.target = p.audible ? 1 : 0; std::copy_n (L, n, nd.preL.data()); std::copy_n (R, n, nd.preR.data()); { Smooth copy = nd.gate; ramp (nd.gate, copy, nd.preL.data(), nd.preR.data(), n, sr); }
     // The signal here is late by the latency so far, so automation is read at the matching time.
-    const int64 when = pos + n - p.outLatency; const double vol = p.audible ? dbToGain (p.volumeDb + automation (p.volume, when)) : 0, pan = juce::jlimit (-1.0, 1.0, p.panPos + automation (p.pan, when));
+    const int64 when = pos + n - p.outLatency; const bool audible = p.audible && (p.mute.empty() || curveAt (p.mute, when, true) < 0.5); nd.gate.target = audible ? 1 : 0; std::copy_n (L, n, nd.preL.data()); std::copy_n (R, n, nd.preR.data()); { Smooth copy = nd.gate; ramp (nd.gate, copy, nd.preL.data(), nd.preR.data(), n, sr); }
+    const double vol = audible ? dbToGain (p.volumeDb + curveAt (p.volume, when)) : 0, pan = juce::jlimit (-1.0, 1.0, p.panPos + curveAt (p.pan, when));
     nd.gl.target = vol * (pan > 0 ? std::cos (pan * pi / 2) : 1); nd.gr.target = vol * (pan < 0 ? std::cos (pan * pi / 2) : 1); ramp (nd.gl, nd.gr, L, R, n, sr, p.volume.empty() && p.pan.empty() ? 0.006 : 1e-9); // automation must not lag
     nd.meter.add (L, R, n, sr); if (p.idHash == tapHash.load (std::memory_order_relaxed)) trackTap.add (L, R, n);
 }

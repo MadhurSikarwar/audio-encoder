@@ -1,4 +1,4 @@
-#include "Model.h"
+#include "Automation.h"
 
 namespace yosegi
 {
@@ -84,7 +84,7 @@ var toVar (const Track& t)
 {
     return Obj() ("id", t.id) ("name", t.name) ("kind", (int) t.kind) ("colour", (int64) t.colour) ("height", t.height) ("inputGainDb", t.inputGainDb) ("volumeDb", t.volumeDb) ("pan", t.pan) ("mute", t.mute) ("solo", t.solo)
         ("input", t.input) ("stereoInput", t.stereoInput) ("output", t.output) ("sends", list (t.sends, [] (auto& s) -> var { return Obj() ("bus", s.bus) ("db", s.db) ("pre", s.preFader); }))
-        ("effects", toVar (t.effects)) ("clips", list (t.clips, [] (auto& c) { return toVar (c); })) ("volume", points (t.volume)) ("panning", points (t.panning));
+        ("effects", toVar (t.effects)) ("clips", list (t.clips, [] (auto& c) { return toVar (c); })) ("volume", points (t.volume)) ("panning", points (t.panning)) ("lanes", list (t.lanes, [] (auto& l) -> var { return Obj() ("target", l.target) ("points", points (l.points)); }));
 }
 
 Track track (const var& v)
@@ -93,7 +93,7 @@ Track track (const var& v)
     t.inputGainDb = num (v, "inputGainDb", 0); t.volumeDb = juce::jlimit (-120.0, 24.0, num (v, "volumeDb", 0)); t.pan = juce::jlimit (-1.0, 1.0, num (v, "pan", 0)); t.mute = flag (v, "mute"); t.solo = flag (v, "solo"); t.input = (int) num (v, "input", 0); t.stereoInput = flag (v, "stereoInput"); t.output = v["output"].toString();
     if (auto* a = v["sends"].getArray()) for (auto& s : *a) t.sends.push_back ({ s["bus"].toString(), num (s, "db", 0), flag (s, "pre") });
     t.effects = effectsFrom (v["effects"]); if (auto* a = v["clips"].getArray()) for (auto& c : *a) t.clips.push_back (clip (c));
-    t.volume = points (v["volume"]); t.panning = points (v["panning"]); return t;
+    t.volume = points (v["volume"]); t.panning = points (v["panning"]); if (auto* a = v["lanes"].getArray()) for (auto& l : *a) t.lanes.push_back ({ l["target"].toString(), points (l["points"]) }); return t;
 }
 
 var toVar (const Media& m)
@@ -146,7 +146,7 @@ Project projectFrom (const var& v)
     {
         auto* t = p.edit (id); auto bus = [&p] (const String& b) { auto* x = p.track (b); return x != nullptr && x->kind == Track::Kind::bus; };
         if (t->output.isNotEmpty() && (! bus (t->output) || p.wouldLoop (id, t->output))) t->output.clear();
-        std::erase_if (t->sends, [&] (auto& s) { return ! bus (s.bus) || p.wouldLoop (id, s.bus); });
+        std::erase_if (t->sends, [&] (auto& s) { return ! bus (s.bus) || p.wouldLoop (id, s.bus); }); tidyLanes (p, *t);
     }
     if (auto* a = v["markers"].getArray()) for (auto& m : *a) p.markers.push_back ({ m["id"].toString(), m["label"].toString(), frames (m, "frame"), pick (m["kind"], Marker::Kind::sync) });
     p.loopStart = frames (v, "loopStart"); p.loopEnd = frames (v, "loopEnd"); p.loop = flag (v, "loop") && p.loopEnd > p.loopStart; p.bpm = juce::jlimit (0.0, 999.0, num (v, "bpm", 0)); p.beatOffset = (int64) v["beatOffset"]; p.beatsPerBar = juce::jlimit (1, 32, (int) num (v, "beatsPerBar", 4)); p.crossfade = flag (v, "crossfade"); p.exporting = exportFrom (v["export"]); // projects from before crossfades keep their sound

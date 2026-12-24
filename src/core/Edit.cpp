@@ -35,8 +35,9 @@ void remap (Project& p, const std::function<int64 (int64)>& to, const std::funct
     auto ids = trackIds (p); ids.push_back ("master");
     for (auto& id : ids)
     {
-        const auto* t = p.track (id); if (t->volume.empty() && t->panning.empty()) continue;
-        auto* e = p.edit (id); for (auto* v : { &e->volume, &e->panning }) { std::erase_if (*v, [&] (auto& q) { return drop (q.frame); }); for (auto& q : *v) q.frame = to (q.frame); }
+        const auto* t = p.track (id); if (t->volume.empty() && t->panning.empty() && t->lanes.empty()) continue;
+        auto* e = p.edit (id); std::vector<std::vector<AutoPoint>*> all { &e->volume, &e->panning }; for (auto& l : e->lanes) all.push_back (&l.points);
+        for (auto* v : all) { std::erase_if (*v, [&] (auto& q) { return drop (q.frame); }); for (auto& q : *v) q.frame = to (q.frame); }
     }
     std::erase_if (p.markers, [&] (auto& m) { return drop (m.frame); }); for (auto& m : p.markers) m.frame = to (m.frame);
     p.loopStart = to (p.loopStart); p.loopEnd = to (p.loopEnd); if (p.loopEnd <= p.loopStart) { p.loop = false; p.loopStart = p.loopEnd = 0; }
