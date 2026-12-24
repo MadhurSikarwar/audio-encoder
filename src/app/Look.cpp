@@ -66,10 +66,10 @@ NumberBox::NumberBox()
 {
     setEditable (true, true, false); setJustificationType (Justification::centredRight); setFont (type()); setColour (textColourId, col::text); setColour (backgroundColourId, col::well); setColour (textWhenEditingColourId, col::skin); setColour (backgroundWhenEditingColourId, col::well); setBorderSize ({ 0, 4, 0, 5 });
 }
-String NumberBox::format (double v) const { auto s = String (v, digits); if (s.containsChar ('.')) s = s.trimCharactersAtEnd ("0").trimCharactersAtEnd ("."); if (s == "-0") s = "0"; return unit.isEmpty() ? s : s + " " + unit; }
+String NumberBox::format (double v) const { auto s = num (v, digits); if (s.containsChar ('.')) s = s.trimCharactersAtEnd ("0").trimCharactersAtEnd ("."); if (s == "-0") s = "0"; return unit.isEmpty() ? s : s + " " + unit; }
 TextEditor* NumberBox::createEditorComponent()
 {
-    auto* e = Label::createEditorComponent(); e->setJustification (Justification::centredRight); e->setText (String (value, digits), false); MessageManager::callAsync ([w = SafePointer<TextEditor> (e)] { if (w) w->selectAll(); }); return e;
+    auto* e = Label::createEditorComponent(); e->setJustification (Justification::centredRight); e->setText (num (value, digits), false); MessageManager::callAsync ([w = SafePointer<TextEditor> (e)] { if (w) w->selectAll(); }); return e;
 }
 void NumberBox::textWasEdited()
 {
@@ -157,7 +157,9 @@ void Look::drawPopupMenuItem (Graphics& g, const Rectangle<int>& area, bool sep,
 }
 void Look::drawToggleButton (Graphics& g, ToggleButton& b, bool over, bool)
 {
-    auto r = b.getLocalBounds(); const auto box = r.removeFromLeft (16).toFloat().withSizeKeepingCentre (14, 14); const bool on = b.getToggleState(); g.setColour (on ? col::brass : col::well); g.fillRoundedRectangle (box, 2); g.setColour (b.hasKeyboardFocus (false) ? col::brass : on ? col::brass : over ? Colour (0xff4a5359) : col::line); g.drawRoundedRectangle (box, 2, 1);
+    auto r = b.getLocalBounds(); const auto box = r.removeFromLeft (16).toFloat().withSizeKeepingCentre (14, 14); const bool on = b.getToggleState();
+    if (b.getRadioGroupId() != 0) { g.setColour (col::well); g.fillEllipse (box); g.setColour (on || b.hasKeyboardFocus (false) ? col::brass : over ? Colour (0xff4a5359) : col::line); g.drawEllipse (box.reduced (0.5f), 1.5f); if (on) g.fillEllipse (box.reduced (4)); r.removeFromLeft (6); g.setColour (b.isEnabled() ? col::text : col::faint); g.setFont (type()); g.drawText (b.getButtonText(), r, Justification::centredLeft, true); return; }
+    g.setColour (on ? col::brass : col::well); g.fillRoundedRectangle (box, 2); g.setColour (b.hasKeyboardFocus (false) ? col::brass : on ? col::brass : over ? Colour (0xff4a5359) : col::line); g.drawRoundedRectangle (box, 2, 1);
     if (on) { Path p; p.startNewSubPath (box.getX() + 3, box.getCentreY()); p.lineTo (box.getX() + 6, box.getBottom() - 3.5f); p.lineTo (box.getRight() - 2.5f, box.getY() + 3.5f); g.setColour (col::ink); g.strokePath (p, PathStrokeType (2)); } r.removeFromLeft (6); g.setColour (b.isEnabled() ? col::text : col::faint); g.setFont (type()); g.drawText (b.getButtonText(), r, Justification::centredLeft, true);
 }
 void Look::drawScrollbar (Graphics& g, ScrollBar&, int x, int y, int w, int h, bool vertical, int at, int size, bool over, bool down) { if (size <= 0) return; const auto r = vertical ? Rectangle<int> (x, at, w, size) : Rectangle<int> (at, y, size, h); g.setColour (Colour (over || down ? 0xff55605f : 0xff3d454a)); g.fillRoundedRectangle (r.toFloat().reduced (2), 3); }

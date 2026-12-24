@@ -139,6 +139,8 @@ public:
     void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool, bool) override;
 };
 
+/** A number with exactly this many decimals. (JUCE prints all of them when asked for none.) */
+inline juce::String num (double v, int decimals) { return decimals > 0 ? juce::String (v, decimals) : juce::String ((int64) std::llround (v)); }
 /** Minutes, seconds and as many decimals as asked for. */
 juce::String timeText (int64 frames, double rate, int decimals = 3);
 } // namespace yosegi::ui

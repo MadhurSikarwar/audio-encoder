@@ -58,12 +58,12 @@ void Strip::refresh()
 }
 void Strip::resized()
 {
-    auto r = getLocalBounds().reduced (6, 0).withTrimmedTop (5).withTrimmedBottom (6); r.removeFromTop (18); if (kind != Track::Kind::master) { auto a = r.removeFromTop (34); pan.setBounds (a.removeFromLeft (34)); auto b = a.withTrimmedLeft (6); b.removeFromTop (17); r.removeFromTop (3); auto c = r.removeFromTop (20); mute.setBounds (c.removeFromLeft (c.getWidth() / 2 - 2)); c.removeFromLeft (4); solo.setBounds (c); r.removeFromTop (4); }
-    out.setBounds (r.removeFromTop (20)); r.removeFromTop (4); db.setBounds (r.removeFromBottom (20)); r.removeFromBottom (4); for (auto* q : sends) if (r.getHeight() > 90) { q->setVisible (true); q->setBounds (r.removeFromTop (20)); } else q->setVisible (false); auto m = r.withSizeKeepingCentre (46, r.getHeight()); fader.setBounds (m.removeFromLeft (26)); m.removeFromLeft (4); meter.setBounds (m.removeFromLeft (15));
+    auto r = getLocalBounds().reduced (6, 0).withTrimmedTop (5).withTrimmedBottom (6); r.removeFromTop (18); if (kind != Track::Kind::master) { auto a = r.removeFromTop (34); pan.setBounds (a.removeFromLeft (34)); auto c = a.withTrimmedLeft (4).removeFromTop (19); mute.setBounds (c.removeFromLeft (c.getWidth() / 2 - 1)); c.removeFromLeft (2); solo.setBounds (c); r.removeFromTop (4); }
+    out.setBounds (r.removeFromTop (20)); r.removeFromTop (4); db.setBounds (r.removeFromBottom (20)); r.removeFromBottom (4); for (auto* q : sends) if (r.getHeight() > 78) { q->setVisible (true); q->setBounds (r.removeFromTop (20)); } else q->setVisible (false); auto m = r.withSizeKeepingCentre (46, r.getHeight()); fader.setBounds (m.removeFromLeft (26)); m.removeFromLeft (4); meter.setBounds (m.removeFromLeft (15));
 }
 void Strip::paint (Graphics& g)
 {
-    g.fillAll (selected ? col::raised : col::base); g.setColour (colour); g.fillRect (0, 0, getWidth(), 3); g.setColour (col::edge); g.fillRect (getWidth() - 1, 0, 1, getHeight()); g.setColour (selected ? col::skin : col::text); g.setFont (type (13, selected ? medium : regular)); g.drawText (name, 5, 5, getWidth() - 10, 18, Just::centred, true); if (kind != Track::Kind::master) { g.setColour (col::dim); g.setFont (type (12)); g.drawText (panText, 46, 23, getWidth() - 50, 34, Just::centredLeft, true); }
+    g.fillAll (selected ? col::raised : col::base); g.setColour (colour); g.fillRect (0, 0, getWidth(), 3); g.setColour (col::edge); g.fillRect (getWidth() - 1, 0, 1, getHeight()); g.setColour (selected ? col::skin : col::text); g.setFont (type (13, selected ? medium : regular)); g.drawText (name, 5, 5, getWidth() - 10, 18, Just::centred, true); if (kind != Track::Kind::master) { g.setColour (col::dim); g.setFont (type (12)); g.drawText (panText, 45, 43, getWidth() - 50, 15, Just::centredLeft, true); }
 }
 void Strip::tick() { meter.feed (s.audio.engine().meter (id), s.playing() || s.audio.player().monitoring); }
 
@@ -106,6 +106,6 @@ void Transport::resized()
 void Transport::paint (Graphics& g)
 {
     g.fillAll (col::raised); g.setColour (col::edge); g.fillRect (0, getHeight() - 1, getWidth(), 1); g.setColour (s.audio.recording() ? col::red : col::skin); g.setFont (type (23, medium)); g.drawText (time, clock, Just::centredLeft); g.setColour (col::dim); g.setFont (type (15)); g.drawText (position, barText, Just::centredLeft); g.setFont (type()); g.drawText ("Tempo", tempoText, Just::centredLeft);
-    const auto& p = s.project(); String t = String (p.sampleRate / 1000.0, p.sampleRate % 1000 ? 1 : 0) + " kHz"; if (s.range) t = timeText (s.range->start, p.sampleRate) + " to " + timeText (s.range->end, p.sampleRate) + ", " + String ((double) (s.range->end - s.range->start) / p.sampleRate, 3) + " s    " + t; g.drawText (t, info, Just::centredRight, true);
+    const auto& p = s.project(); String t = num (p.sampleRate / 1000.0, p.sampleRate % 1000 ? 1 : 0) + " kHz"; if (s.range) t = timeText (s.range->start, p.sampleRate) + " to " + timeText (s.range->end, p.sampleRate) + ", " + String ((double) (s.range->end - s.range->start) / p.sampleRate, 3) + " s    " + t; g.drawText (t, info, Just::centredRight, true);
 }
 } // namespace yosegi
