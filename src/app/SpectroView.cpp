@@ -12,7 +12,7 @@ static const std::array<juce::uint32, 256>& ramp()
 {
     static const auto t = [] { std::array<juce::uint32, 256> a; const Colour c[] { Colour (0xff0e1012), Colour (0xff1e344a), Colour (0xff79323c), Colour (0xffd68b3e), Colour (0xfff5ecd1) }; for (int i = 0; i < 256; ++i) { const float p = (float) i / 255 * 4; const int k = std::min (3, (int) p); a[(size_t) i] = c[k].interpolatedWith (c[k + 1], p - (float) k).getARGB(); } return a; }(); return t;
 }
-static String hzText (double f) { return f >= 1000 ? String (f / 1000, f >= 10000 ? 1 : 2) + " kHz" : String (f, f < 100 ? 1 : 0) + " Hz"; }
+static String hzText (double f) { return f >= 1000 ? num (f / 1000, f >= 10000 ? 1 : 2) + " kHz" : num (f, f < 100 ? 1 : 0) + " Hz"; }
 static String noteName (double f) { static const char* n[] { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" }; const double m = 69 + 12 * std::log2 (f / 440); const int k = juce::roundToInt (m), c = juce::roundToInt ((m - k) * 100); return String (n[((k % 12) + 12) % 12]) + String ((int) std::floor (k / 12.0) - 1) + (c ? (c > 0 ? " +" : " ") + String (c) : String()); }
 
 /* ---------- layout and controls ---------- */
@@ -28,7 +28,7 @@ SpectroView::SpectroView (Session& x) : s (x), frames (this, [this] { tick(); })
 SpectroView::~SpectroView() { s.remove (this); ++generation; pool.removeAllJobs (true, 10000); }
 void SpectroView::refreshControls()
 {
-    const auto& q = s.spectro; const double sr = s.project().sampleRate; juce::StringArray f, h; for (int n = 256; n <= 16384; n *= 2) f.add (String (n) + " (" + String (n / sr * 1000, n < 1024 ? 1 : 0) + " ms)"); for (int n = 1; n <= 16; n *= 2) h.add (String (q.fft / n) + " (" + String (juce::roundToInt ((1 - 1.0 / n) * 100)) + "% over)"); fft.setItems (f); hop.setItems (h); fft.show ((int) std::log2 (q.fft / 256)); hop.show ((int) std::log2 (q.overlap)); mode.show (q.mode); scale.show (q.log ? 0 : 1); window.show ((int) q.window); channel.show (q.channel);
+    const auto& q = s.spectro; const double sr = s.project().sampleRate; juce::StringArray f, h; for (int n = 256; n <= 16384; n *= 2) f.add (String (n) + " (" + num (n / sr * 1000, n < 1024 ? 1 : 0) + " ms)"); for (int n = 1; n <= 16; n *= 2) h.add (String (q.fft / n) + " (" + String (juce::roundToInt ((1 - 1.0 / n) * 100)) + "% overlap)"); fft.setItems (f); hop.setItems (h); fft.show ((int) std::log2 (q.fft / 256)); hop.show ((int) std::log2 (q.overlap)); mode.show (q.mode); scale.show (q.log ? 0 : 1); window.show ((int) q.window); channel.show (q.channel);
     dark.setRange (-160, 20, 0, {}); bright.setRange (-160, 20, 0, {}); low.setRange (0, sr / 2, 0, {}); high.setRange (0, sr / 2, 0, {}); dark.setValue (q.min); bright.setValue (q.max); low.setValue (q.low); high.setValue (q.high); hop.setEnabled (q.mode != SpectroSettings::live); channel.setEnabled (q.mode != SpectroSettings::live); bar.setVisible (s.region.has_value() && q.mode != SpectroSettings::live && canvas.getHeight() > 60); bar.refresh();
 }
 void SpectroView::resized()
