@@ -65,7 +65,7 @@ public:
     void changeRecipe (const String& clipId, const std::function<void (Recipe&)>&); void applyRegion (double gainDb); void matchLoudness (const String& clipId, double lufs); void findBeats (const String& clipId, bool follow = false); void align (const String& clipId, const String& referenceId); void separate (const SeparateOptions&);
 
     /* ---------- effects ---------- */
-    void editEffect (const String& trackId, const String& fxId, const std::function<void (Effect&)>&, const String& key = {}); void addEffect (const String& trackId, Effect); void removeEffect (const String& trackId, const String& fxId); void moveEffect (const String& trackId, const String& fxId, int to); void loadChain (const String& trackId, const std::vector<Effect>&); void learnNoise (const String& trackId, const String& fxId);
+    void editEffect (const String& trackId, const String& fxId, const std::function<void (Effect&)>&, const String& key = {}); void addEffect (const String& trackId, Effect); void removeEffect (const String& trackId, const String& fxId); void moveEffect (const String& trackId, const String& fxId, int to); void loadChain (const String& trackId, const std::vector<Effect>&); void learnNoise (const String& trackId, const String& fxId); /** Uses a recorded impulse response in a Room effect. */ void loadRoom (const String& trackId, const String& fxId, const juce::File&);
 
     /* ---------- automation ---------- */
     /** What a lane moves, with the names and values of plugin parameters filled in. */

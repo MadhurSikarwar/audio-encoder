@@ -312,6 +312,11 @@ void Session::learnNoise (const String& trackId, const String& fxId)
         [this, trackId, fxId, quiet] (std::vector<float> n) { auto v = std::make_shared<const std::vector<float>> (std::move (n)); editEffect (trackId, fxId, [v] (Effect& e) { e.noise = v; }); say (quiet ? "Learned noise from the quietest moments" : "Learned noise from the selection"); });
 }
 
+void Session::loadRoom (const String& trackId, const String& fxId, const File& f)
+{
+    jobs.start ("Load " + f.getFileName(), [f, rate = current->sampleRate] (const Job& j) { return importMedia (f, rate, j); }, [this, trackId, fxId, f] (const Media& m) { editEffect (trackId, fxId, [&] (Effect& e) { e.impulse = m.source; e.impulsePath = f.getFullPathName(); e.set ("room", 8); }); say ("Loaded the room " + m.name); });
+}
+
 /* ---------- automation ---------- */
 std::optional<LaneInfo> Session::lane (const String& id, const String& name) const
 {

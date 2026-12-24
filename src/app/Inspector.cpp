@@ -11,10 +11,10 @@ static Colour family (FxType t)
 {
     switch (t)
     {
-        case FxType::eq: case FxType::bass: case FxType::clarity: case FxType::saturation: return Colour (woodColour (1));
+        case FxType::eq: case FxType::bass: case FxType::clarity: case FxType::saturation: case FxType::amp: return Colour (woodColour (1));
         case FxType::compressor: case FxType::multiband: case FxType::limiter: case FxType::gate: case FxType::deesser: case FxType::transient: return Colour (woodColour (5));
-        case FxType::reverb: case FxType::delay: case FxType::chorus: case FxType::width: return Colour (woodColour (0));
-        case FxType::hum: case FxType::denoise: case FxType::gain: return Colour (woodColour (4));
+        case FxType::reverb: case FxType::room: case FxType::delay: case FxType::chorus: case FxType::width: return Colour (woodColour (0));
+        case FxType::hum: case FxType::denoise: case FxType::declick: case FxType::declip: case FxType::pitch: case FxType::gain: return Colour (woodColour (4));
         case FxType::plugin: break;
     }
     return Colour (woodColour (3));
@@ -28,7 +28,7 @@ public:
     {
         const auto& sp = spec (kind); for (auto* c : std::initializer_list<juce::Component*> { &power, &fold, &more }) addAndMakeVisible (c); power.onClick = [this] { s.editEffect (track, id, [] (Effect& q) { q.bypass = ! q.bypass; }); }; power.setTitle (String (sp.label) + " on"); fold.setTitle ("Show or hide " + String (sp.label)); fold.onClick = [this] { open = ! open; layoutChildren(); owner.layoutPage(); }; more.onClick = [this] { menu(); };
         if (kind == FxType::eq) { eq = std::make_unique<EqGraph> (s, track, id); eq->onHeight = [this] { owner.layoutPage(); }; addAndMakeVisible (*eq); }
-        if (kind == FxType::denoise) { extra = std::make_unique<ui::Button> ("Learn noise"); extra->onClick = [this] { s.learnNoise (track, id); }; } if (kind == FxType::plugin) { extra = std::make_unique<ui::Button> ("Open window"); extra->onClick = [this] { if (auto* q = effect()) if (! s.plugins.showWindow (*q, s.audio.engine().processor (id))) s.say ("This plugin is not loaded. " + s.plugins.lastError, true); }; } if (extra) addAndMakeVisible (*extra);
+        if (kind == FxType::room) { extra = std::make_unique<ui::Button> ("Load a room recording..."); extra->onClick = [this] { s.openDialog ("room", track + ":" + id); }; } if (kind == FxType::denoise) { extra = std::make_unique<ui::Button> ("Learn noise"); extra->onClick = [this] { s.learnNoise (track, id); }; } if (kind == FxType::plugin) { extra = std::make_unique<ui::Button> ("Open window"); extra->onClick = [this] { if (auto* q = effect()) if (! s.plugins.showWindow (*q, s.audio.engine().processor (id))) s.say ("This plugin is not loaded. " + s.plugins.lastError, true); }; } if (extra) addAndMakeVisible (*extra);
         for (size_t i = 0; i < sp.params.size(); ++i)
         {
             const auto& p = sp.params[i]; if (p.options.size() > 4) { juce::StringArray n; for (auto* q : p.options) n.add (q); auto* g = new Choice (p.label); g->setItems (n); g->onChange = [this, i, g] { s.editEffect (track, id, [&] (Effect& q) { q.params[i] = g->index(); }); }; lists.add (g); addAndMakeVisible (g); controls.push_back (g); continue; }
@@ -48,7 +48,7 @@ public:
     void refresh()
     {
         const auto* e = effect(); if (! e) return; off = e->bypass; label = kind == FxType::plugin ? e->pluginName : String (spec (kind).label); size_t r = 0, c = 0, l = 0; for (size_t i = 0; i < e->params.size(); ++i) if (spec (kind).params[i].options.size() > 4) lists[(int) l++]->show (juce::roundToInt (e->params[i])); else if (spec (kind).params[i].options.empty()) { rows[(int) r]->setAutomated (s.automated (track, lane (i))); rows[(int) r++]->show (e->params[i]); } else choices[(int) c++]->show (juce::roundToInt (e->params[i])); if (eq) eq->refresh(); if (kind == FxType::delay) { const bool synced = e->get ("sync") > 0.5; rows[0]->setEnabled (! synced); rows[0]->setAlpha (synced ? 0.45f : 1.f); }
-        if (kind == FxType::denoise) { extra->setButtonText (s.range ? "Learn from selection" : "Learn from quiet parts"); extra->setEnabled (track != "master"); status = e->noise ? "Profile learned" : track == "master" ? "Put this on a track to learn noise" : "No profile yet, so this does nothing"; } if (kind == FxType::plugin) status = s.audio.engine().processor (id) ? String() : String ("Not loaded");
+        if (kind == FxType::room) status = e->impulse.frames > 0 ? juce::File (e->impulsePath).getFileNameWithoutExtension() : e->get ("room") > 7.5 ? String ("None loaded, using the plate") : String(); if (kind == FxType::denoise) { extra->setButtonText (s.range ? "Learn from selection" : "Learn from quiet parts"); extra->setEnabled (track != "master"); status = e->noise ? "Profile learned" : track == "master" ? "Put this on a track to learn noise" : "No profile yet, so this does nothing"; } if (kind == FxType::plugin) status = s.audio.engine().processor (id) ? String() : String ("Not loaded");
         if (side) { sources.clear(); juce::StringArray n { "This track" }; int at = 0; for (auto& t : s.project().tracks) if (t->id != track) { sources.push_back (t->id); n.add (t->name); if (t->id == e->sidechain) at = n.size() - 1; } side->setItems (n); side->show (at); } repaint();
     }
     int idealHeight() const { if (! open) return 34; int h = 34 + 8; if (eq) h += eq->idealHeight() + 6; if (extra) h += 30; for (auto* c : controls) h += tall (c) ? rowH + 4 : rowH; if (side) h += rowH + 4; return h + 6; }
