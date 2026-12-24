@@ -6,8 +6,11 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <complex>
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <thread>
 #include <vector>

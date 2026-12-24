@@ -1,0 +1,98 @@
+#include "Media.h"
+
+namespace sg
+{
+[[noreturn]] static void fail (const String& m) { throw std::runtime_error (m.toStdString()); }
+void Job::check() const { if (cancelled && cancelled()) throw Cancelled(); }
+
+juce::File Folders::home()
+{
+    static const auto f = [] { const auto env = juce::SystemStats::getEnvironmentVariable ("SANGAM_HOME", {}); auto d = env.isNotEmpty() ? juce::File (env) : juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile (".sangam"); d.createDirectory(); return d; }(); return f;
+}
+
+String toolPath (const String& name)
+{
+    const auto exe = name + (juce::SystemStats::getOperatingSystemType() & juce::SystemStats::Windows ? ".exe" : ""), beside = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getSiblingFile (exe).getFullPathName();
+    if (juce::File (beside).existsAsFile()) return beside;
+    for (auto& dir : juce::StringArray::fromTokens (juce::SystemStats::getEnvironmentVariable ("PATH", {}), ";", "\"")) if (juce::File::isAbsolutePath (dir)) if (auto f = juce::File (dir).getChildFile (exe); f.existsAsFile()) return f.getFullPathName();
+    fail (name + " was not found. Install FFmpeg and make sure it is on PATH.");
+}
+
+String runTool (const juce::StringArray& args, const Job& job, const std::function<void (const String&)>& onLine)
+{
+    juce::ChildProcess p; if (! p.start (args)) fail ("Could not start " + juce::File (args[0]).getFileName());
+    juce::MemoryOutputStream all, line; char buf[4096];
+    for (;;)
+    {
+        // The read blocks until the program writes or ends, so programs are asked to report progress regularly.
+        const int n = p.readProcessOutput (buf, sizeof (buf)); if (n <= 0) break;
+        if (job.cancelled && job.cancelled()) { p.kill(); throw Cancelled(); }
+        all.write (buf, (size_t) n); if (! onLine) continue;
+        for (int i = 0; i < n; ++i) if (buf[i] == '\n' || buf[i] == '\r') { if (line.getDataSize()) onLine (line.toUTF8()); line.reset(); } else line.writeByte (buf[i]);
+    }
+    p.waitForProcessToFinish (30000); const auto text = all.toUTF8();
+    if (p.getExitCode() != 0)
+    {
+        job.check(); auto lines = juce::StringArray::fromLines (text.trimEnd());
+        for (int i = lines.size(); --i >= 0;) if (lines[i].trim().isEmpty() || lines[i].upToFirstOccurrenceOf ("=", false, false).containsOnly ("abcdefghijklmnopqrstuvwxyz0123456789_")) lines.remove (i); // progress lines, not messages
+        fail (lines.isEmpty() ? "The program stopped unexpectedly" : lines[lines.size() - 1].substring (0, 400));
+    }
+    return text;
+}
+
+static const juce::StringArray audioExt { ".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg", ".opus", ".aif", ".aiff", ".wma" }, videoExt { ".mp4", ".mov", ".mkv", ".avi", ".webm" };
+bool isMediaFile (const juce::File& f) { const auto e = f.getFileExtension().toLowerCase(); return f.existsAsFile() && (audioExt.contains (e) || videoExt.contains (e)); }
+bool present (const Source& s) { return s.frames > 0 && juce::File (s.path).getSize() >= s.frames * s.channels * 4; }
+String cacheKey (const String& s)
+{
+    juce::uint64 a = 0xcbf29ce484222325ull, b = 0x9e3779b97f4a7c15ull; for (auto p = s.toUTF8(); ! p.isEmpty();) { const auto c = (juce::uint64) p.getAndAdvance(); a = (a ^ c) * 0x100000001b3ull; b = (b + c) * 0xff51afd7ed558ccdull; b ^= b >> 32; }
+    return String::toHexString ((int64) a).paddedLeft ('0', 16) + String::toHexString ((int64) b).paddedLeft ('0', 16);
+}
+
+Probe probe (const juce::File& f)
+{
+    String text; try { text = runTool ({ toolPath ("ffprobe"), "-v", "error", "-print_format", "json", "-show_format", "-show_streams", f.getFullPathName() }, {}); } catch (const std::exception& e) { if (String (e.what()).contains ("not found")) throw; fail (f.getFileName() + " is not a readable media file"); }
+    const auto d = juce::JSON::parse (text.fromFirstOccurrenceOf ("{", true, false)); const auto& fmt = d["format"]; Probe p; const var* a = nullptr;
+    if (auto* st = d["streams"].getArray()) for (auto& s : *st) { if (s["codec_type"] == "audio" && a == nullptr) a = &s; if (s["codec_type"] == "video" && (int) s["disposition"]["attached_pic"] == 0) p.video = true; }
+    if (a == nullptr) fail (f.getFileName() + " has no audio stream");
+    const auto& s = *a; auto& i = p.info; const auto sf = s["sample_fmt"].toString(); i.codec = s["codec_name"].toString(); i.container = fmt["format_name"].toString(); i.sampleRate = s["sample_rate"].toString().getIntValue(); i.channels = (int) s["channels"];
+    i.bitDepth = s["bits_per_raw_sample"].toString().getIntValue(); if (! i.bitDepth) i.bitDepth = s["bits_per_sample"].toString().getIntValue(); i.bitRate = s["bit_rate"].toString().getIntValue(); if (! i.bitRate) i.bitRate = fmt["bit_rate"].toString().getIntValue();
+    i.duration = s["duration"].toString().getDoubleValue(); if (i.duration <= 0) i.duration = fmt["duration"].toString().getDoubleValue(); if (i.sampleRate <= 0 || i.channels <= 0) fail (f.getFileName() + " has an unreadable audio stream"); return p;
+}
+
+static String contentHash (const juce::File& f, const Job& job)
+{
+    juce::FileInputStream in (f); if (! in.openedOk()) fail ("Cannot open " + f.getFullPathName());
+    // Two 64-bit FNV-style lanes over whole blocks: quick, and collisions between a user's own files are not a concern.
+    juce::uint64 a = 0xcbf29ce484222325ull, b = 0x9e3779b97f4a7c15ull; std::vector<juce::uint64> buf (1 << 17);
+    for (;;)
+    {
+        std::fill (buf.begin(), buf.end(), 0); const int n = in.read (buf.data(), (int) (buf.size() * 8)); if (n <= 0) break; job.check();
+        for (size_t i = 0; i < (size_t) (n + 7) / 8; ++i) { a = (a ^ buf[i]) * 0x100000001b3ull; a ^= a >> 29; b = (b + buf[i]) * 0xff51afd7ed558ccdull; b ^= b >> 32; }
+    }
+    return String::toHexString ((int64) a).paddedLeft ('0', 16) + String::toHexString ((int64) (b ^ (juce::uint64) f.getSize())).paddedLeft ('0', 16);
+}
+
+Media importMedia (const juce::File& f, int rate, const Job& job)
+{
+    if (! f.existsAsFile()) fail ("File not found: " + f.getFullPathName());
+    const auto p = probe (f); job.update (0.02, "Reading"); Media m; m.id = newId(); m.name = f.getFileNameWithoutExtension(); m.originalPath = f.getFullPathName(); m.kind = p.video ? Media::Kind::video : Media::Kind::audio; m.info = p.info; m.hash = contentHash (f, job);
+    const auto out = Folders::cache ("pcm").getChildFile (m.hash + "_" + String (rate) + ".f32"); const int ch = std::min (2, p.info.channels);
+    if (! out.existsAsFile())
+    {
+        const auto temp = out.getSiblingFile (out.getFileNameWithoutExtension() + "." + newId().substring (0, 6) + ".part"); struct Clean { juce::File f; ~Clean() { f.deleteFile(); } } clean { temp };
+        juce::StringArray a { toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y", "-progress", "pipe:1", "-stats_period", "0.2", "-i", f.getFullPathName(), "-map", "0:a:0", "-vn", "-ac", String (ch) };
+        if (p.info.sampleRate != rate) a.addArray ({ "-af", "aresample=" + String (rate) + ":resampler=soxr:precision=28" }); a.addArray ({ "-f", "f32le", "-c:a", "pcm_f32le", temp.getFullPathName() });
+        runTool (a, job, [&] (const String& l) { if (l.startsWith ("out_time_us=") && p.info.duration > 0) job.update (0.05 + 0.9 * l.substring (12).getDoubleValue() / 1e6 / p.info.duration, "Decoding"); });
+        if (temp.getSize() < 4 * ch) fail (f.getFileName() + " contains no audio"); if (! temp.moveFileTo (out)) fail ("Could not write to " + out.getParentDirectory().getFullPathName());
+    }
+    m.source = { out.getFullPathName(), out.getSize() / (4 * ch), ch }; return m;
+}
+
+juce::File extractOriginal (const juce::File& f, const juce::File& folder, const Job& job)
+{
+    const auto codec = probe (f).info.codec; static const std::map<String, String> ext { { "aac", ".m4a" }, { "alac", ".m4a" }, { "mp3", ".mp3" }, { "opus", ".opus" }, { "vorbis", ".ogg" }, { "flac", ".flac" }, { "ac3", ".ac3" }, { "eac3", ".eac3" } };
+    const auto it = ext.find (codec); const auto out = folder.getNonexistentChildFile (f.getFileNameWithoutExtension() + " (original audio)", codec.startsWith ("pcm_") ? ".wav" : it == ext.end() ? ".mka" : it->second);
+    try { runTool ({ toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y", "-i", f.getFullPathName(), "-map", "0:a:0", "-vn", "-c:a", "copy", out.getFullPathName() }, job); } catch (...) { out.deleteFile(); throw; } return out;
+}
+} // namespace sg

@@ -3,6 +3,9 @@
 
 namespace sg
 {
+/** Thrown out of long work when the user stops it. */
+struct Cancelled : std::runtime_error { Cancelled() : std::runtime_error ("Cancelled") {} };
+
 /** A cached PCM file mapped into memory, so reading it is a copy and seeking costs nothing. */
 class PcmFile
 {

@@ -3,8 +3,6 @@
 
 namespace sg
 {
-struct Cancelled : std::runtime_error { Cancelled() : std::runtime_error ("Cancelled") {} };
-
 /** Runs the mix graph faster than real time. Create it on the message thread, then run it anywhere. */
 class Render
 {
