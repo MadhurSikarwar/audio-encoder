@@ -1,0 +1,83 @@
+#include "Shell.h"
+
+namespace yosegi
+{
+using namespace ui; using juce::File; using juce::Graphics; using Just = juce::Justification; using Chooser = juce::FileBrowserComponent;
+constexpr int barH = 38, statusH = 24;
+
+Shell::Shell (Session& x) : media (x), timeline (x), spectro (x), inspector (x), transport (x), mixer (x), s (x)
+{
+    loadLayout(); for (auto* c : std::initializer_list<juce::Component*> { &media, &timeline, &spectro, &inspector, &transport, &mixer, &d1, &d2, &d3, &d4, &status, &file, &name, &undo, &redo, &arrow, &cut, &snap, &follow, &split, &twin, &crop, &align, &beats, &fit, &out, &in, &exportButton, &notices }) addAndMakeVisible (c); setWantsKeyboardFocus (true); setFocusContainerType (FocusContainerType::keyboardFocusContainer);
+    file.onClick = [this] { fileMenu(); }; undo.onClick = [this] { s.undo(); }; redo.onClick = [this] { s.redo(); }; arrow.onClick = [this] { s.splitTool = false; s.notify (toolChange); }; cut.onClick = [this] { s.splitTool = true; s.notify (toolChange); }; snap.onClick = [this] { s.snap = ! s.snap; s.notify (toolChange); }; snap.setTooltip ("Snap to markers, clip edges and beats (N)"); follow.onClick = [this] { s.follow = ! s.follow; s.notify (toolChange); }; follow.setTooltip ("Keep the playhead in view"); split.onClick = [this] { s.split (s.audio.heard()); }; split.setTooltip ("Split at the playhead (S)"); twin.onClick = [this] { s.duplicateClips(); }; twin.setTooltip ("Duplicate selected clips (Ctrl+D)"); crop.onClick = [this] { s.cropToRange(); }; crop.setTooltip ("Keep only the time selection of the selected clips"); align.onClick = [this] { if (! s.clips.empty()) request ("align", s.clips[0]); }; align.setTooltip ("Line this clip up with another recording"); beats.onClick = [this] { if (! s.clips.empty()) s.findBeats (s.clips[0]); }; beats.setTooltip ("Find tempo and beats in this clip"); fit.onClick = [this] { s.fit(); }; fit.setTooltip ("Show everything (Shift+Z)"); in.onClick = [this] { s.zoom (0.6); }; out.onClick = [this] { s.zoom (1 / 0.6); }; exportButton.onClick = [this] { request ("export", {}); };
+    d1.get = [this] { return leftW; }; d1.set = [this] (int v) { leftW = juce::jlimit (160, 480, v); resized(); }; d2.get = [this] { return rightW; }; d2.sign = -1; d2.set = [this] (int v) { rightW = juce::jlimit (320, 620, v); resized(); }; d3.get = [this] { return spectroH; }; d3.sign = -1; d3.set = [this] (int v) { spectroH = juce::jlimit (0, 700, v); resized(); }; d4.get = [this] { return bottomH; }; d4.sign = -1; d4.set = [this] (int v) { bottomH = juce::jlimit (42, 560, v); resized(); };
+    s.openDialog = [this] (const String& n, const String& a) { request (n, a); }; s.add (this); sessionChanged (everything);
+}
+Shell::~Shell() { s.remove (this); s.openDialog = nullptr; saveLayout(); }
+static File layoutFile() { return Folders::home().getChildFile ("layout.txt"); }
+void Shell::loadLayout() { const auto t = juce::StringArray::fromTokens (layoutFile().loadFileAsString(), " ", {}); if (t.size() == 4) { leftW = juce::jlimit (160, 480, t[0].getIntValue()); rightW = juce::jlimit (320, 620, t[1].getIntValue()); spectroH = juce::jlimit (0, 700, t[2].getIntValue()); bottomH = juce::jlimit (42, 560, t[3].getIntValue()); } }
+void Shell::saveLayout() const { layoutFile().replaceWithText (juce::StringArray { String (leftW), String (rightW), String (spectroH), String (bottomH) }.joinIntoString (" ")); }
+
+void Shell::resized()
+{
+    auto r = getLocalBounds(); auto t = r.removeFromTop (barH).reduced (8, 6); auto put = [&t] (ui::Button& b) { b.setBounds (t.removeFromLeft (b.idealWidth())); t.removeFromLeft (3); }; put (file); t.removeFromLeft (6); name.setBounds (t.removeFromLeft (juce::jlimit (60, 240, textWidth (name.text, type (13.5f, semibold)) + 6))); t.removeFromLeft (10); for (auto* b : { &undo, &redo }) put (*b); t.removeFromLeft (10); for (auto* b : { &arrow, &cut, &snap, &follow }) put (*b); t.removeFromLeft (10); auto right = [&t] (ui::Button& b, int w) { b.setBounds (t.removeFromRight (w)); t.removeFromRight (3); }; right (exportButton, 74); t.removeFromRight (8); right (in, 26); right (out, 26); right (fit, 40); for (auto* b : { &split, &twin, &crop, &align, &beats }) { const bool room = t.getWidth() > b->idealWidth(); b->setVisible (room); if (room) put (*b); }
+    status.setBounds (r.removeFromBottom (statusH)); const int bottom = juce::jlimit (42, std::max (42, r.getHeight() - 160), bottomH); auto low = r.removeFromBottom (bottom); d4.setBounds (r.removeFromBottom (3)); transport.setBounds (low.removeFromTop (42)); mixer.setBounds (low); media.setBounds (r.removeFromLeft (std::min (leftW, getWidth() / 4))); d1.setBounds (r.removeFromLeft (3)); inspector.setBounds (r.removeFromRight (std::min (rightW, std::max (320, getWidth() / 3)))); d2.setBounds (r.removeFromRight (3)); const int sp = std::min (spectroH, std::max (0, r.getHeight() - 110)); spectro.setBounds (r.removeFromBottom (sp)); d3.setBounds (r.removeFromBottom (3)); timeline.setBounds (r); notices.setBounds (getLocalBounds().withTrimmedBottom (statusH + 8).withTrimmedRight (std::min (340, getWidth() / 3) + 116).removeFromRight (460).removeFromBottom (260)); notices.refresh(); if (frame) frame->setBounds (getLocalBounds());
+}
+void Shell::paint (Graphics& g) { g.fillAll (col::edge); g.setColour (col::raised); g.fillRect (0, 0, getWidth(), barH - 1); }
+
+void Shell::sessionChanged (int what)
+{
+    if (what & (projectChange | selectionChange | toolChange | saveChange))
+    {
+        const auto title = s.project().name + (s.dirty() ? " *" : ""); if (title != name.text) { name.text = title; name.setTooltip (s.file == File() ? String ("Not saved yet") : s.file.getFullPathName()); name.repaint(); resized(); if (onTitle) onTitle (title); } undo.setEnabled (s.canUndo()); redo.setEnabled (s.canRedo()); arrow.on (! s.splitTool); cut.on (s.splitTool); snap.on (s.snap); follow.on (s.follow); const bool one = s.clips.size() == 1, any = ! s.clips.empty(); split.setEnabled (any); twin.setEnabled (any); crop.setEnabled (any && s.range); align.setEnabled (one); beats.setEnabled (one); exportButton.setEnabled (s.project().end() > 0);
+    }
+    if (what & (jobsChange | projectChange | saveChange)) status.refresh(); if (what & noticeChange) notices.refresh();
+}
+
+/* ---------- status and messages ---------- */
+void Shell::Status::refresh() { std::vector<int> now; for (auto& j : s.jobs.active) if (now.size() < 3) now.push_back (j->id); if (now != ids) { ids = now; stops.clear(); for (int id : ids) { auto* b = stops.add (new ui::Button (Icon::close, "Stop this")); b->onClick = [this, id] { s.jobs.cancel (id); }; addAndMakeVisible (b); } resized(); } repaint(); }
+void Shell::Status::resized() { int x = 12; for (auto* b : stops) { b->setBounds (x + 290, 3, 18, 18); x += 324; } }
+void Shell::Status::paint (Graphics& g)
+{
+    g.fillAll (col::well); g.setColour (col::edge); g.fillRect (0, 0, getWidth(), 1); g.setFont (type (12.5f)); int x = 12; for (auto& j : s.jobs.active) { if (x > 700) break; const auto m = j->message(); g.setColour (col::text); g.drawText (m.isEmpty() ? j->label : j->label + ": " + m, x, 0, 200, getHeight(), Just::centredLeft, true); g.setColour (col::raised); g.fillRect (x + 206, 10, 78, 4); g.setColour (col::brass); g.fillRect ((float) x + 206, 10.f, 78 * (float) j->progress.load(), 4.f); x += 324; }
+    if (s.jobs.active.empty()) { g.setColour (col::dim); g.drawText ("Ready", 12, 0, 200, getHeight(), Just::centredLeft); } String right; if (auto* d = s.audio.devices.getCurrentAudioDevice()) right << d->getName() << ", " << String (d->getCurrentSampleRate() / 1000, 1) << " kHz, " << d->getCurrentBufferSizeSamples() << " samples"; else right = "No sound output"; if (s.savedAt != juce::Time()) right = String (s.dirty() ? "Recovery copy " : "Saved ") + s.savedAt.toString (false, true, false) + "     " + right; g.setColour (col::dim); g.drawText (right, getWidth() - 560, 0, 548, getHeight(), Just::centredRight, true);
+}
+void Shell::Notices::refresh()
+{
+    boxes.clear(); actions.clear(); int y = getHeight(); for (size_t i = s.notices.size(); i-- > 0;) { const auto& n = s.notices[i]; const int act = n.action.isEmpty() ? 0 : textWidth (n.action, type()) + 34, w = std::min (440, textWidth (n.text, type()) + 32 + act), lines = 1 + textWidth (n.text, type()) / std::max (60, w - 30 - act), h = 16 + lines * 19; y -= h; boxes.insert (boxes.begin(), { getWidth() - w, y, w, h }); if (act) { auto* b = actions.add (new ui::Button (n.action)); b->setBounds (getWidth() - act - 0, y + (h - 24) / 2, act - 10, 24); b->onClick = [this, id = n.id, f = n.run] { s.dismiss (id); if (f) f(); }; addAndMakeVisible (b); } y -= 6; } repaint();
+}
+void Shell::Notices::paint (Graphics& g) { for (size_t i = 0; i < boxes.size() && i < s.notices.size(); ++i) { const auto& n = s.notices[i]; const auto r = boxes[i]; g.setColour (col::raised); g.fillRect (r); g.setColour (juce::Colour (0xff4a5359)); g.drawRect (r); g.setColour (n.error ? col::red : col::brass); g.fillRect (r.withWidth (3)); g.setColour (col::skin); g.setFont (type()); const int act = n.action.isEmpty() ? 0 : textWidth (n.action, type()) + 34; g.drawFittedText (n.text, r.withTrimmedLeft (14).withTrimmedRight (12 + act), Just::centredLeft, 6, 1.f); } }
+
+/* ---------- dialogs and files ---------- */
+void Shell::showDialog (std::unique_ptr<DialogBody> b) { if (! b) return; frame = std::make_unique<DialogFrame> (std::move (b)); frame->onClose = [this] { juce::MessageManager::callAsync ([w = SafePointer<Shell> (this), f = frame.get()] { if (w && w->frame.get() == f) w->closeDialog(); }); }; addAndMakeVisible (*frame); frame->setBounds (getLocalBounds()); frame->grabKeyboardFocus(); }
+void Shell::closeDialog() { frame.reset(); grabKeyboardFocus(); }
+void Shell::request (const String& n, const String& arg)
+{
+    const auto formats = "*.mp3;*.wav;*.flac;*.aac;*.m4a;*.ogg;*.opus;*.aif;*.aiff;*.wma;*.mp4;*.mov;*.mkv;*.avi;*.webm";
+    if (n == "import") { chooser = std::make_unique<juce::FileChooser> ("Import audio or video", File::getSpecialLocation (File::userMusicDirectory), formats); chooser->launchAsync (Chooser::openMode | Chooser::canSelectFiles | Chooser::canSelectMultipleItems, [this, place = arg == "place"] (const juce::FileChooser& c) { juce::StringArray a; for (auto& f : c.getResults()) a.add (f.getFullPathName()); if (! a.isEmpty()) s.importFiles (a, place ? std::optional<int64> (0) : std::nullopt); }); return; }
+    if (n == "open") { whenSafe ([this] { chooser = std::make_unique<juce::FileChooser> ("Open a project", File::getSpecialLocation (File::userMusicDirectory), "*.yosegi"); chooser->launchAsync (Chooser::openMode | Chooser::canSelectFiles, [this] (const juce::FileChooser& c) { if (c.getResult() != File()) { s.clearAutosave(); s.open (c.getResult()); } }); }); return; }
+    if (n == "extract") { chooser = std::make_unique<juce::FileChooser> ("Choose a folder", File::getSpecialLocation (File::userMusicDirectory)); chooser->launchAsync (Chooser::openMode | Chooser::canSelectDirectories, [this, arg] (const juce::FileChooser& c) { if (c.getResult() != File()) s.extract (arg, c.getResult()); }); return; } showDialog (makeDialog (s, n, arg));
+}
+void Shell::save (bool as, std::function<void()> then)
+{
+    if (! as && s.file != File()) { if (s.save (s.file) && then) then(); return; } const auto start = (s.file == File() ? File::getSpecialLocation (File::userMusicDirectory) : s.file.getParentDirectory()).getChildFile (File::createLegalFileName (s.project().name) + ".yosegi"); chooser = std::make_unique<juce::FileChooser> ("Save project", start, "*.yosegi"); chooser->launchAsync (Chooser::saveMode | Chooser::canSelectFiles | Chooser::warnAboutOverwriting, [this, then] (const juce::FileChooser& c) { if (c.getResult() != File() && s.save (c.getResult()) && then) then(); });
+}
+void Shell::whenSafe (std::function<void()> f) { if (! s.dirty() || (s.project().tracks.empty() && s.project().media.empty())) { f(); return; } showDialog (saveQuestion (s.project().name, [this, f] { save (false, f); }, [this, f] { s.clearAutosave(); f(); })); }
+void Shell::open (const File& f) { whenSafe ([this, f] { s.clearAutosave(); s.open (f); }); }
+
+void Shell::fileMenu()
+{
+    juce::PopupMenu m, r; item (m, "New project", [this] { whenSafe ([this] { s.clearAutosave(); s.newProject(); }); }, true, "Ctrl+N"); item (m, "Open project...", [this] { request ("open", {}); }, true, "Ctrl+O"); for (auto& f : s.recent()) item (r, File (f).getFileNameWithoutExtension(), [this, f] { open (File (f)); }); m.addSubMenu ("Open recent", r, r.getNumItems() > 0); m.addSeparator(); item (m, "Save", [this] { save (false); }, true, "Ctrl+S"); item (m, "Save as...", [this] { save (true); }, true, "Ctrl+Shift+S"); item (m, "Copy recordings next to the project", [this] { s.collect(); }, ! s.project().media.empty()); m.addSeparator(); item (m, "Import audio or video...", [this] { request ("import", {}); }, true, "Ctrl+I"); item (m, "Export...", [this] { request ("export", {}); }, s.project().end() > 0, "Ctrl+E"); m.addSeparator(); item (m, "Audio settings...", [this] { request ("audio", {}); }); item (m, "Keyboard and mouse", [this] { request ("shortcuts", {}); }, true, "?"); showMenu (m, &file);
+}
+
+bool Shell::keyPressed (const juce::KeyPress& k)
+{
+    if (frame) return true; const auto m = k.getModifiers(); const bool ctrl = m.isCtrlDown(), shift = m.isShiftDown(); const int c = k.getKeyCode(); const int ch = (int) k.getTextCharacter(); auto key = [c] (char x) { return c == x || c == juce::CharacterFunctions::toLowerCase (x); }; if (m.isAltDown()) return false; const auto now = s.audio.heard();
+    if (ctrl)
+    {
+        if (key ('Z')) { if (shift) s.redo(); else s.undo(); } else if (key ('Y')) s.redo(); else if (key ('S')) save (shift); else if (key ('N')) whenSafe ([this] { s.clearAutosave(); s.newProject(); }); else if (key ('O')) request ("open", {}); else if (key ('I')) request ("import", {}); else if (key ('E')) { if (s.project().end() > 0) request ("export", {}); } else if (key ('T')) s.addTrack(); else if (key ('B')) s.addTrack (Track::Kind::bus); else if (key ('D')) s.duplicateClips(); else if (key ('C')) s.copyClips(); else if (key ('V')) s.pasteClips(); else if (key ('X')) { s.copyClips(); if (! s.clips.empty()) s.deleteSelection(); }
+        else if (key ('A')) { std::vector<String> all; for (auto& t : s.project().tracks) for (auto& x : t->clips) all.push_back (x.id); s.selectClips (all); } else return false; return true;
+    }
+    if (c == juce::KeyPress::spaceKey) s.togglePlay(); else if (c == juce::KeyPress::homeKey) s.seek (0); else if (c == juce::KeyPress::deleteKey || c == juce::KeyPress::backspaceKey) s.deleteSelection(); else if (c == juce::KeyPress::escapeKey) { s.selectClips ({}); s.setRange ({}); s.setRegion ({}); } else if (ch == '?') request ("shortcuts", {}); else if (ch == '+' || ch == '=') s.zoom (0.6); else if (ch == '-') s.zoom (1 / 0.6); else if (key ('Z')) { if (shift) s.fit(); else s.zoomToRange(); }
+    else if (shift) return false; else if (key ('S')) s.split (now); else if (key ('L')) s.toggleLoop(); else if (key ('R')) s.toggleRecord(); else if (key ('K')) { s.audio.metronome = ! s.audio.metronome; s.notify (playChange); } else if (key ('T')) s.tapTempo(); else if (key ('A')) s.setOriginal (! s.original()); else if (key ('M')) s.addMarker (Marker::Kind::section, now); else if (key ('B')) s.addMarker (Marker::Kind::beat, now); else if (key ('V') || key ('C')) { s.splitTool = key ('C'); s.notify (toolChange); } else if (key ('N')) { s.snap = ! s.snap; s.notify (toolChange); } else return false; return true;
+}
+} // namespace yosegi
