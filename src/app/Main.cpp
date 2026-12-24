@@ -1,6 +1,11 @@
 #include "Shell.h"
 #include <BinaryData.h>
 
+#if JUCE_WINDOWS
+ #pragma comment(lib, "dwmapi.lib")
+extern "C" __declspec (dllimport) long __stdcall DwmSetWindowAttribute (void*, unsigned long, const void*, unsigned long);
+#endif
+
 namespace yosegi
 {
 class MainWindow : public juce::DocumentWindow
@@ -9,13 +14,20 @@ public:
     explicit MainWindow (Session& s) : DocumentWindow ("Yosegi", ui::col::edge, allButtons), shell (new Shell (s))
     {
         setUsingNativeTitleBar (true); setIcon (juce::ImageCache::getFromMemory (BinaryData::icon_png, BinaryData::icon_pngSize)); shell->onTitle = [this] (const String& t) { setName (t + " - Yosegi"); }; setContentOwned (shell, false); setResizable (true, false); setResizeLimits (1060, 640, 10000, 10000); centreWithSize (1500, 900);
-        const auto saved = place().loadFileAsString(); if (saved.isEmpty() || ! restoreWindowStateFromString (saved)) setFullScreen (true); setVisible (true); shell->onTitle (s.project().name); shell->grabKeyboardFocus();
+        const auto saved = place().loadFileAsString(); if (saved.isEmpty() || ! restoreWindowStateFromString (saved)) setFullScreen (true); setVisible (true); shell->onTitle (s.project().name); shell->grabKeyboardFocus(); darken();
     }
     ~MainWindow() override { place().replaceWithText (getWindowStateAsString()); }
     void closeButtonPressed() override { shell->whenSafe ([] { juce::JUCEApplication::quit(); }); }
     Shell* shell;
 
 private:
+    /** Makes the Windows title bar match the app. */
+    void darken()
+    {
+       #if JUCE_WINDOWS
+        const int dark = 1; const juce::uint32 bar = 0x00252220; DwmSetWindowAttribute (getWindowHandle(), 20, &dark, sizeof (dark)); DwmSetWindowAttribute (getWindowHandle(), 35, &bar, sizeof (bar)); // the colour is blue, green, red
+       #endif
+    }
     static juce::File place() { return Folders::home().getChildFile ("window.txt"); }
 };
 
