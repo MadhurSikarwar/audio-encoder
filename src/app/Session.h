@@ -71,6 +71,8 @@ public:
     /** While on, letter keys play notes instead of running commands. */ bool typing = false;
 
     /* ---------- effects ---------- */
+    /** Effects belong to a track, a bus, the master or a clip. Here "trackId" may name any of them. */
+    void editChain (const String& owner, const std::function<void (std::vector<Effect>&)>&, const String& key = {}); /** Whether the effects panel shows the chosen clip rather than its track. */ bool clipScope = false; const Clip* scopedClip() const { const auto* c = selectedClip(); return clipScope && c && ! c->midi ? c : nullptr; } String effectOwner() const { const auto* c = scopedClip(); return c ? c->id : track; } void showEffects (bool ofClip); std::function<void()> onShowEffects; /** Makes the selected sound a clip of its own, ready for effects. */ void effectsOnSelected();
     void editEffect (const String& trackId, const String& fxId, const std::function<void (Effect&)>&, const String& key = {}); void addEffect (const String& trackId, Effect); void removeEffect (const String& trackId, const String& fxId); void moveEffect (const String& trackId, const String& fxId, int to); void loadChain (const String& trackId, const std::vector<Effect>&); void learnNoise (const String& trackId, const String& fxId); /** Uses a recorded impulse response in a Room effect. */ void loadRoom (const String& trackId, const String& fxId, const juce::File&);
 
     /* ---------- automation ---------- */

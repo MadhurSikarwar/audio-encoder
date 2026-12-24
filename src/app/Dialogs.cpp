@@ -238,6 +238,6 @@ public:
 std::unique_ptr<DialogBody> makeDialog (Session& s, const String& n, const String& arg)
 {
     if (n == "export") return std::make_unique<ExportDialog> (s, arg); if (n == "separate" && s.project().media.contains (arg)) return std::make_unique<SeparateDialog> (s, arg); if (n == "align") return std::make_unique<AlignDialog> (s, arg); if (n == "shortcuts") return std::make_unique<ShortcutsDialog>(); if (n == "recover") return std::make_unique<RecoverDialog> (s); if (n == "audio") return std::make_unique<AudioDialog> (s); if (n == "extras") return std::make_unique<ExtrasDialog> (s);
-    if (n == "savechain") if (const auto* t = s.project().track (arg)) return std::make_unique<NameDialog> ("Save effect chain", t->name + " chain", "Save", [&s, arg] (const String& name) { if (const auto* q = s.project().track (arg)) { s.saveChainPreset (name, q->effects); s.say ("Saved " + name); } }); return nullptr;
+    if (n == "savechain") if (s.project().effectsOf (arg)) return std::make_unique<NameDialog> ("Save effect chain", (s.project().track (arg) ? s.project().track (arg)->name : s.project().clip (arg).second->name) + " chain", "Save", [&s, arg] (const String& name) { if (const auto* q = s.project().effectsOf (arg)) { s.saveChainPreset (name, *q); s.say ("Saved " + name); } }); return nullptr;
 }
 } // namespace yosegi
