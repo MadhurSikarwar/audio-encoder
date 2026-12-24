@@ -42,6 +42,11 @@ std::vector<String> isolate (Project&, const Selection&);
 /** Fades in or out over the selection. Splits only where the selection does not reach the end of its clip. */
 void fadeSelection (Project&, const Selection&, bool in);
 
+/** Makes the selection louder or quieter by drawing on the volume lines of its clips, with ramps of a few milliseconds at the ends. */
+void changeVolume (Project&, const Selection&, double db, int sampleRate);
+/** Highest level in a selection as it is played, before track effects. */
+double peakOf (const Project&, const Selection&);
+
 /** Pieces of clips, with starts counted from the beginning of what was copied. */
 struct Copied { struct Piece { String track; Clip clip; }; std::vector<Piece> pieces; int64 length = 0; bool empty() const { return pieces.empty(); } };
 Copied copySelection (const Project&, const Selection&);

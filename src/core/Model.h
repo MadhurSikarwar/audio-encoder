@@ -42,6 +42,8 @@ struct SpectralEdit
 
 enum class FadeCurve { linear, equalPower, smooth };
 
+struct AutoPoint { int64 frame = 0; double value = 0; bool operator== (const AutoPoint&) const = default; };
+
 /** One recording of a moment that was recorded more than once. `shift` is its position relative to the other takes, in media frames. */
 struct Take { String mediaId, name; int64 shift = 0; std::vector<SpectralEdit> edits; bool operator== (const Take&) const = default; };
 
@@ -56,6 +58,7 @@ struct Clip
     bool midi = false; std::vector<Note> notes; std::vector<Control> controls; // a clip holds either notes or a recording
     int64 start = 0, offset = 0, length = 0, fadeIn = 0, fadeOut = 0;
     double gainDb = 0;
+    std::vector<AutoPoint> level; // volume line in dB on top of gainDb. Frames count from the start of the source, so trimming and splitting leave it in place
     FadeCurve curve = FadeCurve::equalPower;
     bool reversed = false;
     double speed = 1, semitones = 0;
@@ -97,7 +100,6 @@ struct Effect
     void set (const char* key, double v);
 };
 
-struct AutoPoint { int64 frame = 0; double value = 0; };
 /** The curve of one control. Automation.h explains the names of targets. */
 struct Lane { String target; std::vector<AutoPoint> points; };
 struct Send { String bus; double db = 0; bool preFader = false; };

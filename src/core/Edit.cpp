@@ -1,5 +1,7 @@
 #include "Edit.h"
-#include "Pcm.h"
+#include "Automation.h"
+#include "Dsp.h"
+#include "Engine.h"
 #include <numeric>
 
 namespace yosegi
@@ -94,7 +96,7 @@ Clip withTake (const Clip& was, int index, const Source& wet, const Source& dry)
     Clip c = was; if (index < 0 || index >= (int) c.takes.size()) return c;
     c.takes[(size_t) c.take].edits = c.edits; const auto& to = c.takes[(size_t) index]; const auto by = (int64) std::llround ((double) (to.shift - c.takes[(size_t) c.take].shift) / c.speed);
     const int64 plain = (c.reversed ? c.source.frames - c.offset - c.length : c.offset) + by; // position as if nothing were reversed
-    c.offset = c.reversed ? wet.frames - plain - c.length : plain; c.mediaId = to.mediaId; c.edits = to.edits; c.take = index; c.source = wet; c.dry = dry; return c;
+    c.offset = c.reversed ? wet.frames - plain - c.length : plain; for (auto& q : c.level) q.frame += c.offset - was.offset; c.mediaId = to.mediaId; c.edits = to.edits; c.take = index; c.source = wet; c.dry = dry; return c;
 }
 
 String placeRecording (Project& p, const Recorded& r)
@@ -166,6 +168,31 @@ void fadeSelection (Project& p, const Selection& s, bool in)
         if (! in && s.end >= c->end()) { c->fadeOut = c->end() - std::max (s.start, c->start); c->fadeIn = std::min (c->fadeIn, c->length - c->fadeOut); continue; }
         for (auto& piece : isolate (p, { s.start, s.end, {}, { id } })) if (auto [o, x] = p.editClip (piece); x) (in ? x->fadeIn : x->fadeOut) = x->length;
     }
+}
+
+void changeVolume (Project& p, const Selection& s, double db, int sr)
+{
+    std::vector<String> ids; for (auto& t : p.tracks) for (auto& c : t->clips) if (! c.midi && s.covers (t->id, c)) ids.push_back (c.id); const int64 ramp = std::max (2, sr / 200);
+    for (auto& id : ids)
+    {
+        auto [t, c] = p.editClip (id); if (! c) continue; if (s.start <= c->start && s.end >= c->end()) { c->gainDb = juce::jlimit (-60.0, 24.0, c->gainDb + db); continue; }
+        const int64 shift = c->offset - c->start, a = std::max (s.start, c->start) + shift, b = std::min (s.end, c->end()) + shift; const bool from = s.start > c->start, to = s.end < c->end(); const auto was = c->level; auto at = [&] (int64 f) { return was.empty() ? 0.0 : curveAt (was, f); }; auto moved = [&] (int64 f) { return juce::jlimit (-60.0, 24.0, at (f) + db); };
+        // The ramps lie outside the selection, so that all of it gets the full change.
+        std::vector<AutoPoint> next; const int64 lo = from ? std::max<int64> (c->offset, a - ramp) : a, hi = to ? std::min (c->offset + c->length, b + ramp) : b; for (auto& q : was) if (q.frame < lo) next.push_back (q); if (from) next.push_back ({ lo, at (lo) }); next.push_back ({ a, moved (a) }); for (auto& q : was) if (q.frame > a && q.frame < b) next.push_back ({ q.frame, juce::jlimit (-60.0, 24.0, q.value + db) }); next.push_back ({ b, moved (b) }); if (to) next.push_back ({ hi, at (hi) }); for (auto& q : was) if (q.frame > hi) next.push_back (q);
+        // Points that lie on the line between their neighbours say nothing.
+        for (size_t i = 1; i + 1 < next.size();) { const auto &x = next[i - 1], &y = next[i], &z = next[i + 1]; const double on = x.value + (z.value - x.value) * (double) (y.frame - x.frame) / (double) std::max<int64> (1, z.frame - x.frame); if (std::abs (on - y.value) < 1e-6) next.erase (next.begin() + (std::ptrdiff_t) i); else ++i; } if (std::all_of (next.begin(), next.end(), [] (auto& q) { return std::abs (q.value) < 1e-6; })) next.clear(); c->level = next;
+    }
+}
+
+double peakOf (const Project& p, const Selection& s)
+{
+    double top = 0; std::vector<float> l (4096), r (4096);
+    for (auto& t : p.tracks) for (auto& c : t->clips)
+    {
+        if (c.midi || ! s.covers (t->id, c)) continue; const auto f = PcmFile::open (c.source); if (! f) continue; const double g = dbToGain (c.gainDb); const bool plain = c.level.empty() && c.fadeIn == 0 && c.fadeOut == 0;
+        for (int64 at = std::max (s.start, c.start), end = std::min (s.end, c.end()); at < end; at += 4096) { const int n = (int) std::min<int64> (4096, end - at); f->read (c.offset + at - c.start, n, l.data(), r.data()); for (int i = 0; i < n; ++i) { const double v = std::max (std::abs (l[(size_t) i]), std::abs (r[(size_t) i])); top = std::max (top, plain ? v * g : v * g * fadeGain (c, at - c.start + i) * lineGain (c, at - c.start + i)); } }
+    }
+    return top;
 }
 
 Copied copySelection (const Project& p, const Selection& s)

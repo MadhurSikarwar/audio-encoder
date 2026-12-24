@@ -27,6 +27,9 @@ inline bool automated (const Track& t, const String& lane) { return ! lanePoints
 /** Value of a curve. Stepped curves hold each point until the next; logarithmic ones move evenly in octaves or decades. */
 double curveAt (const std::vector<AutoPoint>&, int64 frame, bool stepped = false, bool log = false);
 
+/** Factor of a clip's volume line at a frame counted from the start of the clip. Its lowest point is silence. */
+double lineGain (const Clip&, int64 frame);
+
 /** Forgets lanes whose effect, band or bus is gone. */
 void tidyLanes (const Project&, Track&);
 /** Effect id and what is moved in it, for lanes that belong to an effect. */

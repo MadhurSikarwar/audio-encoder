@@ -85,7 +85,8 @@ struct Engine::ClipPlan
 {
     Clip clip; std::shared_ptr<const PcmFile> wet, dry; double gain; Lips lips;
     /** Level at a frame counted from the clip's start, which may lie a little outside it. */
-    double level (int64 i) const { if (i < 0) return gain * (0.5 - 0.5 * std::cos (pi * (double) (i + lips.before + 1) / (lips.before + 1))); if (i >= clip.length) return gain * (0.5 + 0.5 * std::cos (pi * (double) (i - clip.length + 1) / (lips.after + 1))); return i < clip.fadeIn || clip.length - i <= clip.fadeOut ? gain * fadeGain (clip, i) : gain; }
+    double level (int64 i) const { return edge (i) * lineGain (clip, i); }
+    double edge (int64 i) const { if (i < 0) return gain * (0.5 - 0.5 * std::cos (pi * (double) (i + lips.before + 1) / (lips.before + 1))); if (i >= clip.length) return gain * (0.5 + 0.5 * std::cos (pi * (double) (i - clip.length + 1) / (lips.after + 1))); return i < clip.fadeIn || clip.length - i <= clip.fadeOut ? gain * fadeGain (clip, i) : gain; }
     int64 from() const { return clip.start - lips.before; } int64 to() const { return clip.end() + lips.after; }
 };
 struct Engine::Edge { int from; bool pre, main; double gain; std::shared_ptr<DelayLine> delay; std::shared_ptr<Smooth> smooth; std::vector<AutoPoint> points; };
@@ -212,7 +213,7 @@ void Engine::run (NodePlan& p, int64 pos, int n, bool rolling, bool dry, Input i
         const int64 s = std::max (pos, c.from()), e = std::min (pos + n, c.to()); if (e <= s) continue;
         const auto& file = dry ? c.dry : c.wet; if (! file) continue;
         const int m = (int) (e - s), at = (int) (s - pos); const int64 rel = s - c.clip.start; file->read (c.clip.offset + rel, m, a.data(), b.data());
-        const bool plain = rel >= c.clip.fadeIn && rel >= 0 && c.clip.length - rel - m >= c.clip.fadeOut && rel + m <= c.clip.length;
+        const bool plain = c.clip.level.empty() && rel >= c.clip.fadeIn && rel >= 0 && c.clip.length - rel - m >= c.clip.fadeOut && rel + m <= c.clip.length;
         for (int i = 0; i < m; ++i) { const double g = plain ? c.gain : c.level (rel + i); L[at + i] += (float) (a[(size_t) i] * g); R[at + i] += (float) (b[(size_t) i] * g); }
     }
     if (p.monitor && in.channels && p.input < in.count) { const float *l = in.channels[p.input], *r = p.stereoIn && p.input + 1 < in.count ? in.channels[p.input + 1] : l; for (int i = 0; i < n; ++i) { L[i] += l[i]; R[i] += r[i]; } }

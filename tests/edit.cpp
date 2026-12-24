@@ -78,3 +78,13 @@ TEST ("a zero crossing is found on both sides, and never far away")
 {
     const auto s = makeSource (SR, 1, tone (1000, 0.5)); const auto c = clipOf (s, 100); for (int64 at : { 5003, 5020, 5044 }) { const auto z = zeroNear (c, at, 72); CHECK (std::abs (z - at) <= 24 && (z - 100) % 48 <= 1); } CHECK (zeroNear (c, 50, 72) == 50); const auto flat = makeSource (SR, 1, [] (int64, int) { return 0.5f; }); CHECK (zeroNear (clipOf (flat), 5000, 72) == 5000);
 }
+TEST ("a volume line changes the level where it says, and stays put when a clip is split, trimmed, slowed or reversed")
+{
+    const auto s = makeSource (SR * 8, 1, tone (500, 0.4)); Project p; const auto id = p.add (trackOf (s)).id; p.edit (id)->clips[0].level = { { SR * 2, 0 }, { SR * 4, -12 }, { SR * 6, -60 } }; const double full = gainToDb (0.4); auto a = bounce (p, 0, SR * 8); CHECK_NEAR (a.toneDb (500, 4800, SR), full, 0.02); CHECK_NEAR (a.toneDb (500, SR * 3 - 480, SR * 3 + 480), full - 6, 0.05); CHECK_NEAR (a.toneDb (500, SR * 4 - 240, SR * 4 + 240), full - 12, 0.2); CHECK (a.level (SR * 6 + 10, SR * 8) < -200);
+    auto q = p; auto* t = q.edit (id); auto r = *splitClip (t->clips[0], SR * 3); t->clips.push_back (r); const auto b = bounce (q, 0, SR * 8); double worst = 0; for (size_t i = 0; i < a.x.size(); ++i) worst = std::max (worst, (double) std::abs (a.x[i] - b.x[i])); CHECK (worst < 1e-6); CHECK (projectFrom (juce::JSON::parse (juce::JSON::toString (toVar (p)))).track (id)->clips[0].level == p.track (id)->clips[0].level);
+}
+TEST ("the volume of a selection changes only there")
+{
+    const auto s = makeSource (SR * 6, 1, tone (500, 0.4)); Project p; const auto id = p.add (trackOf (s)).id; const double full = gainToDb (0.4); const Selection x { SR * 2, SR * 3, { id }, {} }; changeVolume (p, x, -9, SR); changeVolume (p, x, 3, SR); CHECK (p.track (id)->clips.size() == 1 && p.track (id)->clips[0].level.size() == 4); const auto a = bounce (p, 0, SR * 6); CHECK_NEAR (a.toneDb (500, SR, SR * 2 - 480), full, 0.02); CHECK_NEAR (a.toneDb (500, SR * 2 + 10, SR * 3 - 10), full - 6, 0.02); CHECK_NEAR (a.toneDb (500, SR * 3 + 480, SR * 5), full, 0.02); CHECK_NEAR (gainToDb (peakOf (p, x)), full - 6, 0.02); CHECK_NEAR (gainToDb (peakOf (p, { 0, SR, { id }, {} })), full, 0.02);
+    changeVolume (p, x, 6, SR); CHECK (p.track (id)->clips[0].level.empty()); changeVolume (p, { 0, SR * 9, { id }, {} }, -4, SR); CHECK (p.track (id)->clips[0].gainDb == -4 && p.track (id)->clips[0].level.empty()); // back where it was leaves no trace, and a whole clip just gets quieter
+}

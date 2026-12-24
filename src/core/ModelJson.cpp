@@ -61,6 +61,7 @@ var toVar (const Clip& c)
     Obj o; o ("id", c.id) ("name", c.name) ("mediaId", c.mediaId) ("start", c.start) ("offset", c.offset) ("length", c.length) ("fadeIn", c.fadeIn) ("fadeOut", c.fadeOut) ("gainDb", c.gainDb)
         ("curve", (int) c.curve) ("reversed", c.reversed) ("speed", c.speed) ("semitones", c.semitones) ("keepPitch", c.keepPitch) ("source", toVar (c.source)) ("dry", toVar (c.dry))
         ("edits", toVar (c.edits));
+    if (! c.level.empty()) o ("level", list (c.level, [] (auto& q) -> var { return juce::Array<var> { q.frame, q.value }; }));
     if (c.midi) o ("midi", true) ("notes", list (c.notes, [] (auto& n) -> var { return juce::Array<var> { n.start, n.length, n.pitch, n.velocity }; })) ("controls", list (c.controls, [] (auto& k) -> var { return juce::Array<var> { k.frame, (int) k.status, (int) k.a, (int) k.b }; }));
     if (! c.takes.empty()) o ("takes", list (c.takes, [] (auto& t) -> var { return Obj() ("mediaId", t.mediaId) ("name", t.name) ("shift", t.shift) ("edits", toVar (t.edits)); })) ("take", c.take);
     return o;
@@ -71,6 +72,7 @@ Clip clip (const var& v)
     Clip c; c.id = v["id"].toString(); c.name = v["name"].toString(); c.mediaId = v["mediaId"].toString(); c.start = frames (v, "start"); c.offset = (int64) v["offset"]; c.length = frames (v, "length");
     c.fadeIn = std::min (c.length, frames (v, "fadeIn")); c.fadeOut = std::min (c.length - c.fadeIn, frames (v, "fadeOut")); c.gainDb = num (v, "gainDb", 0); c.curve = pick (v["curve"], FadeCurve::smooth, FadeCurve::equalPower); c.reversed = flag (v, "reversed");
     c.speed = juce::jlimit (0.25, 4.0, num (v, "speed", 1)); c.semitones = juce::jlimit (-24.0, 24.0, num (v, "semitones", 0)); c.keepPitch = flag (v, "keepPitch", true); c.source = source (v["source"]); c.dry = source (v["dry"]);
+    if (auto* a = v["level"].getArray()) { for (auto& q : *a) if (q.size() == 2) c.level.push_back ({ (int64) q[0], juce::jlimit (-60.0, 24.0, (double) q[1]) }); std::stable_sort (c.level.begin(), c.level.end(), [] (auto& a, auto& b) { return a.frame < b.frame; }); }
     if (flag (v, "midi"))
     {
         c.midi = true; c.fadeIn = c.fadeOut = 0;

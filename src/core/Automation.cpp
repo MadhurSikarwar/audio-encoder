@@ -1,4 +1,5 @@
 #include "Automation.h"
+#include "Dsp.h"
 
 namespace yosegi
 {
@@ -77,6 +78,8 @@ double curveAt (const std::vector<AutoPoint>& p, int64 f, bool stepped, bool log
     const auto b = std::upper_bound (p.begin(), p.end(), f, [] (int64 x, auto& q) { return x < q.frame; }), a = b - 1; if (stepped) return a->value;
     const double k = (double) (f - a->frame) / (double) (b->frame - a->frame); return log && a->value > 0 && b->value > 0 ? a->value * std::pow (b->value / a->value, k) : a->value + (b->value - a->value) * k;
 }
+
+double lineGain (const Clip& c, int64 f) { if (c.level.empty()) return 1; const double v = curveAt (c.level, c.offset + f); return v <= -59.95 ? 0 : dbToGain (v); }
 
 void tidyLanes (const Project& p, Track& t) { std::erase_if (t.lanes, [&] (auto& l) { return l.points.empty() || ! laneInfo (p, t, l.target); }); }
 } // namespace yosegi
