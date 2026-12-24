@@ -1,0 +1,112 @@
+#include "Session.h"
+
+namespace sg
+{
+using juce::File;
+
+/** Settings of hosted plugins live inside the plugins until someone asks for them. */
+Project Session::withPluginState() const
+{
+    Project p = *current; std::vector<String> ids { "master" }; for (auto& t : p.tracks) ids.push_back (t->id);
+    for (auto& id : ids) if (const auto* t = p.track (id); std::any_of (t->effects.begin(), t->effects.end(), [] (auto& e) { return e.type == FxType::plugin; })) for (auto& e : p.edit (id)->effects) if (e.type == FxType::plugin) if (const auto s = Plugins::stateOf (audio.engine().processor (e.id)); s.isNotEmpty()) e.state = s;
+    return p;
+}
+
+void Session::replace (Project p, const File& f, bool unsaved)
+{
+    audio.player().stop(); if (audio.recording()) audio.stopRecording(); plugins.closeAll(); wanted.clear(); past.clear(); future.clear(); lastKey.clear(); clips.clear(); range.reset(); region.reset(); lanes.clear(); peakCache.clear(); current = std::make_shared<const Project> (std::move (p)); saved = unsaved ? nullptr : current; autosaved = nullptr; file = f; savedAt = {}; track = current->tracks.empty() ? "master" : current->tracks[0]->id;
+    audio.sync (*current); audio.engine().tapHash = Engine::hash (track); audio.player().seek (0); fit(); notify (everything);
+}
+void Session::newProject() { replace (Project(), {}, false); }
+
+bool Session::save (const File& target)
+{
+    auto f = target.withFileExtension ("sangam"); Project p = withPluginState(); if (p.name == "Untitled" || file == File()) p.name = f.getFileNameWithoutExtension(); auto v = toVar (p);
+    // Relative paths let a project folder be moved or copied to another computer.
+    if (auto* a = v["media"].getArray()) for (auto& m : *a) if (const File o (m["originalPath"].toString()); o.existsAsFile() && o.getFullPathName().substring (0, 2) == f.getFullPathName().substring (0, 2)) m.getDynamicObject()->setProperty ("relativePath", o.getRelativePathFrom (f.getParentDirectory()));
+    const auto part = f.getSiblingFile (f.getFileName() + ".part"); if (! part.replaceWithText (juce::JSON::toString (v)) || ! part.moveFileTo (f)) { part.deleteFile(); say ("Could not save to " + f.getFullPathName(), true); return false; }
+    current = std::make_shared<const Project> (std::move (p)); saved = current; file = f; savedAt = juce::Time::getCurrentTime(); lastKey.clear(); clearAutosave(); remember (f); notify (projectChange | saveChange); return true;
+}
+
+void Session::open (const File& f)
+{
+    try
+    {
+        auto v = juce::JSON::parse (f.loadFileAsString()); if (auto* a = v["media"].getArray()) for (auto& m : *a) if (! File::isAbsolutePath (m["originalPath"].toString()) || ! File (m["originalPath"].toString()).existsAsFile()) if (const auto r = m["relativePath"].toString(); r.isNotEmpty()) if (const auto x = f.getParentDirectory().getChildFile (r); x.existsAsFile()) m.getDynamicObject()->setProperty ("originalPath", x.getFullPathName());
+        restore (projectFrom (v), f, false);
+    }
+    catch (const std::exception& e) { say (f.existsAsFile() ? f.getFileName() + ": " + e.what() : "File not found: " + f.getFullPathName(), true); }
+}
+
+/** Rebuilds whatever the cache no longer holds, then shows the project. */
+void Session::restore (Project p, const File& f, bool unsaved)
+{
+    struct Result { Project project; juce::StringArray missing; };
+    jobs.start ("Open " + p.name, [p] (const Job& job)
+    {
+        Result r { p, {} }; auto& q = r.project; int n = 0; for (int pass = 0; pass < 2; ++pass) for (auto& [id, m] : q.media)
+        {
+            if ((m.kind == Media::Kind::stem) != (pass == 1)) continue; job.update ((double) n++ / (double) (q.media.size() + 1), "Loading " + m.name); if (present (m.source)) continue;
+            try { if (pass == 0) { const auto x = importMedia (File (m.originalPath), q.sampleRate, job); if (x.hash != m.hash) r.missing.add (m.name + " (the file has changed)"); m.source = x.source; m.hash = x.hash; } else if (const auto o = q.media.find (m.parentId); o != q.media.end()) for (auto& s : sg::separate (o->second.source, q.sampleRate, m.model, Device::automatic, 1, job).stems) if (s.name == m.stem) m.source = s.source; }
+            catch (const Cancelled&) { throw; } catch (const std::exception&) { r.missing.add (m.name); }
+        }
+        std::vector<String> ids; for (auto& t : q.tracks) ids.push_back (t->id);
+        for (auto& id : ids) for (auto& c : q.edit (id)->clips) if (const auto m = q.media.find (c.mediaId); m != q.media.end()) { if (present (c.source) && present (c.dry)) continue; try { const auto s = renderRecipe (m->second.source, q.sampleRate, { c.speed, c.semitones, c.keepPitch, c.reversed, c.edits }, job); c.source = s.first; c.dry = s.second; } catch (const Cancelled&) { throw; } catch (const std::exception&) {} }
+        return r;
+    }, [this, f, unsaved] (const Result& r) { replace (r.project, f, unsaved); if (f != File()) remember (f); if (! r.missing.isEmpty()) say ("Could not find: " + r.missing.joinIntoString (", ") + ". Those clips stay silent until the files are back.", true); });
+}
+
+/* ---------- recovery ---------- */
+File Session::autosaveFile (const String& id) const { return Folders::home().getChildFile ("autosave").getChildFile (id + ".json"); }
+void Session::clearAutosave() { autosaveFile (current->id).deleteFile(); autosaved = current; }
+std::vector<Autosaved> Session::autosaves() const
+{
+    std::vector<Autosaved> r; for (auto& f : Folders::home().getChildFile ("autosave").findChildFiles (File::findFiles, false, "*.json")) { const auto v = juce::JSON::parse (f.loadFileAsString()); if (v["project"].isObject()) r.push_back ({ f, v["project"]["name"].toString(), v["path"].toString(), juce::Time ((int64) v["saved"]) }); else f.deleteFile(); }
+    std::sort (r.begin(), r.end(), [] (auto& a, auto& b) { return a.saved > b.saved; }); return r;
+}
+void Session::recover (const Autosaved& a) { try { restore (projectFrom (juce::JSON::parse (a.file.loadFileAsString())["project"]), a.path.isEmpty() ? File() : File (a.path), true); } catch (const std::exception& e) { say (e.what(), true); } }
+void Session::discard (const Autosaved& a) { a.file.deleteFile(); }
+
+/* ---------- lists and presets ---------- */
+static File recentFile() { return Folders::home().getChildFile ("recent.txt"); }
+juce::StringArray Session::recent() const { juce::StringArray a; a.addLines (recentFile().loadFileAsString()); for (int i = a.size(); --i >= 0;) if (! File::isAbsolutePath (a[i]) || ! File (a[i]).existsAsFile()) a.remove (i); return a; }
+void Session::remember (const File& f) { auto a = recent(); a.removeString (f.getFullPathName(), true); a.insert (0, f.getFullPathName()); a.removeRange (10, 100); recentFile().replaceWithText (a.joinIntoString ("\n")); }
+File Session::presetFile (const char* kind) { return Folders::home().getChildFile (String ("presets-") + kind + ".json"); }
+static std::vector<std::pair<String, var>> readPresets (const File& f) { std::vector<std::pair<String, var>> r; const auto v = juce::JSON::parse (f.loadFileAsString()); if (auto* o = v.getDynamicObject()) for (auto& p : o->getProperties()) r.emplace_back (p.name.toString(), p.value); return r; }
+static void writePreset (const File& f, const String& name, const var& value) { auto v = juce::JSON::parse (f.loadFileAsString()); if (! v.isObject()) v = var (new juce::DynamicObject()); if (value.isVoid()) v.getDynamicObject()->removeProperty (name); else v.getDynamicObject()->setProperty (name, value); f.replaceWithText (juce::JSON::toString (v)); }
+std::vector<ChainPreset> Session::chainPresets() const { std::vector<ChainPreset> r; for (auto& [n, v] : readPresets (presetFile ("chain"))) r.push_back ({ n, "Mine", effectsFrom (v) }); return r; }
+void Session::saveChainPreset (const String& n, const std::vector<Effect>& fx) { auto copy = fx; for (auto& e : copy) { e.sidechain.clear(); if (e.type == FxType::plugin) e.state = Plugins::stateOf (audio.engine().processor (e.id)); } writePreset (presetFile ("chain"), n, toVar (copy)); }
+void Session::deletePreset (const char* kind, const String& n) { writePreset (presetFile (kind), n, {}); }
+std::vector<std::pair<String, ExportSettings>> Session::exportPresets() const { std::vector<std::pair<String, ExportSettings>> r; for (auto& [n, v] : readPresets (presetFile ("export"))) r.emplace_back (n, exportFrom (v)); return r; }
+void Session::saveExportPreset (const String& n, const ExportSettings& s) { auto c = s; c.tags.clear(); c.cover.clear(); writePreset (presetFile ("export"), n, toVar (c)); }
+
+void Session::collect()
+{
+    if (file == File()) { say ("Save the project first"); return; } const auto folder = file.getSiblingFile (file.getFileNameWithoutExtension() + " media"); std::map<String, File> from; for (auto& [id, m] : current->media) if (m.kind != Media::Kind::stem) from[id] = File (m.originalPath);
+    jobs.start ("Copy media", [folder, from] (const Job& j) { folder.createDirectory(); std::map<String, String> to; for (auto& [id, f] : from) { j.update ((double) to.size() / (double) from.size(), f.getFileName()); if (f.getParentDirectory() == folder) continue; if (! f.existsAsFile()) throw std::runtime_error (("File not found: " + f.getFullPathName()).toStdString()); auto t = folder.getChildFile (f.getFileName()); if (t.existsAsFile() && ! t.hasIdenticalContentTo (f)) t = t.getNonexistentSibling(); if (! t.existsAsFile() && ! f.copyFileTo (t)) throw std::runtime_error ("The files could not be copied"); to[id] = t.getFullPathName(); } return to; },
+        [this, folder] (const std::map<String, String>& to) { edit ([&] (Project& p) { for (auto& [id, path] : to) if (auto it = p.media.find (id); it != p.media.end()) it->second.originalPath = path; }); save (file); say ("Copied the recordings next to the project", false, "Show in folder", [folder] { folder.revealToUser(); }); });
+}
+
+/* ---------- export ---------- */
+static Clip clipFromSource (const Media& m) { Clip c; c.id = newId(); c.source = c.dry = m.source; c.length = m.source.frames; return c; }
+Range Session::exportRange (const ExportScope& s, double tail) const { if (s.kind == ExportScope::range && range) return *range; return { 0, current->end() + (int64) (tail * current->sampleRate) }; }
+double Session::exportSeconds (const ExportScope& s, double tail) const { if (s.kind == ExportScope::media) { int64 n = 0; for (auto& id : s.ids) if (auto it = current->media.find (id); it != current->media.end()) n += it->second.source.frames; return (double) n / current->sampleRate; } const auto r = exportRange (s, tail); return (double) (r.end - r.start) / current->sampleRate * (s.kind == ExportScope::tracks ? (double) s.ids.size() : 1); }
+
+Jobs::Ptr Session::runExport (const ExportScope& scope, const ExportSettings& s, const std::vector<File>& targets, std::function<void (std::vector<Exported>)> done, std::function<void (const String&)> ended)
+{
+    struct Item { String name; std::shared_ptr<Render> render; Source direct; int64 a, b; File out; }; std::vector<Item> items; const auto p = withPluginState(); const auto r = exportRange (scope, s.tail); size_t k = 0;
+    auto add = [&] (const String& name, const Project& q, const String& target, int64 a, int64 b) { items.push_back ({ name, std::make_shared<Render> (q, target, &plugins), {}, a, b, targets.at (k++) }); };
+    if (scope.kind == ExportScope::tracks) { for (auto& id : scope.ids) if (auto* t = p.track (id)) add (t->name, p, id, r.start, r.end); }
+    else if (scope.kind == ExportScope::media) { for (auto& id : scope.ids) { const auto& m = p.media.at (id); if (! s.normalise) { items.push_back ({ m.name, nullptr, m.source, 0, m.source.frames, targets.at (k++) }); continue; } Project q; q.sampleRate = p.sampleRate; auto t = makeTrack ("x", 0); t.clips = { clipFromSource (m) }; q.add (t); add (m.name, q, "master", 0, m.source.frames); } } // untouched files go straight to the encoder
+    else add (p.name, p, "master", r.start, r.end);
+    return jobs.start ("Export", [items, s, rate = p.sampleRate, single = items.size() == 1, title = p.name] (const Job& job)
+    {
+        std::vector<Exported> out; const double n = (double) items.size(); for (size_t i = 0; i < items.size(); ++i)
+        {
+            const auto& it = items[i]; auto part = [&, i] (double lo, double hi, const String& what) { return [&job, i, n, lo, hi, what] (double v, const String& m) { job.update (((double) i + lo + (hi - lo) * v) / n, m.isEmpty() ? what : m); }; }; Exported x; Source src = it.direct; const auto temp = Folders::cache ("bounces").getChildFile (newId() + ".f32"); struct Clean { File f; ~Clean() { f.deleteFile(); } } clean { temp };
+            if (it.render) { const auto show = part (0, 0.6, "Rendering " + it.name); x.loudness = bounceToFile (*it.render, it.a, it.b, temp, s.normalise ? std::optional (std::pair { s.lufs, s.ceiling }) : std::nullopt, { [show] (double v) { show (v, {}); }, job.cancelled }); src = { temp.getFullPathName(), it.b - it.a, 2 }; }
+            auto e = s; if (! single || e.tags["title"].isEmpty()) e.tags["title"] = single ? title : it.name; const auto show = part (it.render ? 0.6 : 0.0, 1, "Encoding " + it.name); const auto r = encode (src, rate, e, it.out, { show, job.cancelled }); x.file = r.file; x.bytes = r.bytes; x.clipped = r.clipped; x.info = r.info; out.push_back (x);
+        } return out;
+    }, std::move (done), Jobs::light, std::move (ended));
+}
+} // namespace sg

@@ -1,0 +1,86 @@
+#pragma once
+#include "Audio.h"
+#include "core/Analysis.h"
+#include "core/Encode.h"
+#include "core/Render.h"
+#include "core/Separate.h"
+#include "core/Spectral.h"
+#include <set>
+
+namespace sg
+{
+/** What a listener is told has changed. */
+enum Change : int { projectChange = 1, selectionChange = 2, viewChange = 4, spectroChange = 8, jobsChange = 16, playChange = 32, toolChange = 64, noticeChange = 128, saveChange = 256, everything = 0xffff };
+
+struct View { double start = 0, fpp = 1200; };
+struct Range { int64 start = 0, end = 0; };
+struct Region { int64 start = 0, end = 0; double low = 0, high = 0; };
+struct SpectroSettings { enum Mode { clip, track, master, live } mode = clip; int fft = 2048, overlap = 4; Window window = Window::hann; bool log = true; double min = -90, max = -10, low = 30, high = 20000; int channel = 0; };
+struct Notice { int id; String text; bool error; String action; std::function<void()> run; juce::uint32 until; };
+
+struct ExportScope { enum Kind { mix, range, tracks, media } kind = mix; std::vector<String> ids; };
+struct Exported { juce::File file; int64 bytes = 0, clipped = 0; MediaInfo info; std::optional<LoudnessReport> loudness; };
+struct SeparateOptions { String mediaId, model = "htdemucs_ft"; Device device = Device::automatic; int passes = 1; double drumsDb = 0; bool place = true; };
+struct Autosaved { juce::File file; String name, path; juce::Time saved; };
+
+/** Position of a timeline frame inside the unprocessed media of a clip, and back. */
+double toMedia (const Clip&, int64 mediaFrames, double timelineFrame);
+double fromMedia (const Clip&, int64 mediaFrames, double mediaFrame);
+/** Factor by which speed and pitch move frequencies of a clip. */
+double pitchFactor (const Clip&);
+
+/** The open project and everything the interface can do with it. Lives on the message thread. */
+class Session : private juce::Timer
+{
+public:
+    Session(); ~Session() override;
+    struct Listener { virtual ~Listener() = default; virtual void sessionChanged (int what) = 0; };
+    void add (Listener* l) { listeners.add (l); } void remove (Listener* l) { listeners.remove (l); } void notify (int what);
+
+    /* ---------- state ---------- */
+    Plugins plugins; Audio audio { plugins }; Jobs jobs;
+    const Project& project() const { return *current; } ProjectPtr snapshot() const { return current; }
+    juce::File file; std::vector<String> clips; String track = "master"; std::optional<Range> range; std::optional<Region> region; View view; SpectroSettings spectro; bool splitTool = false, snap = true, follow = true; std::map<String, int> lanes; /* 1 volume, 2 pan */ std::vector<Notice> notices; int viewWidth = 1000; juce::Time savedAt;
+    std::function<void (const String& name, const String& arg)> openDialog;
+
+    /** Applies an undoable change. Edits with the same key become one step while a drag lasts, or within a second. */
+    void edit (const std::function<void (Project&)>&, const String& key = {});
+    void undo(); void redo(); bool canUndo() const { return ! past.empty(); } bool canRedo() const { return ! future.empty(); }
+    bool dirty() const { return current != saved; }
+    void selectTrack (const String&); void selectClips (std::vector<String>); void setRange (std::optional<Range>); void setRegion (std::optional<Region>); void setView (View); void setSpectro (const std::function<void (SpectroSettings&)>&); bool selected (const String& clipId) const;
+    const Track* selectedTrack() const { return current->track (track); } const Clip* selectedClip() const { return clips.empty() ? nullptr : current->clip (clips.front()).second; }
+    void say (const String& text, bool error = false, const String& action = {}, std::function<void()> run = {}); void dismiss (int id);
+
+    /* ---------- transport ---------- */
+    bool playing() const { return audio.player().playing(); } void togglePlay(); void play(); void stop(); void seek (int64); void toggleLoop(); void toggleRecord(); void setOriginal (bool); bool original() const { return audio.engine().original; } void preview (const String& mediaId); String previewing;
+
+    /* ---------- media and tracks ---------- */
+    void importFiles (const juce::StringArray&, std::optional<int64> placeAt = {}, const String& trackId = {}); void place (const String& mediaId, int64 frame, const String& trackId = {}); void removeMedia (const String&); void extract (const String& mediaId, const juce::File& folder);
+    void addTrack (Track::Kind = Track::Kind::audio); void editTrack (const String& id, const std::function<void (Track&)>&, const String& key = {}); void removeTrack (const String&); void moveTrack (const String&, int by); void duplicateTrack (const String&); void setArmed (const String&, bool);
+
+    /* ---------- clips ---------- */
+    void editClip (const String& id, const std::function<void (Clip&)>&, const String& key = {}); void split (int64 frame, const String& only = {}); void deleteSelection(); void clearRange(); void cropToRange(); void duplicateClips(); void copyClips(); void pasteClips(); static void trim (Clip&, int64 from, int64 to);
+    void changeRecipe (const String& clipId, const std::function<void (Recipe&)>&); void applyRegion (double gainDb); void matchLoudness (const String& clipId, double lufs); void findBeats (const String& clipId); void align (const String& clipId, const String& referenceId); void separate (const SeparateOptions&);
+
+    /* ---------- effects ---------- */
+    void editEffect (const String& trackId, const String& fxId, const std::function<void (Effect&)>&, const String& key = {}); void addEffect (const String& trackId, Effect); void removeEffect (const String& trackId, const String& fxId); void moveEffect (const String& trackId, const String& fxId, int to); void loadChain (const String& trackId, const std::vector<Effect>&); void learnNoise (const String& trackId, const String& fxId);
+
+    /* ---------- markers ---------- */
+    void addMarker (Marker::Kind, int64 frame); void editMarker (const String&, const std::function<void (Marker&)>&, const String& key = {}); void removeMarker (const String&); void tapTempo();
+
+    /* ---------- files ---------- */
+    void newProject(); void open (const juce::File&); bool save (const juce::File&); juce::StringArray recent() const; std::vector<Autosaved> autosaves() const; void recover (const Autosaved&); void discard (const Autosaved&); void clearAutosave(); void collect();
+    Range exportRange (const ExportScope&, double tail) const; double exportSeconds (const ExportScope&, double tail) const;
+    Jobs::Ptr runExport (const ExportScope&, const ExportSettings&, const std::vector<juce::File>& targets, std::function<void (std::vector<Exported>)> done, std::function<void (const String&)> ended);
+    std::vector<ChainPreset> chainPresets() const; void saveChainPreset (const String& name, const std::vector<Effect>&); void deletePreset (const char* kind, const String& name); std::vector<std::pair<String, ExportSettings>> exportPresets() const; void saveExportPreset (const String& name, const ExportSettings&);
+
+    /* ---------- view ---------- */
+    void fit(); void zoom (double factor, double anchorPx = -1); void zoomToRange(); std::shared_ptr<const Peaks> peaks (const Source&);
+    static juce::File recordings();
+
+private:
+    juce::ListenerList<Listener> listeners; ProjectPtr current, saved, autosaved; std::vector<ProjectPtr> past, future; String lastKey; juce::uint32 lastEdit = 0; int noticeId = 0; bool wasPlaying = false; std::vector<juce::int64> taps; int ticks = 0;
+    std::map<String, Recipe> wanted; std::map<String, std::shared_ptr<const Peaks>> peakCache; std::set<String> peakPending; struct Copied { Clip clip; String track; }; std::vector<Copied> clipboard; int64 clipboardStart = 0;
+    void timerCallback() override; void publish (int extra = 0); void replace (Project, const juce::File&, bool asUnsaved); void restore (Project, const juce::File& path, bool asUnsaved); Project withPluginState() const; void finishRecording(); void remember (const juce::File&); juce::File autosaveFile (const String& id) const; static juce::File presetFile (const char* kind);
+};
+} // namespace sg
