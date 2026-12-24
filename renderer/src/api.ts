@@ -34,7 +34,7 @@ function attach(i: BackendInfo): void {
   const s = (socket = new WebSocket(`ws://127.0.0.1:${i.port}/ws?token=${i.token}`));
   s.onopen = () => { ready(); onStatus(true); };
   s.onmessage = (e) => settle(JSON.parse(e.data) as JobView);
-  s.onclose = () => { if (socket === s && info?.port === i.port) lost(); };
+  s.onclose = () => { if (socket !== s || info?.port !== i.port) return; lost(); setTimeout(() => { if (!info) attach(i); }, 1000); };
 }
 function settle(j: JobView): void {
   onJob(j);
