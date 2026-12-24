@@ -37,6 +37,7 @@ file(GLOB CORE_SOURCES CONFIGURE_DEPENDS src/core/*.cpp)
 add_library(sangam_core STATIC ${CORE_SOURCES})
 target_include_directories(sangam_core PUBLIC src)
 target_link_libraries(sangam_core PUBLIC sangam_juce)
+target_compile_definitions(sangam_core PRIVATE SANGAM_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_precompile_headers(sangam_core PRIVATE src/core/Juce.h)
 
 file(GLOB TEST_SOURCES CONFIGURE_DEPENDS tests/*.cpp)

@@ -8,7 +8,7 @@ namespace sg::test
 constexpr int SR = 48000;
 using Fn = std::function<float (int64 i, int channel)>;
 
-inline juce::File tempDir() { static const auto d = [] { auto f = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("sangam-tests"); f.deleteRecursively(); f.createDirectory(); return f; }(); return d; }
+inline juce::File tempDir() { static const auto d = [] { auto f = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("sangam-tests-" + String (juce::Time::getHighResolutionTicks())); f.createDirectory(); std::atexit ([] { tempDir().deleteRecursively(); }); return f; }(); return d; }
 inline Source makeSource (int64 frames, int channels, const Fn& f)
 {
     static int n = 0; const auto file = tempDir().getChildFile ("src" + String (n++) + ".f32"); PcmWriter w (file); std::vector<float> x; x.reserve ((size_t) (frames * channels));
