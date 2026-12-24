@@ -14,13 +14,24 @@ Yosegi is one native C++20 program built with JUCE 9. There is no browser, web s
 ## Signal path
 
 ```
-clips -> input gain -> effects -> fader and pan -> bus or master -> effects -> fader -> meters -> output
+clips or notes -> input gain -> effects -> fader and pan -> bus or master -> effects -> fader -> meters -> output
                                \-> sends, before or after the fader /
 ```
 
 - Every effect reports its delay. Each input of a strip is delayed to match the slowest, including sidechains, so parallel paths stay aligned to the sample.
 - Bypassing an effect fades to a copy with the same delay, so nothing clicks or shifts. "Original" does this for all effects at once.
 - Audio is read from cached 32-bit float files mapped into memory. A second thread touches the coming seconds so the audio thread does not wait for the disk.
+
+- **Automation** (`Automation.h`) is read once per block, at the time of the audio that is passing through at that point. Effects glide to new values, so their curves are read slightly ahead to make up for it.
+- **Instruments** are effects that make sound from notes. The engine keeps track of which notes a clip has started, so a jump, an edit or a stop never leaves one hanging, and starting in the middle of a long note sounds it.
+- **Tempo** (`Tempo.h`) turns the first tempo and its later changes into bars and beats. MIDI clips are moved to the same beats when the tempo changes.
+
+## Effects worth knowing about
+
+- **Click remover and clipping repair** (`Repair.cpp`) model the sound as a filter fed by noise and fill damaged samples with the values that need the least noise. Only nearby samples interact, so the equations stay small.
+- **Pitch correction** (`Pitch.cpp`) measures the period of the voice and rebuilds it from single periods set closer together or further apart. The shape of each period, and so the character of the voice, stays.
+- **Rooms** (`Room.cpp`) are computed: echoes from mirrored walls first, then noise that fades at the rate the materials allow. The result is applied by convolution, with the work spread over the blocks before it is needed.
+- **Guitar amps** (`Amp.cpp`) run their tubes at four times the sample rate and use the circuit of a real tone control.
 
 ## Audio files
 
@@ -32,7 +43,7 @@ Each imported file is decoded once to the project's rate and cached by its conte
 
 ## Recording
 
-A take starts at the timeline frame that was leaving the engine, minus the sound card's output and input delay. The window tests check this with a simulated card that plays into its own microphone.
+A take starts at the timeline frame that was leaving the engine, minus the sound card's output and input delay. The window tests check this with a simulated card that plays into its own microphone. A loop is recorded as one long file, and its passes become takes that point into it. Notes from a keyboard are placed where the player heard the song, one output delay earlier than they arrive.
 
 ## Threads
 

@@ -6,16 +6,26 @@ It handles songs, vocals, drums, podcasts and instrument covers alike, and every
 
 ## What it does
 
-- **Import** MP3, WAV, FLAC, AAC, M4A, OGG, Opus, AIFF and WMA, and the sound of MP4, MOV, MKV, AVI and WebM videos.
-- **Edit** on a multitrack timeline: trim, split, fades, speed, pitch, reverse, automation, markers, tempo and beat detection, and lining up two recordings of the same thing.
-- **Record** on armed tracks. Takes land exactly where they were played.
+- **Import** MP3, WAV, FLAC, AAC, M4A, OGG, Opus, AIFF, WMA and MIDI files, and the sound of MP4, MOV, MKV, AVI and WebM videos. Recordings that were moved can be found again.
+- **Edit** on a multitrack timeline: trim, split, fades and automatic crossfades, speed, pitch and reverse. Close gaps, cut time out of every track, and nudge with the arrow keys.
+- **Record** with input meters, a count-in and punch-in. Looping keeps every pass as a take, and a clip can be split to use the best take of each part.
+- **Play** eight built-in instruments, any recording through the sampler, or your own VST3 instruments, from a MIDI keyboard or the letter keys. Notes are edited in a piano roll.
+- **Keep time** with tempo changes, beat detection that can follow a live performance, and echoes locked to the beat.
 - **Separate** a song into vocals, drums, bass, guitar, piano and the rest with the Demucs neural network, on an NVIDIA graphics card or the processor.
 - **See** sound in a spectrogram, and lower, raise or remove any region of time and pitch.
-- **Mix** with 17 effects, buses, sends, sidechains and your own VST3 plugins, all kept in time with each other. Compare with the original at any moment.
-- **Master** with loudness, true-peak and spectrum metering.
-- **Export** WAV, FLAC, MP3, AAC, Opus, or a video with a still picture, at a loudness you choose, with tags and artwork.
+- **Mix** with 22 effects and your own VST3 plugins, buses, sends, sidechains and linked track groups, all kept in time with each other. The EQ has dynamic and mid/side bands. There are rooms computed from their size and materials, and tube guitar amps.
+- **Repair** clicks, clipped peaks, hum, noise and pitch.
+- **Automate** any setting, by drawing a curve or by moving a control while the song plays.
+- **Master** with loudness, true-peak, spectrum and stereo metering, next to a reference song played at the same loudness.
+- **Export** WAV, FLAC, MP3, AAC, Opus or MIDI, or a video with a still picture, at a loudness you choose, with tags and artwork.
 
 Projects are saved as `.yosegi` files. Your recordings are never changed, and a recovery copy is written every few seconds while you work.
+
+## Install
+
+`scripts\package.ps1` builds `YosegiSetup.exe`, a single file that installs Yosegi for the current user on Windows 10 or 11. It needs no administrator rights, and Yosegi can be removed again in the Windows settings. The file is not signed, so Windows asks before it runs one from the internet.
+
+Yosegi uses FFmpeg to read and write audio files, and Demucs for separation. **File, Set up extras** installs both.
 
 ## Build and run
 
@@ -30,10 +40,10 @@ scripts\build.cmd Yosegi
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\install.ps1
+powershell -ExecutionPolicy Bypass -File scripts\package.ps1
 ```
 
-The last step copies the app to `Apps\Yosegi` in your user folder and adds shortcuts. `install.ps1 -Remove` undoes it.
+The last step makes the installer. `scripts\install.ps1` copies the app to `Apps\Yosegi` in your user folder instead, and `install.ps1 -Remove` undoes it.
 
 ## Tests
 
@@ -41,7 +51,7 @@ The last step copies the app to `Apps\Yosegi` in your user folder and adds short
 scripts\build.cmd yosegi_tests yosegi_window_tests
 ```
 
-`yosegi_tests` checks the engine: effects against their theory and FFmpeg's meters, timing to the sample, every import and export format, and separation. `yosegi_window_tests` drives the real interface with a simulated sound card, and leaves pictures in `window-output`.
+`yosegi_tests` checks the engine: effects against their theory and FFmpeg's meters, timing to the sample, tuning, repairs, every import and export format, and separation. `yosegi_tests 1/4` runs the first of four parts, so that they can run side by side. `yosegi_window_tests` drives the real interface with a simulated sound card, and leaves pictures in `window-output`.
 
 ## Where things are
 
@@ -49,7 +59,8 @@ scripts\build.cmd yosegi_tests yosegi_window_tests
 |---|---|
 | `src/core` | Engine, effects, audio files, analysis, export. No interface code. |
 | `src/app` | The window: timeline, mixer, spectrogram, effects, dialogs |
-| `helper` | The Python script that runs Demucs |
+| `src/setup` | The installer |
+| `helper` | The Python script that runs Demucs, and the script that installs FFmpeg and Demucs |
 | `tests` | Engine tests, window tests and a small test plugin |
 | `docs` | How it works inside |
 
