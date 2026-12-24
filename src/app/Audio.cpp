@@ -27,7 +27,7 @@ void Audio::sync (const Project& p)
         auto e = std::make_unique<Engine> (p.sampleRate, &plugins); auto n = std::make_unique<Player> (*e); plugins.closeAll();
         { const juce::ScopedLock sl (devices.getAudioCallbackLock()); const std::lock_guard g (prefetchLock); n->level = play->level.load(); eng.swap (e); play.swap (n); projectRate = p.sampleRate; fed = 0; previewOn = false; for (auto& r : resample) r.reset(); } n.reset(); e.reset();
     }
-    eng->setProject (p); play->setLoop (p.loop && ! rec, p.loopStart, p.loopEnd); play->monitoring = std::any_of (p.tracks.begin(), p.tracks.end(), [] (auto& t) { return t->monitor; }); bpm = p.bpm; beatZero = p.beatOffset; beatsPerBar = p.beatsPerBar;
+    eng->setProject (p); play->setLoop (p.loop && (! rec || loopTakes), p.loopStart, p.loopEnd); play->monitoring = std::any_of (p.tracks.begin(), p.tracks.end(), [] (auto& t) { return t->monitor; }); bpm = p.bpm; beatZero = p.beatOffset; beatsPerBar = p.beatsPerBar;
 }
 
 int64 Audio::deviceLatency() const { auto* d = devices.getCurrentAudioDevice(); return d ? (int64) (d->getOutputLatencyInSamples() * projectRate / deviceRate) : 0; }
@@ -54,8 +54,21 @@ std::vector<Audio::Take> Audio::stopRecording()
 
 void Audio::audioDeviceAboutToStart (juce::AudioIODevice* d) { deviceRate = d->getCurrentSampleRate(); fed = 0; for (auto& r : resample) r.reset(); }
 
+void Audio::click (float* L, float* R)
+{
+    if (clickPhase >= 0.03) return;
+    const float v = (float) (0.35 * std::exp (-clickPhase * 160) * std::sin (2 * pi * clickHz * clickPhase)); *L += v; *R += v; clickPhase += 1 / projectRate;
+}
+
 void Audio::render (float* L, float* R, int n, Engine::Input in)
 {
+    if (const int64 left = counting; left > 0)
+    {
+        const int m = (int) std::min<int64> (n, left); play->render (L, R, m, in); const double beat = countBeat;
+        for (int i = 0; i < m; ++i) { const double before = (double) (left - i), k = std::ceil (before / beat); if (k * beat - before < 1) { clickPhase = 0; const int bar = countBar; clickHz = (int64) k % bar == 0 ? 1600 : 1050; } click (L + i, R + i); }
+        auto expected = left; if (! counting.compare_exchange_strong (expected, left - m)) return; if (left > m) return;
+        play->play(); if (m == n) return; const float* shifted[32]; Engine::Input rest { shifted, std::min (in.count, 32) }; for (int c = 0; c < rest.count; ++c) shifted[c] = in.channels[c] + m; render (L + m, R + m, n - m, rest); return;
+    }
     const int64 at = std::min (play->heard(), play->outputFrame()); const bool rolling = play->playing(); play->render (L, R, n, in);
     if (previewOn && previewFile) { float a[256], b[256]; for (int i = 0; i < n; i += 256) { const int m = std::min (256, n - i); previewFile->read (previewPos, m, a, b); for (int k = 0; k < m; ++k) { L[i + k] += a[k]; R[i + k] += b[k]; } previewPos += m; } if (previewPos >= previewFile->frames) previewOn = false; }
     if (const double t = bpm; metronome && rolling && t > 0)
@@ -63,7 +76,7 @@ void Audio::render (float* L, float* R, int n, Engine::Input in)
         const double beat = 60 * projectRate / t; for (int i = 0; i < n; ++i)
         {
             const double pos = (double) (at + i - beatZero) / beat, whole = std::floor (pos); if ((pos - whole) * beat < 1 && pos > -0.01) { clickPhase = 0; clickHz = (int64) whole % beatsPerBar == 0 ? 1600 : 1050; }
-            if (clickPhase < 0.03) { const float v = (float) (0.35 * std::exp (-clickPhase * 160) * std::sin (2 * pi * clickHz * clickPhase)); L[i] += v; R[i] += v; clickPhase += 1 / projectRate; }
+            click (L + i, R + i);
         }
     }
 }

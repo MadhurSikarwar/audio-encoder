@@ -8,7 +8,7 @@ namespace yosegi
 class LevelMeter : public juce::Component, public juce::SettableTooltipClient
 {
 public:
-    LevelMeter() { setTooltip ("Click to clear the clip light"); } void feed (Meter*, bool alive); void paint (juce::Graphics&) override; void mouseDown (const juce::MouseEvent&) override { clip = false; repaint(); } juce::Colour wood = ui::col::skin;
+    LevelMeter() { setTooltip ("Click to clear the clip light"); } void feed (Meter*, bool alive); /** Shows a level that is not in the mix, such as an input. */ void feed (float left, float right); void paint (juce::Graphics&) override; void mouseDown (const juce::MouseEvent&) override { clip = false; repaint(); } juce::Colour wood = ui::col::skin;
 
 private:
     std::array<float, 2> peak { -90, -90 }, rms { -90, -90 }, hold { -90, -90 }; std::array<int, 2> age {}; bool clip = false;
@@ -59,7 +59,7 @@ public:
     explicit Transport (Session&); ~Transport() override { s.remove (this); } void paint (juce::Graphics&) override; void resized() override;
 
 private:
-    Session& s; PlayButton playButton; ui::Button start { ui::Icon::start, "Go to start (Home)", ui::Button::Style::normal }, record { ui::Icon::record, "Record on armed tracks (R)", ui::Button::Style::normal }, loop { ui::Icon::loop, "Loop the time selection (L)", ui::Button::Style::normal }, click { ui::Icon::click, "Metronome (K)", ui::Button::Style::normal }, tap { "Tap", ui::Button::Style::quiet }, beatOne { "Set beat 1", ui::Button::Style::quiet };
+    Session& s; PlayButton playButton; ui::Button start { ui::Icon::start, "Go to start (Home)", ui::Button::Style::normal }, record { ui::Icon::record, "Record on armed tracks (R)", ui::Button::Style::normal }, loop { ui::Icon::loop, "Loop the time selection (L)", ui::Button::Style::normal }, click { ui::Icon::click, "Metronome (K)", ui::Button::Style::normal }, options { ui::Icon::more, "Recording options" }, tap { "Tap", ui::Button::Style::quiet }, beatOne { "Set beat 1", ui::Button::Style::quiet };
     ui::Segments compare { { "Original", "Processed" }, "Compare" }; ui::NumberBox bpm, bar; juce::Rectangle<int> clock, barText, tempoText, info; String time, position; juce::VBlankAttachment frames; void sessionChanged (int) override; void tick();
 };
 } // namespace yosegi

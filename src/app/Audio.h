@@ -32,6 +32,12 @@ public:
 
     void preview (const Source&); void stopPreview() { previewOn = false; } bool previewing() const { return previewOn; }
     std::atomic<bool> metronome { false };
+    /** Clicks for this many frames, one per `beat`, and then starts playback on the next sample. */
+    void countIn (int64 frames, double beat, int beatsInBar) { countBeat = beat; countBar = beatsInBar; counting = frames; } void cancelCount() { counting = 0; }
+    /** Beats left before playback starts, or 0. */
+    int beatsLeft() const { const auto n = counting.load(); return n > 0 ? (int) std::ceil ((double) n / countBeat) : 0; }
+    /** Keeps the loop running while recording, so that each pass can become a take. */
+    std::atomic<bool> loopTakes { false };
     /** One block at the project rate: transport, preview and metronome. The sound card calls this; tests call it without one. */
     void render (float* L, float* R, int n, Engine::Input);
 
@@ -39,7 +45,7 @@ private:
     struct Writer { Take take; int input; bool stereo; std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> out; };
     Plugins& plugins; std::unique_ptr<Engine> eng; std::unique_ptr<Player> play; std::mutex prefetchLock; double projectRate = 48000; std::atomic<double> deviceRate { 48000 }; juce::TimeSliceThread disk { "Yosegi recording" };
     std::vector<Writer> writers; std::atomic<bool> rec { false }; std::atomic<int64> recStart { 0 }; std::atomic<bool> recKnown { false }; std::array<std::atomic<float>, 32> inputPeaks {};
-    std::shared_ptr<const PcmFile> previewFile; std::atomic<bool> previewOn { false }; int64 previewPos = 0; std::atomic<double> bpm { 0 }; std::atomic<int64> beatZero { 0 }; std::atomic<int> beatsPerBar { 4 }; double clickPhase = 1, clickHz = 1000;
+    std::shared_ptr<const PcmFile> previewFile; std::atomic<bool> previewOn { false }; int64 previewPos = 0; std::atomic<double> bpm { 0 }; std::atomic<int64> beatZero { 0 }; std::atomic<int> beatsPerBar { 4 }; double clickPhase = 1, clickHz = 1000; std::atomic<int64> counting { 0 }; std::atomic<double> countBeat { 24000 }; std::atomic<int> countBar { 4 }; void click (float* L, float* R);
     juce::WindowedSincInterpolator resample[2]; std::vector<float> feed[2]; int fed = 0;
 
     void audioDeviceIOCallbackWithContext (const float* const*, int, float* const*, int, int, const juce::AudioIODeviceCallbackContext&) override;
