@@ -7,6 +7,16 @@
 namespace yosegi
 {
 /** The sound card side: playback, monitoring, recording, metronome and previews. */
+/** How the two channels relate: +1 is mono, 0 unrelated, and below 0 parts cancel when played in mono. */
+struct StereoMeter
+{
+    static constexpr int size = 4096; std::vector<float> l = std::vector<float> (size), r = std::vector<float> (size); std::atomic<int64> written { 0 }; std::atomic<float> correlation { 0 }; std::atomic<bool> silent { true };
+    void add (const float* L, const float* R, int n, double sr);
+
+private:
+    double lr = 0, ll = 0, rr = 0;
+};
+
 class Audio : private juce::AudioIODeviceCallback, private juce::Thread
 {
 public:
@@ -31,7 +41,9 @@ public:
     float inputLevel (int channel) const { return channel < (int) inputPeaks.size() ? inputPeaks[(size_t) channel].load() : 0.f; }
 
     void preview (const Source&); void stopPreview() { previewOn = false; } bool previewing() const { return previewOn; }
-    std::atomic<bool> metronome { false };
+    std::atomic<bool> metronome { false }, mono { false };
+    /** Plays this in place of the mix, at the same timeline position, while `on`. */
+    void setReference (const Source*, double gainDb, bool on); StereoMeter stereo; Tap referenceTap;
     /** Clicks for this many frames, one per `beat`, and then starts playback on the next sample. */
     void countIn (int64 frames, double beat, int beatsInBar) { countBeat = beat; countBar = beatsInBar; counting = frames; } void cancelCount() { counting = 0; }
     /** Beats left before playback starts, or 0. */
@@ -45,7 +57,7 @@ private:
     struct Writer { Take take; int input; bool stereo; std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> out; };
     Plugins& plugins; std::unique_ptr<Engine> eng; std::unique_ptr<Player> play; std::mutex prefetchLock; double projectRate = 48000; std::atomic<double> deviceRate { 48000 }; juce::TimeSliceThread disk { "Yosegi recording" };
     std::vector<Writer> writers; std::atomic<bool> rec { false }; std::atomic<int64> recStart { 0 }; std::atomic<bool> recKnown { false }; std::array<std::atomic<float>, 32> inputPeaks {};
-    std::shared_ptr<const PcmFile> previewFile; std::atomic<bool> previewOn { false }; int64 previewPos = 0; std::atomic<double> bpm { 0 }; std::atomic<int64> beatZero { 0 }; std::atomic<int> beatsPerBar { 4 }; double clickPhase = 1, clickHz = 1000; std::atomic<int64> counting { 0 }; std::atomic<double> countBeat { 24000 }; std::atomic<int> countBar { 4 }; void click (float* L, float* R);
+    std::shared_ptr<const PcmFile> previewFile, reference; std::atomic<double> referenceGain { 1 }; std::atomic<bool> referenceOn { false }; Smooth referenceMix { 0 }; std::atomic<bool> previewOn { false }; int64 previewPos = 0; std::atomic<double> bpm { 0 }; std::atomic<int64> beatZero { 0 }; std::atomic<int> beatsPerBar { 4 }; double clickPhase = 1, clickHz = 1000; std::atomic<int64> counting { 0 }; std::atomic<double> countBeat { 24000 }; std::atomic<int> countBar { 4 }; void click (float* L, float* R);
     juce::WindowedSincInterpolator resample[2]; std::vector<float> feed[2]; int fed = 0;
 
     void audioDeviceIOCallbackWithContext (const float* const*, int, float* const*, int, int, const juce::AudioIODeviceCallbackContext&) override;

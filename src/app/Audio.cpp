@@ -25,7 +25,7 @@ void Audio::sync (const Project& p)
     if (p.sampleRate != (int) projectRate)
     {
         auto e = std::make_unique<Engine> (p.sampleRate, &plugins); auto n = std::make_unique<Player> (*e); plugins.closeAll();
-        { const juce::ScopedLock sl (devices.getAudioCallbackLock()); const std::lock_guard g (prefetchLock); n->level = play->level.load(); eng.swap (e); play.swap (n); projectRate = p.sampleRate; fed = 0; previewOn = false; for (auto& r : resample) r.reset(); } n.reset(); e.reset();
+        { const juce::ScopedLock sl (devices.getAudioCallbackLock()); const std::lock_guard g (prefetchLock); n->level = play->level.load(); eng.swap (e); play.swap (n); projectRate = p.sampleRate; fed = 0; previewOn = false; reference.reset(); referenceOn = false; for (auto& r : resample) r.reset(); } n.reset(); e.reset();
     }
     eng->setProject (p); play->setLoop (p.loop && (! rec || loopTakes), p.loopStart, p.loopEnd); play->monitoring = std::any_of (p.tracks.begin(), p.tracks.end(), [] (auto& t) { return t->monitor; }); bpm = p.bpm; beatZero = p.beatOffset; beatsPerBar = p.beatsPerBar;
 }
@@ -54,6 +54,17 @@ std::vector<Audio::Take> Audio::stopRecording()
 
 void Audio::audioDeviceAboutToStart (juce::AudioIODevice* d) { deviceRate = d->getCurrentSampleRate(); fed = 0; for (auto& r : resample) r.reset(); }
 
+void StereoMeter::add (const float* L, const float* R, int n, double sr)
+{
+    const double k = std::exp (-1 / (0.25 * sr)); auto w = written.load();
+    for (int i = 0; i < n; ++i) { const double a = L[i], b = R[i]; lr = a * b + (lr - a * b) * k; ll = a * a + (ll - a * a) * k; rr = b * b + (rr - b * b) * k; l[(size_t) ((w + i) & (size - 1))] = L[i]; r[(size_t) ((w + i) & (size - 1))] = R[i]; }
+    written = w + n; const double e = std::sqrt (ll * rr); silent = ll + rr < 1e-9; correlation = e > 1e-12 ? (float) juce::jlimit (-1.0, 1.0, lr / e) : 0.f;
+}
+void Audio::setReference (const Source* s, double gainDb, bool on)
+{
+    if (s != nullptr) { auto f = PcmFile::open (*s); const juce::ScopedLock sl (devices.getAudioCallbackLock()); reference.swap (f); } referenceGain = dbToGain (gainDb); referenceOn = on && reference;
+}
+
 void Audio::click (float* L, float* R)
 {
     if (clickPhase >= 0.03) return;
@@ -70,6 +81,20 @@ void Audio::render (float* L, float* R, int n, Engine::Input in)
         play->play(); if (m == n) return; const float* shifted[32]; Engine::Input rest { shifted, std::min (in.count, 32) }; for (int c = 0; c < rest.count; ++c) shifted[c] = in.channels[c] + m; render (L + m, R + m, n - m, rest); return;
     }
     const int64 at = std::min (play->heard(), play->outputFrame()); const bool rolling = play->playing(); play->render (L, R, n, in);
+    referenceMix.target = referenceOn && rolling ? 1 : 0;
+    if (reference && (referenceMix.target > 0 || referenceMix.cur > 0))
+    {
+        // The mix keeps running underneath, so switching back and forth stays in time.
+        float a[kBlock], b[kBlock]; const double g = referenceGain;
+        for (int i = 0; i < n; i += kBlock)
+        {
+            const int m = std::min (kBlock, n - i); reference->read ((at + i) % std::max<int64> (1, reference->frames), m, a, b); const double d = referenceMix.step (m, projectRate, 0.01); double k = referenceMix.cur;
+            for (int j = 0; j < m; ++j) { k += d; a[j] = (float) (a[j] * g); b[j] = (float) (b[j] * g); L[i + j] += (float) ((a[j] - L[i + j]) * k); R[i + j] += (float) ((b[j] - R[i + j]) * k); } referenceMix.finish (d, k); referenceTap.add (a, b, m);
+        }
+    }
+    else referenceMix.cur = 0;
+    if (mono) for (int i = 0; i < n; ++i) L[i] = R[i] = (L[i] + R[i]) * 0.5f;
+    stereo.add (L, R, n, projectRate);
     if (previewOn && previewFile) { float a[256], b[256]; for (int i = 0; i < n; i += 256) { const int m = std::min (256, n - i); previewFile->read (previewPos, m, a, b); for (int k = 0; k < m; ++k) { L[i + k] += a[k]; R[i + k] += b[k]; } previewPos += m; } if (previewPos >= previewFile->frames) previewOn = false; }
     if (const double t = bpm; metronome && rolling && t > 0)
     {
