@@ -148,6 +148,7 @@ export const editEffect = (target: string, id: string, fn: (e: Effect) => void, 
 export const addEffect = (target: string, type: EffectType): void => edit((p) => { chainOf(p, target)?.push(newEffect(type)); });
 export const removeEffect = (target: string, id: string): void => edit((p) => { const c = chainOf(p, target); const i = c?.findIndex((e) => e.id === id) ?? -1; if (i >= 0) c!.splice(i, 1); });
 export const moveEffect = (target: string, id: string, to: number): void => edit((p) => { const c = chainOf(p, target); if (!c) return; const i = c.findIndex((e) => e.id === id); if (i < 0) return; const [e] = c.splice(i, 1); c.splice(Math.max(0, Math.min(c.length, to)), 0, e); });
+export const bypassAll = (target: string, bypass: boolean): void => edit((p) => { chainOf(p, target)?.forEach((e) => { e.bypass = bypass; }); });
 export const loadChain = (target: string, fx: Effect[]): void => { const copy = cloneEffects(JSON.parse(JSON.stringify(fx)) as Effect[]); edit((p) => { const c = chainOf(p, target); if (c) c.splice(0, c.length, ...copy); }); };
 
 /** Learns the noise floor from the time selection, or from the quietest moments of the track. */
