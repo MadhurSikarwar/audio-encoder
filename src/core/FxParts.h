@@ -9,4 +9,8 @@ std::unique_ptr<Processor> makeDeclip (double sr);
 std::unique_ptr<Processor> makePitch (double sr);
 std::unique_ptr<Processor> makeRoom (double sr);
 std::unique_ptr<Processor> makeAmp (double sr);
+std::unique_ptr<Processor> makeSynth (double sr);
+std::unique_ptr<Processor> makeSampler (double sr);
+/** The sound of a sampler in memory, shared between all that use it. */
+std::shared_ptr<const std::vector<float>> sampleFor (const Source&);
 } // namespace yosegi

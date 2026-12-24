@@ -1,0 +1,41 @@
+#include "Helpers.h"
+#include "core/Edit.h"
+#include "core/Midi.h"
+
+using namespace yosegi;
+using namespace yosegi::test;
+
+static Track notesOn (std::vector<Note> notes, Effect e, int64 length = SR * 4) { auto t = makeTrack ("keys", 0, Track::Kind::instrument); t.effects = { std::move (e) }; Clip c; c.id = newId(); c.midi = true; c.length = length; c.notes = std::move (notes); t.clips = { c }; return t; }
+static double pitchNear (const Audio& a, int64 from, double hz) { double best = 0, top = -999; for (double c = -60; c <= 60; c += 2) { const double f = hz * std::pow (2, c / 1200), v = a.toneDb (f, from, from + SR / 2); if (v > top) { top = v; best = f; } } return 1200 * std::log2 (best / hz); }
+
+TEST ("every built-in sound plays in tune, starts on time and ends")
+{
+    for (int k = 0; k < 8; ++k)
+    {
+        Project p; p.add (notesOn ({ { SR / 2, SR, k == 7 ? 38 : 57, 100 } }, makeEffect (FxType::synth, { { "sound", k } }))); const auto a = bounce (p, 0, SR * 4); CHECK (a.level (0, SR / 2 - 10) < -200); int64 first = 0; while (first < a.frames() && std::abs (a.at (first)) < 1e-4) ++first; CHECK (first >= SR / 2 && first < SR / 2 + SR / 100);
+        const double l = a.level (SR * 6 / 10, SR * (k == 7 ? 7 : 9) / 10); yosegi::test::check (l > -40 && l < -8, "level", __FILE__, __LINE__, std::to_string (k) + ": " + std::to_string (l)); if (k < 7) yosegi::test::check (std::abs (pitchNear (a, SR * 7 / 10, 220)) <= 8, "in tune", __FILE__, __LINE__, std::to_string (k) + ": " + std::to_string (pitchNear (a, SR * 7 / 10, 220))); CHECK (a.level (SR * 7 / 2, SR * 4) < -70);
+    }
+}
+TEST ("notes play inside their clip only, and carry on when playback starts in the middle")
+{
+    auto t = notesOn ({ { 0, SR, 69, 100 }, { SR * 2, SR, 69, 100 } }, makeEffect (FxType::synth, { { "sound", 1 }, { "release", 10 } })); auto& c = t.clips[0]; c.start = SR; c.offset = SR * 3 / 2; c.length = SR; Project p; p.add (t); auto a = bounce (p, 0, SR * 4); CHECK (a.level (0, SR * 3 / 2 - 100) < -200); CHECK (a.level (SR * 3 / 2 + 2400, SR * 2 - 100) > -40); CHECK (a.level (SR * 2 + 4800, SR * 4) < -100);
+    // Starting halfway through a long note still sounds it: the render below begins two seconds before its range at most.
+    Project q; q.add (notesOn ({ { 0, SR * 9, 69, 100 } }, makeEffect (FxType::synth, { { "sound", 1 } }), SR * 10)); CHECK (bounce (q, SR * 6, SR * 7).level (0, SR) > -40); CHECK (bounce (q, SR * 6, SR * 7, "master", true).level (0, SR) > -40); // comparing with the original does not silence instruments
+}
+TEST ("the pedal holds notes, the wheel bends them, and a sampler transposes")
+{
+    auto t = notesOn ({ { 0, SR / 10, 69, 100 } }, makeEffect (FxType::synth, { { "sound", 1 }, { "release", 10 } })); t.clips[0].controls = { { 0, 0xb0, 64, 127 }, { SR * 2, 0xb0, 64, 0 }, { SR, 0xe0, 127, 127 } }; Project p; p.add (t); const auto a = bounce (p, 0, SR * 4); CHECK (a.level (SR / 2, SR) > -40); CHECK (a.level (SR * 2 + 4800, SR * 3) < -100); CHECK (a.toneDb (493.9, SR * 5 / 4, SR * 7 / 4) > a.toneDb (440, SR * 5 / 4, SR * 7 / 4) + 20);
+    auto e = makeEffect (FxType::sampler, { { "touch", 0 } }); e.impulse = makeSource (SR * 2, 1, tone (300, 0.5)); Project q; q.add (notesOn ({ { 0, SR, 60, 100 }, { SR * 2, SR / 2, 72, 100 } }, e)); const auto b = bounce (q, 0, SR * 4); CHECK_NEAR (b.toneDb (300, 4800, SR - 4800), gainToDb (0.5), 0.1); CHECK_NEAR (b.toneDb (600, SR * 2 + 2400, SR * 2 + SR / 2 - 2400), gainToDb (0.5), 0.3);
+}
+TEST ("quantising, tempo changes and MIDI files keep notes on their beats")
+{
+    Project p; p.bpm = 120; auto t = notesOn ({ { SR / 2 + 700, 5000, 60, 90 }, { SR - 900, 5000, 64, 80 } }, makeEffect (FxType::synth)); quantise (t.clips[0], { 0, 1 }, TempoMap (p), 0.5, 1); CHECK (t.clips[0].notes[0].start == SR / 2 && t.clips[0].notes[1].start == SR); const auto id = p.add (t).id;
+    const TempoMap was (p); p.bpm = 60; p.tempos = { { SR * 4, 120, 4 } }; followTempo (p, was); const auto& c = p.track (id)->clips[0]; CHECK (c.notes[0].start == SR && c.notes[1].start == SR * 2 && c.notes[0].length == 10000); CHECK (c.length == SR * 4 + SR * 2);
+    const auto f = tempDir().getChildFile ("song.mid"); p.edit (id)->clips[0].controls = { { SR, 0xb0, 64, 127 } }; writeMidi (p, f); Project q; const auto tracks = readMidi (f, q); CHECK (tracks.size() == 1 && tracks[0].name == "keys"); CHECK_NEAR (q.bpm, 60, 0.01); CHECK (q.tempos.size() == 1 && std::abs (q.tempos[0].frame - SR * 4) < 3); const auto& n = tracks[0].clip.notes; CHECK (n.size() == 2 && std::abs (n[0].start - SR) < 60 && n[0].pitch == 60 && n[0].velocity == 90 && std::abs (n[1].start - SR * 2) < 60); CHECK (tracks[0].clip.controls.size() == 1);
+    const auto back = projectFrom (juce::JSON::parse (juce::JSON::toString (toVar (p)))); CHECK (back.track (id)->clips[0].notes == p.track (id)->clips[0].notes && back.track (id)->clips[0].controls == p.track (id)->clips[0].controls && back.track (id)->kind == Track::Kind::instrument);
+}
+TEST ("recorded notes go into the clip that is there, or a new one of whole bars")
+{
+    Project p; p.bpm = 120; const auto id = p.add (makeTrack ("keys", 0, Track::Kind::instrument)).id; const auto a = placeMidi (p, id, { { SR * 5 / 2, 0x90, 60, 100 }, { SR * 3, 0x80, 60, 0 }, { SR * 7 / 2, 0x90, 64, 70 } }, SR * 5 / 2, SR * 15 / 4); const auto* c = p.clip (a).second; CHECK (c != nullptr); CHECK (c->start == SR * 2 && c->length == SR * 2); CHECK (c->notes.size() == 2 && c->notes[0].start == SR / 2 && c->notes[0].length == SR / 2 && c->notes[1].length == SR / 4);
+    const auto b = placeMidi (p, id, { { SR * 3, 0x90, 67, 100 }, { SR * 3 + 100, 0x80, 67, 0 } }, SR * 2, SR * 4); CHECK (a == b && p.track (id)->clips.size() == 1 && p.clip (a).second->notes.size() == 3);
+}

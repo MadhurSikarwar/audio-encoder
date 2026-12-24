@@ -15,6 +15,7 @@ static Colour family (FxType t)
         case FxType::compressor: case FxType::multiband: case FxType::limiter: case FxType::gate: case FxType::deesser: case FxType::transient: return Colour (woodColour (5));
         case FxType::reverb: case FxType::room: case FxType::delay: case FxType::chorus: case FxType::width: return Colour (woodColour (0));
         case FxType::hum: case FxType::denoise: case FxType::declick: case FxType::declip: case FxType::pitch: case FxType::gain: return Colour (woodColour (4));
+        case FxType::synth: case FxType::sampler: return Colour (woodColour (2));
         case FxType::plugin: break;
     }
     return Colour (woodColour (3));
