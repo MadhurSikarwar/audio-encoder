@@ -57,7 +57,7 @@ void Session::restore (Project p, const File& f, bool unsaved)
 }
 
 /* ---------- recovery ---------- */
-File Session::autosaveFile (const String& id) const { return Folders::home().getChildFile ("autosave").getChildFile (id + ".json"); }
+File Session::autosaveFile (const String& id) const { const auto d = Folders::home().getChildFile ("autosave"); d.createDirectory(); return d.getChildFile (id + ".json"); }
 void Session::clearAutosave() { autosaveFile (current->id).deleteFile(); autosaved = current; }
 std::vector<Autosaved> Session::autosaves() const
 {
