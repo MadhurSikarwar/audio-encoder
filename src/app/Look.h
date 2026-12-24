@@ -81,7 +81,7 @@ public:
     /** For values that are expensive to apply: called once when the control is let go. */
     std::function<void (double)> onCommit;
     void resized() override; void paint (juce::Graphics&) override;
-    Control slider { Control::Kind::bar }; NumberBox box; int labelWidth = 92;
+    Control slider { Control::Kind::bar }; NumberBox box; int labelWidth = 92, boxWidth = 76;
     /** Marks a value that a curve moves. */
     void setAutomated (bool on) { if (automated != on) { automated = on; repaint(); } }
     void mouseDown (const juce::MouseEvent& e) override { if (e.mods.isPopupMenu() && slider.onMenu) slider.onMenu(); }

@@ -99,7 +99,7 @@ ParamRow::ParamRow (const String& n, double min, double max, double def, double 
     slider.onEdit = [this] (double v, const String& k) { box.setValue (v); if (onCommit) { if (! slider.isMouseButtonDown()) onCommit (v); } else if (onEdit) onEdit (v, k); };
     slider.onDragEnd = [this] { if (onCommit) onCommit (slider.getValue()); }; box.onValue = [this] (double v) { slider.setValue (v, dontSendNotification); if (onCommit) onCommit (v); else if (onEdit) onEdit (v, "typed" + name); };
 }
-void ParamRow::resized() { auto r = getLocalBounds(); r.removeFromLeft (labelWidth); box.setBounds (r.removeFromRight (76).withSizeKeepingCentre (76, 20)); slider.setBounds (r.withTrimmedRight (8)); }
+void ParamRow::resized() { auto r = getLocalBounds(); r.removeFromLeft (labelWidth); box.setBounds (r.removeFromRight (boxWidth).withSizeKeepingCentre (boxWidth, 20)); slider.setBounds (r.withTrimmedRight (8)); }
 void ParamRow::paint (Graphics& g) { auto r = getLocalBounds().removeFromLeft (labelWidth - 4); if (automated) { g.setColour (col::brass); g.fillPath (hexagon ({ 4.f, (float) getHeight() / 2 }, 4)); r.removeFromLeft (12); } g.setColour (automated ? col::brass : col::dim); g.setFont (type()); g.drawText (name, r, Justification::centredLeft, true); }
 
 Segments::Segments (const StringArray& labels, const String& name)
