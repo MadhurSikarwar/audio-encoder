@@ -2,7 +2,7 @@
 #include "Dsp.h"
 #include "Spectral.h"
 
-namespace sg
+namespace yosegi
 {
 void parallel (int64 count, const std::function<void (int64, int64)>& work)
 {
@@ -131,4 +131,4 @@ void stretchTime (const PcmFile& x, double speed, int rate, int64 outFrames, con
         if ((m & 31) == 0) job.update (0.4 + 0.6 * juce::jlimit (0.0, 1.0, (double) ready / (double) outFrames), "Changing speed");
     }
 }
-} // namespace sg
+} // namespace yosegi

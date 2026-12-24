@@ -3,7 +3,7 @@
 #include "Loudness.h"
 #include "Pcm.h"
 
-namespace sg
+namespace yosegi
 {
 /** Creates hosted plugins. Called on the message thread only. */
 struct PluginFactory
@@ -77,4 +77,4 @@ private:
     void collect(); void takePlan(); void run (NodePlan&, int64 pos, int n, bool rolling, bool dry, Input);
     std::shared_ptr<DelayLine> delayFor (const String& key, int length, std::map<String, std::shared_ptr<DelayLine>>& keep);
 };
-} // namespace sg
+} // namespace yosegi

@@ -1,7 +1,7 @@
 #include "Mixer.h"
 #include "Timeline.h"
 
-namespace sg
+namespace yosegi
 {
 using namespace ui; using juce::Graphics; using juce::Colour; using juce::Rectangle; using Just = juce::Justification;
 
@@ -108,4 +108,4 @@ void Transport::paint (Graphics& g)
     g.fillAll (col::raised); g.setColour (col::edge); g.fillRect (0, getHeight() - 1, getWidth(), 1); g.setColour (s.audio.recording() ? col::red : col::skin); g.setFont (type (23, medium)); g.drawText (time, clock, Just::centredLeft); g.setColour (col::dim); g.setFont (type (15)); g.drawText (position, barText, Just::centredLeft); g.setFont (type()); g.drawText ("Tempo", tempoText, Just::centredLeft);
     const auto& p = s.project(); String t = String (p.sampleRate / 1000.0, p.sampleRate % 1000 ? 1 : 0) + " kHz"; if (s.range) t = timeText (s.range->start, p.sampleRate) + " to " + timeText (s.range->end, p.sampleRate) + ", " + String ((double) (s.range->end - s.range->start) / p.sampleRate, 3) + " s    " + t; g.drawText (t, info, Just::centredRight, true);
 }
-} // namespace sg
+} // namespace yosegi

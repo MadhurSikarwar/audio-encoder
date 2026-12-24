@@ -1,7 +1,7 @@
 #include "Encode.h"
 #include <random>
 
-namespace sg
+namespace yosegi
 {
 const std::vector<FormatSpec>& formats()
 {
@@ -84,4 +84,4 @@ Encoded encode (const Source& src, int rate, const ExportSettings& s, const juce
     runTool (a, job, progressOf (0.4, 0.98, secs, "Encoding")); if (! part.moveFileTo (out)) throw std::runtime_error (("Could not write " + out.getFullPathName() + ". It may be open in another program.").toStdString());
     r.file = out; r.bytes = out.getSize(); r.info = probe (out).info; return r;
 }
-} // namespace sg
+} // namespace yosegi

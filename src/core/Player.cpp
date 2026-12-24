@@ -1,6 +1,6 @@
 #include "Player.h"
 
-namespace sg
+namespace yosegi
 {
 void Player::render (float* L, float* R, int n, Engine::Input in)
 {
@@ -29,4 +29,4 @@ void Player::render (float* L, float* R, int n, Engine::Input in)
         at += m;
     }
 }
-} // namespace sg
+} // namespace yosegi

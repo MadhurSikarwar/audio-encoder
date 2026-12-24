@@ -4,7 +4,7 @@
 #include <iostream>
 
 /** Minimal test registry: TEST ("name") { CHECK (...); } */
-namespace sg::test
+namespace yosegi::test
 {
 struct Case { const char* name; void (*run)(); };
 inline std::vector<Case>& cases() { static std::vector<Case> c; return c; }
@@ -30,10 +30,10 @@ inline int runAll (const juce::String& filter)
     std::cout << run - bad << " passed, " << bad << " failed" << std::endl;
     return bad ? 1 : 0;
 }
-} // namespace sg::test
+} // namespace yosegi::test
 
 #define SG_CAT2(a, b) a##b
 #define SG_CAT(a, b) SG_CAT2 (a, b)
-#define TEST(name) static void SG_CAT (test_, __LINE__)(); static sg::test::Add SG_CAT (add_, __LINE__) (name, SG_CAT (test_, __LINE__)); static void SG_CAT (test_, __LINE__)()
-#define CHECK(x) sg::test::check ((x), #x, __FILE__, __LINE__)
-#define CHECK_NEAR(a, b, tol) do { const double va = (a), vb = (b); sg::test::check (std::abs (va - vb) <= (tol), #a " ~ " #b, __FILE__, __LINE__, std::to_string (va) + " vs " + std::to_string (vb)); } while (0)
+#define TEST(name) static void SG_CAT (test_, __LINE__)(); static yosegi::test::Add SG_CAT (add_, __LINE__) (name, SG_CAT (test_, __LINE__)); static void SG_CAT (test_, __LINE__)()
+#define CHECK(x) yosegi::test::check ((x), #x, __FILE__, __LINE__)
+#define CHECK_NEAR(a, b, tol) do { const double va = (a), vb = (b); yosegi::test::check (std::abs (va - vb) <= (tol), #a " ~ " #b, __FILE__, __LINE__, std::to_string (va) + " vs " + std::to_string (vb)); } while (0)

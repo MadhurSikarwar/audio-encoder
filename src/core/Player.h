@@ -1,7 +1,7 @@
 #pragma once
 #include "Engine.h"
 
-namespace sg
+namespace yosegi
 {
 /** Transport on top of the engine: play, stop, seek and loop without clicks. render runs on the audio thread, the rest anywhere. */
 class Player
@@ -27,4 +27,4 @@ public:
 private:
     std::atomic<bool> wantPlay { false }, loop { false }; std::atomic<int64> target { -1 }, position { 0 }, loopStart { 0 }, loopEnd { 0 }, pos { 0 }; float fade = 0; bool rolling = false;
 };
-} // namespace sg
+} // namespace yosegi

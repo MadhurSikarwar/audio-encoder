@@ -1,10 +1,10 @@
 #include "Audio.h"
 
-namespace sg
+namespace yosegi
 {
 static juce::File setupFile() { return Folders::home().getChildFile ("audio.xml"); }
 
-Audio::Audio (Plugins& p) : Thread ("Sangam read-ahead"), plugins (p), eng (std::make_unique<Engine> (48000, &p)), play (std::make_unique<Player> (*eng)) { for (auto& f : feed) f.resize (1 << 16); disk.startThread(); startThread(); }
+Audio::Audio (Plugins& p) : Thread ("Yosegi read-ahead"), plugins (p), eng (std::make_unique<Engine> (48000, &p)), play (std::make_unique<Player> (*eng)) { for (auto& f : feed) f.resize (1 << 16); disk.startThread(); startThread(); }
 Audio::~Audio() { stopRecording(); devices.removeAudioCallback (this); devices.closeAudioDevice(); stopThread (2000); disk.stopThread (2000); }
 
 String Audio::open()
@@ -88,4 +88,4 @@ void Audio::run()
 {
     while (! threadShouldExit()) { { const std::lock_guard g (prefetchLock); const auto ahead = (int64) (projectRate * 3); const int64 pos = play->playing() ? play->rendering() : play->heard(); eng->prefetch (pos, ahead); } wait (120); }
 }
-} // namespace sg
+} // namespace yosegi

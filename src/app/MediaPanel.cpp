@@ -1,7 +1,7 @@
 #include "MediaPanel.h"
 #include "Timeline.h"
 
-namespace sg
+namespace yosegi
 {
 using namespace ui; using juce::Graphics; using Just = juce::Justification;
 
@@ -33,4 +33,4 @@ void MediaPanel::listBoxItemClicked (int i, const juce::MouseEvent& e)
 }
 void MediaPanel::listBoxItemDoubleClicked (int i, const juce::MouseEvent& e) { if (auto* m = at (i); m && e.x > 48) s.place (m->id, s.audio.heard()); }
 void MediaPanel::returnKeyPressed (int i) { if (auto* m = at (i)) s.place (m->id, s.audio.heard()); }
-} // namespace sg
+} // namespace yosegi

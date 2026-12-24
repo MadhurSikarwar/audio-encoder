@@ -1,7 +1,7 @@
 #pragma once
 #include "Media.h"
 
-namespace sg
+namespace yosegi
 {
 enum class Window { hann, hamming, blackman, blackmanHarris, kaiser, rectangular };
 std::vector<float> makeWindow (Window, int n);
@@ -26,4 +26,4 @@ struct Recipe { double speed = 1, semitones = 0; bool keepPitch = true, reversed
 std::pair<Source, Source> renderRecipe (const Source&, int rate, const Recipe&, const Job&);
 /** High-quality resampling by any ratio: output frame i reads input at i * step. */
 void resample (const PcmFile&, double step, int64 outFrames, const std::function<void (const float*, int64)>& write, const Job&);
-} // namespace sg
+} // namespace yosegi

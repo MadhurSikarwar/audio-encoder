@@ -3,12 +3,12 @@
 #include "core/Engine.h"
 #include "core/Render.h"
 
-namespace sg::test
+namespace yosegi::test
 {
 constexpr int SR = 48000;
 using Fn = std::function<float (int64 i, int channel)>;
 
-inline juce::File tempDir() { static const auto d = [] { auto f = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("sangam-tests-" + String (juce::Time::getHighResolutionTicks())); f.createDirectory(); std::atexit ([] { tempDir().deleteRecursively(); }); return f; }(); return d; }
+inline juce::File tempDir() { static const auto d = [] { auto f = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("yosegi-tests-" + String (juce::Time::getHighResolutionTicks())); f.createDirectory(); std::atexit ([] { tempDir().deleteRecursively(); }); return f; }(); return d; }
 inline Source makeSource (int64 frames, int channels, const Fn& f)
 {
     static int n = 0; const auto file = tempDir().getChildFile ("src" + String (n++) + ".f32"); PcmWriter w (file); std::vector<float> x; x.reserve ((size_t) (frames * channels));
@@ -41,4 +41,4 @@ inline Audio bounce (const Project& p, int64 start, int64 end, const String& tar
 }
 /** Runs one effect over a source, latency removed. */
 inline Audio through (const Effect& e, const Source& s) { Project p; auto t = trackOf (s); t.effects = { e }; p.add (std::move (t)); return bounce (p, 0, s.frames); }
-} // namespace sg::test
+} // namespace yosegi::test

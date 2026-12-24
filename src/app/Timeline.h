@@ -2,7 +2,7 @@
 #include "Look.h"
 #include "Session.h"
 
-namespace sg
+namespace yosegi
 {
 /** Adds an entry to a menu. */
 void item (juce::PopupMenu&, const String& label, std::function<void()> action, bool enabled = true, const String& key = {}, bool ticked = false, bool danger = false);
@@ -58,4 +58,4 @@ private:
     Session& s; Playhead playhead { *this }; Heads heads; Empty empty; juce::OwnedArray<TrackHead> rows; juce::ScrollBar across { false }; ui::Button addTrack { ui::Icon::plus, "Add track or bus" }; juce::VBlankAttachment frames; int meterTick = 0;
     void sessionChanged (int) override; void scrollBarMoved (juce::ScrollBar*, double) override; void layoutHeads(); void tick();
 };
-} // namespace sg
+} // namespace yosegi

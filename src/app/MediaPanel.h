@@ -1,7 +1,7 @@
 #pragma once
 #include "Session.h"
 
-namespace sg
+namespace yosegi
 {
 /** Imported files with their stems underneath. */
 class MediaPanel : public juce::Component, public juce::FileDragAndDropTarget, private juce::ListBoxModel, private Session::Listener
@@ -14,4 +14,4 @@ private:
     Session& s; ui::Button import { "Import" }; juce::ListBox list { "Media" }; std::vector<String> rows; bool over = false;
     int getNumRows() override { return (int) rows.size(); } void paintListBoxItem (int, juce::Graphics&, int, int, bool) override; void listBoxItemClicked (int, const juce::MouseEvent&) override; void listBoxItemDoubleClicked (int, const juce::MouseEvent&) override; void returnKeyPressed (int) override; var getDragSourceDescription (const juce::SparseSet<int>&) override; String getNameForRow (int) override; void sessionChanged (int) override; const Media* at (int) const;
 };
-} // namespace sg
+} // namespace yosegi

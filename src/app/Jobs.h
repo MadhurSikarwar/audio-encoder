@@ -2,7 +2,7 @@
 #include "core/Media.h"
 #include <juce_events/juce_events.h>
 
-namespace sg
+namespace yosegi
 {
 /** Runs long work off the message thread, with progress and cancellation, and reports back on the message thread. */
 class Jobs
@@ -44,4 +44,4 @@ private:
     int last = 0; std::shared_ptr<int> alive = std::make_shared<int> (0);
     juce::ThreadPool lightPool { juce::ThreadPoolOptions{}.withNumberOfThreads (4) }, heavyPool { juce::ThreadPoolOptions{}.withNumberOfThreads (1) };
 };
-} // namespace sg
+} // namespace yosegi

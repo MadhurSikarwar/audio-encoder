@@ -2,7 +2,7 @@
 #include "Juce.h"
 
 /** Small DSP building blocks. Nothing here allocates while processing. */
-namespace sg
+namespace yosegi
 {
 using juce::int64;
 using juce::String;
@@ -154,4 +154,4 @@ private:
         return t;
     }
 };
-} // namespace sg
+} // namespace yosegi

@@ -2,7 +2,7 @@
 #include "Look.h"
 #include "core/Engine.h"
 
-namespace sg
+namespace yosegi
 {
 /** Running spectrum of a tap point in dBFS, with slow decay and a slower peak trace, drawn over a logarithmic axis. */
 class LiveSpectrum
@@ -15,4 +15,4 @@ public:
 private:
     static constexpr int N = 4096; FFT fft { N }; std::vector<float> buf = std::vector<float> (N), re = buf, im = buf, level = std::vector<float> (N / 2, -120.f), peak = level; int64 seen = -1;
 };
-} // namespace sg
+} // namespace yosegi

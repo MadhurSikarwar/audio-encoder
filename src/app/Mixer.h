@@ -2,7 +2,7 @@
 #include "Session.h"
 #include "Spectrum.h"
 
-namespace sg
+namespace yosegi
 {
 /** Peak bars with an RMS core, a held peak, and a clip light that stays on until clicked. */
 class LevelMeter : public juce::Component, public juce::SettableTooltipClient
@@ -52,4 +52,4 @@ private:
     Session& s; ui::Button start { ui::Icon::start, "Go to start (Home)", ui::Button::Style::normal }, playButton { ui::Icon::play, "Play or pause (Space)", ui::Button::Style::normal }, record { ui::Icon::record, "Record on armed tracks (R)", ui::Button::Style::normal }, loop { ui::Icon::loop, "Loop the time selection (L)", ui::Button::Style::normal }, click { ui::Icon::click, "Metronome (K)", ui::Button::Style::normal }, tap { "Tap", ui::Button::Style::quiet }, beatOne { "Set beat 1", ui::Button::Style::quiet };
     ui::Segments compare { { "Original", "Processed" }, "Compare" }; ui::NumberBox bpm, bar; juce::Rectangle<int> clock, barText, tempoText, info; String time, position; juce::VBlankAttachment frames; void sessionChanged (int) override; void tick();
 };
-} // namespace sg
+} // namespace yosegi

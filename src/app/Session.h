@@ -7,7 +7,7 @@
 #include "core/Spectral.h"
 #include <set>
 
-namespace sg
+namespace yosegi
 {
 /** What a listener is told has changed. */
 enum Change : int { projectChange = 1, selectionChange = 2, viewChange = 4, spectroChange = 8, jobsChange = 16, playChange = 32, toolChange = 64, noticeChange = 128, saveChange = 256, everything = 0xffff };
@@ -83,4 +83,4 @@ private:
     std::map<String, Recipe> wanted; std::map<String, std::shared_ptr<const Peaks>> peakCache; std::set<String> peakPending; struct Copied { Clip clip; String track; }; std::vector<Copied> clipboard; int64 clipboardStart = 0;
     void timerCallback() override; void publish (int extra = 0); void replace (Project, const juce::File&, bool asUnsaved); void restore (Project, const juce::File& path, bool asUnsaved); Project withPluginState() const; void finishRecording(); void remember (const juce::File&); juce::File autosaveFile (const String& id) const; static juce::File presetFile (const char* kind);
 };
-} // namespace sg
+} // namespace yosegi

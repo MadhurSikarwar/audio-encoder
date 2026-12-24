@@ -2,7 +2,7 @@
 #include "Dsp.h"
 #include "Stretch.h"
 
-namespace sg
+namespace yosegi
 {
 const char* windowLabel (Window w) { static const char* n[] { "Hann", "Hamming", "Blackman", "Blackman-Harris", "Kaiser", "Rectangular" }; return n[(int) w]; }
 std::vector<float> makeWindow (Window w, int n)
@@ -127,4 +127,4 @@ std::pair<Source, Source> renderRecipe (const Source& media, int rate, const Rec
     }
     const bool same = wet == base; const auto dry = stretch (base, rate, r.speed, r.semitones, r.keepPitch, job); return { same ? dry : stretch (wet, rate, r.speed, r.semitones, r.keepPitch, job), dry };
 }
-} // namespace sg
+} // namespace yosegi

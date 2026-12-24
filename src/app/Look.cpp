@@ -1,7 +1,7 @@
 #include "Look.h"
 #include <BinaryData.h>
 
-namespace sg::ui
+namespace yosegi::ui
 {
 using namespace juce;
 
@@ -171,4 +171,4 @@ void Look::drawLabel (Graphics& g, Label& l)
     if (l.isBeingEdited()) return; g.setColour (l.findColour (Label::textColourId).withMultipliedAlpha (l.isEnabled() ? 1.f : 0.5f)); g.setFont (l.getFont()); g.drawText (l.getText(), l.getBorderSize().subtractedFrom (l.getLocalBounds()), l.getJustificationType(), true);
 }
 void Look::drawButtonBackground (Graphics& g, juce::Button& b, const Colour&, bool over, bool down) { const auto r = b.getLocalBounds().toFloat().reduced (0.5f); g.setColour (down ? col::well : over ? col::hover : col::raised); g.fillRoundedRectangle (r, 2); g.setColour (b.hasKeyboardFocus (false) ? col::brass : col::line); g.drawRoundedRectangle (r, 2, 1); }
-} // namespace sg::ui
+} // namespace yosegi::ui

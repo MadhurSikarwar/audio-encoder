@@ -1,4 +1,4 @@
-"""Splits a song into stems with Demucs. Sangam starts this as a background program; there is no server and no network use.
+"""Splits a song into stems with Demucs. Yosegi starts this as a background program; there is no server and no network use.
 
 Usage: separate.py INPUT.f32 CHANNELS RATE MODEL DEVICE PASSES OUT_FOLDER
 Prints progress as lines of @{json}. Audio is interleaved float32.

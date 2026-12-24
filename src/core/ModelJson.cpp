@@ -1,6 +1,6 @@
 #include "Model.h"
 
-namespace sg
+namespace yosegi
 {
 namespace
 {
@@ -124,14 +124,14 @@ ExportSettings exportFrom (const var& v)
 
 var toVar (const Project& p)
 {
-    return Obj() ("app", "Sangam") ("version", 1) ("id", p.id) ("name", p.name) ("sampleRate", p.sampleRate) ("media", list (p.media, [] (auto& m) { return toVar (m.second); })) ("tracks", list (p.tracks, [] (auto& t) { return toVar (*t); })) ("master", toVar (*p.master))
+    return Obj() ("app", "Yosegi") ("version", 1) ("id", p.id) ("name", p.name) ("sampleRate", p.sampleRate) ("media", list (p.media, [] (auto& m) { return toVar (m.second); })) ("tracks", list (p.tracks, [] (auto& t) { return toVar (*t); })) ("master", toVar (*p.master))
         ("markers", list (p.markers, [] (auto& m) -> var { return Obj() ("id", m.id) ("label", m.label) ("frame", m.frame) ("kind", (int) m.kind); })) ("loopStart", p.loopStart) ("loopEnd", p.loopEnd) ("loop", p.loop) ("bpm", p.bpm) ("beatOffset", p.beatOffset) ("beatsPerBar", p.beatsPerBar) ("export", toVar (p.exporting));
 }
 
 Project projectFrom (const var& v)
 {
-    if (v["app"].toString() != "Sangam") throw std::runtime_error ("This is not a Sangam project");
-    if ((int) v["version"] > 1) throw std::runtime_error ("This project was made with a newer version of Sangam");
+    if (v["app"].toString() != "Yosegi") throw std::runtime_error ("This is not a Yosegi project");
+    if ((int) v["version"] > 1) throw std::runtime_error ("This project was made with a newer version of Yosegi");
     Project p; p.id = v["id"].toString(); p.name = v["name"].toString(); p.sampleRate = juce::jlimit (8000, 384000, (int) num (v, "sampleRate", 48000));
     if (auto* a = v["media"].getArray()) for (auto& m : *a) { auto x = media (m); p.media[x.id] = x; }
     if (auto* a = v["tracks"].getArray()) for (auto& t : *a) p.add (track (t));
@@ -147,4 +147,4 @@ Project projectFrom (const var& v)
     p.loopStart = frames (v, "loopStart"); p.loopEnd = frames (v, "loopEnd"); p.loop = flag (v, "loop") && p.loopEnd > p.loopStart; p.bpm = juce::jlimit (0.0, 999.0, num (v, "bpm", 0)); p.beatOffset = (int64) v["beatOffset"]; p.beatsPerBar = juce::jlimit (1, 32, (int) num (v, "beatsPerBar", 4)); p.exporting = exportFrom (v["export"]);
     return p;
 }
-} // namespace sg
+} // namespace yosegi

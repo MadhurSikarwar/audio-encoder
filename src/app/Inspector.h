@@ -1,7 +1,7 @@
 #pragma once
 #include "EqGraph.h"
 
-namespace sg
+namespace yosegi
 {
 /** Right-hand panel: effects of the selected strip, track properties and clip properties. */
 class Inspector : public juce::Component, private Session::Listener
@@ -15,4 +15,4 @@ private:
     Session& s; juce::OwnedArray<ui::Button> tabs; juce::Viewport view; std::unique_ptr<Page> page; int tab = 0; String shown; juce::VBlankAttachment frames; ui::Button bypass { "Bypass all", ui::Button::Style::quiet }, presets { "Presets" }, add { "Add effect" };
     void sessionChanged (int) override; void rebuild(); void layoutPage(); void presetMenu(); void addMenu();
 };
-} // namespace sg
+} // namespace yosegi

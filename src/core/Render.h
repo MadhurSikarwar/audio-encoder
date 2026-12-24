@@ -1,7 +1,7 @@
 #pragma once
 #include "Engine.h"
 
-namespace sg
+namespace yosegi
 {
 /** Runs the mix graph faster than real time. Create it on the message thread, then run it anywhere. */
 class Render
@@ -31,4 +31,4 @@ private:
 
 /** Bounces to a PCM file, optionally at a loudness target. Returns what the file measures. */
 LoudnessReport bounceToFile (Render&, int64 start, int64 end, const juce::File& out, std::optional<std::pair<double, double>> lufsAndCeiling, const Render::Hooks& = {});
-} // namespace sg
+} // namespace yosegi

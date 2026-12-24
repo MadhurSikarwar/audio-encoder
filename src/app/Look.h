@@ -4,7 +4,7 @@
 #include <juce_gui_extra/juce_gui_extra.h>
 
 /** Colours, type and drawing shared by every panel: iron surfaces, drumhead-coloured text, brass only for what is active. */
-namespace sg::ui
+namespace yosegi::ui
 {
 namespace col
 {
@@ -141,4 +141,4 @@ public:
 
 /** Minutes, seconds and as many decimals as asked for. */
 juce::String timeText (int64 frames, double rate, int decimals = 3);
-} // namespace sg::ui
+} // namespace yosegi::ui

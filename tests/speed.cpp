@@ -1,5 +1,5 @@
 #include "Helpers.h"
-using namespace sg; using namespace sg::test;
+using namespace yosegi; using namespace yosegi::test;
 
 TEST ("speed: a full mix renders many times faster than real time")
 {

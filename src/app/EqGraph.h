@@ -2,7 +2,7 @@
 #include "Session.h"
 #include "Spectrum.h"
 
-namespace sg
+namespace yosegi
 {
 /** Draggable response curve over the live spectrum, with a table for exact values. */
 class EqGraph : public juce::Component, public juce::SettableTooltipClient
@@ -17,4 +17,4 @@ private:
     const Effect* effect() const; juce::Rectangle<float> area() const { return { 0, 0, (float) getWidth(), (float) graphHeight }; } juce::Point<float> point (const Band&) const; double freqAt (float x) const; double gainAt (float y) const; int bandAt (juce::Point<float>) const; void pick (int); void change (int bandId, const std::function<void (Band&)>&, const String& key = {}); void create (BandType, double freq, double gain); void remove (int);
 };
 juce::Colour bandColour (int index);
-} // namespace sg
+} // namespace yosegi

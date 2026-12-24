@@ -1,7 +1,7 @@
 #include "Fx.h"
 #include "Filters.h"
 
-namespace sg
+namespace yosegi
 {
 FxParams::FxParams (const Effect& e)
 {
@@ -592,4 +592,4 @@ std::vector<float> learnNoise (const float* L, const float* R, int64 frames, boo
     }
     std::vector<float> out; for (double v : acc) out.push_back ((float) (10 * std::log10 (v / (double) use.size() + 1e-20))); return out;
 }
-} // namespace sg
+} // namespace yosegi

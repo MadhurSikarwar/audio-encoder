@@ -1,6 +1,6 @@
 #include "Loudness.h"
 
-namespace sg
+namespace yosegi
 {
 static double toLufs (double e) { return e > 0 ? -0.691 + 10 * std::log10 (e) : -INFINITY; }
 static double fromLufs (double l) { return std::pow (10.0, (l + 0.691) / 10); }
@@ -64,4 +64,4 @@ double LoudnessMeter::range() const
 }
 
 LoudnessReport LoudnessMeter::report() const { return { integrated(), range(), gainToDb (truePeak), gainToDb (samplePeak), clipped }; }
-} // namespace sg
+} // namespace yosegi

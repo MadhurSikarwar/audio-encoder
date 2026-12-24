@@ -1,8 +1,8 @@
 #include "Helpers.h"
 #include "core/Player.h"
 
-using namespace sg;
-using namespace sg::test;
+using namespace yosegi;
+using namespace yosegi::test;
 
 TEST ("clips land on the exact sample with offset, gain and channel layout")
 {
@@ -21,7 +21,7 @@ TEST ("every effect reports its true latency and stays in time")
     for (auto& f : allSpecs())
     {
         if (f.type == FxType::plugin || f.type == FxType::reverb || f.type == FxType::delay || f.type == FxType::chorus || f.type == FxType::gate) continue;
-        const auto a = through (makeEffect (f.type), s); int64 at = 0; for (int64 i = 0; i < a.frames(); ++i) if (std::abs (a.at (i)) > std::abs (a.at (at))) at = i; sg::test::check (std::abs (at - 20000) <= 1, f.key, __FILE__, __LINE__, std::to_string (at));
+        const auto a = through (makeEffect (f.type), s); int64 at = 0; for (int64 i = 0; i < a.frames(); ++i) if (std::abs (a.at (i)) > std::abs (a.at (at))) at = i; yosegi::test::check (std::abs (at - 20000) <= 1, f.key, __FILE__, __LINE__, std::to_string (at));
     }
 }
 TEST ("tracks with different latency stay aligned, through a bus too")
@@ -57,7 +57,7 @@ TEST ("bypass and original are exact copies of the input in time")
     const auto s = makeSource (SR, 2, noise()); for (auto& f : allSpecs())
     {
         if (f.type == FxType::plugin) continue; auto e = makeEffect (f.type); e.bypass = true; Project p; auto t = trackOf (s); t.effects = { e }; const auto id = p.add (t).id; const auto a = bounce (p, 0, SR); p.edit (id)->effects[0].bypass = false; const auto b = bounce (p, 0, SR, "master", true); Project d; d.add (trackOf (s)); const auto r = bounce (d, 0, SR);
-        float worst = 0; for (size_t i = 0; i < r.x.size(); ++i) worst = std::max ({ worst, std::abs (a.x[i] - r.x[i]), std::abs (b.x[i] - r.x[i]) }); sg::test::check (worst < 1e-6f, f.key, __FILE__, __LINE__, std::to_string (worst));
+        float worst = 0; for (size_t i = 0; i < r.x.size(); ++i) worst = std::max ({ worst, std::abs (a.x[i] - r.x[i]), std::abs (b.x[i] - r.x[i]) }); yosegi::test::check (worst < 1e-6f, f.key, __FILE__, __LINE__, std::to_string (worst));
     }
 }
 TEST ("rendering the middle matches the middle of a full render")

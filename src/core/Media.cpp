@@ -1,13 +1,13 @@
 #include "Media.h"
 
-namespace sg
+namespace yosegi
 {
 [[noreturn]] static void fail (const String& m) { throw std::runtime_error (m.toStdString()); }
 void Job::check() const { if (cancelled && cancelled()) throw Cancelled(); }
 
 juce::File Folders::home()
 {
-    static const auto f = [] { const auto env = juce::SystemStats::getEnvironmentVariable ("SANGAM_HOME", {}); auto d = env.isNotEmpty() ? juce::File (env) : juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile (".sangam"); d.createDirectory(); return d; }(); return f;
+    static const auto f = [] { const auto env = juce::SystemStats::getEnvironmentVariable ("YOSEGI_HOME", {}); auto d = env.isNotEmpty() ? juce::File (env) : juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile (".yosegi"); d.createDirectory(); return d; }(); return f;
 }
 
 String toolPath (const String& name)
@@ -95,4 +95,4 @@ juce::File extractOriginal (const juce::File& f, const juce::File& folder, const
     const auto it = ext.find (codec); const auto out = folder.getNonexistentChildFile (f.getFileNameWithoutExtension() + " (original audio)", codec.startsWith ("pcm_") ? ".wav" : it == ext.end() ? ".mka" : it->second);
     try { runTool ({ toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y", "-i", f.getFullPathName(), "-map", "0:a:0", "-vn", "-c:a", "copy", out.getFullPathName() }, job); } catch (...) { out.deleteFile(); throw; } return out;
 }
-} // namespace sg
+} // namespace yosegi

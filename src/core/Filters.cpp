@@ -1,6 +1,6 @@
 #include "Filters.h"
 
-namespace sg
+namespace yosegi
 {
 static void push (Sections& s, double b0, double b1, double b2, double a0, double a1, double a2)
 {
@@ -65,4 +65,4 @@ double responseDb (const Sections& s, double f, double sr)
     }
     return db;
 }
-} // namespace sg
+} // namespace yosegi

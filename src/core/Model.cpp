@@ -1,6 +1,6 @@
 #include "Model.h"
 
-namespace sg
+namespace yosegi
 {
 String newId() { return juce::Uuid().toString().substring (0, 16); }
 
@@ -168,4 +168,4 @@ const std::vector<ChainPreset>& factoryPresets()
     };
     return all;
 }
-} // namespace sg
+} // namespace yosegi

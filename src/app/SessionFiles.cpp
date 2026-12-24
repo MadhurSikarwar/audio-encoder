@@ -1,6 +1,6 @@
 #include "Session.h"
 
-namespace sg
+namespace yosegi
 {
 using juce::File;
 
@@ -21,7 +21,7 @@ void Session::newProject() { replace (Project(), {}, false); }
 
 bool Session::save (const File& target)
 {
-    auto f = target.withFileExtension ("sangam"); Project p = withPluginState(); if (p.name == "Untitled" || file == File()) p.name = f.getFileNameWithoutExtension(); auto v = toVar (p);
+    auto f = target.withFileExtension ("yosegi"); Project p = withPluginState(); if (p.name == "Untitled" || file == File()) p.name = f.getFileNameWithoutExtension(); auto v = toVar (p);
     // Relative paths let a project folder be moved or copied to another computer.
     if (auto* a = v["media"].getArray()) for (auto& m : *a) if (const File o (m["originalPath"].toString()); o.existsAsFile() && o.getFullPathName().substring (0, 2) == f.getFullPathName().substring (0, 2)) m.getDynamicObject()->setProperty ("relativePath", o.getRelativePathFrom (f.getParentDirectory()));
     const auto part = f.getSiblingFile (f.getFileName() + ".part"); if (! part.replaceWithText (juce::JSON::toString (v)) || ! part.moveFileTo (f)) { part.deleteFile(); say ("Could not save to " + f.getFullPathName(), true); return false; }
@@ -47,7 +47,7 @@ void Session::restore (Project p, const File& f, bool unsaved)
         Result r { p, {} }; auto& q = r.project; int n = 0; for (int pass = 0; pass < 2; ++pass) for (auto& [id, m] : q.media)
         {
             if ((m.kind == Media::Kind::stem) != (pass == 1)) continue; job.update ((double) n++ / (double) (q.media.size() + 1), "Loading " + m.name); if (present (m.source)) continue;
-            try { if (pass == 0) { const auto x = importMedia (File (m.originalPath), q.sampleRate, job); if (x.hash != m.hash) r.missing.add (m.name + " (the file has changed)"); m.source = x.source; m.hash = x.hash; } else if (const auto o = q.media.find (m.parentId); o != q.media.end()) for (auto& s : sg::separate (o->second.source, q.sampleRate, m.model, Device::automatic, 1, job).stems) if (s.name == m.stem) m.source = s.source; }
+            try { if (pass == 0) { const auto x = importMedia (File (m.originalPath), q.sampleRate, job); if (x.hash != m.hash) r.missing.add (m.name + " (the file has changed)"); m.source = x.source; m.hash = x.hash; } else if (const auto o = q.media.find (m.parentId); o != q.media.end()) for (auto& s : yosegi::separate (o->second.source, q.sampleRate, m.model, Device::automatic, 1, job).stems) if (s.name == m.stem) m.source = s.source; }
             catch (const Cancelled&) { throw; } catch (const std::exception&) { r.missing.add (m.name); }
         }
         std::vector<String> ids; for (auto& t : q.tracks) ids.push_back (t->id);
@@ -109,4 +109,4 @@ Jobs::Ptr Session::runExport (const ExportScope& scope, const ExportSettings& s,
         } return out;
     }, std::move (done), Jobs::light, std::move (ended));
 }
-} // namespace sg
+} // namespace yosegi

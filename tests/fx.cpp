@@ -1,8 +1,8 @@
 #include "Helpers.h"
 #include "core/Filters.h"
 
-using namespace sg;
-using namespace sg::test;
+using namespace yosegi;
+using namespace yosegi::test;
 
 static String ffmpeg (const juce::StringArray& args) { juce::ChildProcess c; juce::StringArray a { "ffmpeg", "-hide_banner", "-nostdin" }; a.addArray (args); return c.start (a) ? c.readAllProcessOutput() : String(); }
 static juce::File save (const Audio& a) { static int n = 0; const auto f = tempDir().getChildFile ("out" + String (n++) + ".f32"); PcmWriter w (f); w.write (a.x.data(), (int64) a.x.size()); w.finish(); return f; }

@@ -1,6 +1,6 @@
 #include "Engine.h"
 
-namespace sg
+namespace yosegi
 {
 using Buf = std::array<float, kBlock>;
 
@@ -203,4 +203,4 @@ void Engine::prefetch (int64 pos, int64 n) const
 Meter* Engine::meter (const String& id) const { const juce::ScopedLock sl (prefetchLock); auto it = nodes.find (id); return it == nodes.end() ? nullptr : &it->second->meter; }
 Processor* Engine::processor (const String& id) const { const juce::ScopedLock sl (prefetchLock); auto it = slots.find (id); return it == slots.end() ? nullptr : it->second->proc.get(); }
 float Engine::reduction (const String& id) const { auto* p = processor (id); return p ? p->reduction.load() : 0.f; }
-} // namespace sg
+} // namespace yosegi

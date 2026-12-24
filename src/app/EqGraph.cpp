@@ -2,7 +2,7 @@
 #include "Timeline.h"
 #include "core/Filters.h"
 
-namespace sg
+namespace yosegi
 {
 using namespace ui; using juce::Graphics; using juce::Colour; using juce::MouseEvent; using Just = juce::Justification;
 
@@ -67,4 +67,4 @@ void EqGraph::mouseDrag (const MouseEvent& e)
 }
 void EqGraph::mouseDoubleClick (const MouseEvent& e) { if (e.y > graphHeight) return; if (const int id = bandAt (e.position)) change (id, [] (Band& b) { b.gain = 0; }); else create (BandType::bell, freqAt (e.position.x), gainAt (e.position.y)); }
 void EqGraph::mouseWheelMove (const MouseEvent& e, const juce::MouseWheelDetails& w) { const int id = e.y > graphHeight ? 0 : bandAt (e.position); if (! id) { Component::mouseWheelMove (e, w); return; } change (id, [k = std::exp (w.deltaY * 0.9)] (Band& b) { b.q = juce::jlimit (0.1, 40.0, std::round (b.q * k * 100) / 100); }, "eqq"); }
-} // namespace sg
+} // namespace yosegi

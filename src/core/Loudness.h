@@ -1,7 +1,7 @@
 #pragma once
 #include "Dsp.h"
 
-namespace sg
+namespace yosegi
 {
 struct LoudnessReport { double integrated = -INFINITY, range = 0, truePeakDb = -INFINITY, samplePeakDb = -INFINITY; int64 clipped = 0; };
 
@@ -37,4 +37,4 @@ private:
     TruePeak tl, tr;
     void endHop();
 };
-} // namespace sg
+} // namespace yosegi

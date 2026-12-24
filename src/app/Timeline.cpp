@@ -1,6 +1,6 @@
 #include "Timeline.h"
 
-namespace sg
+namespace yosegi
 {
 using namespace ui;
 using juce::Colour; using juce::Graphics; using juce::MouseEvent; using juce::Rectangle; using juce::Point;
@@ -257,7 +257,7 @@ Timeline::Empty::Empty (Session& s)
 {
     for (auto* b : { &import, &open, &track }) addAndMakeVisible (b); import.onClick = [&s] { s.openDialog ("import", "place"); }; open.onClick = [&s] { s.openDialog ("open", {}); }; track.onClick = [&s] { s.addTrack(); }; setInterceptsMouseClicks (false, true);
 }
-void Timeline::Empty::paint (Graphics& g) { auto r = getLocalBounds().withSizeKeepingCentre (460, 130); g.setColour (col::skin); g.setFont (type (19, semibold)); g.drawText ("Drop your recordings here", r.removeFromTop (28), Just::centred); g.setColour (col::dim); g.setFont (type (13.5f)); g.drawFittedText ("Songs, takes, voice or video. Each file gets its own track, and Sangam takes the audio out of videos.", r.removeFromTop (42), Just::centred, 2); }
+void Timeline::Empty::paint (Graphics& g) { auto r = getLocalBounds().withSizeKeepingCentre (460, 130); g.setColour (col::skin); g.setFont (type (19, semibold)); g.drawText ("Drop your recordings here", r.removeFromTop (28), Just::centred); g.setColour (col::dim); g.setFont (type (13.5f)); g.drawFittedText ("Songs, takes, voice or video. Each file gets its own track, and Yosegi takes the audio out of videos.", r.removeFromTop (42), Just::centred, 2); }
 void Timeline::Empty::resized() { auto r = getLocalBounds().withSizeKeepingCentre (460, 130).removeFromBottom (32); const int w = import.idealWidth() + open.idealWidth() + track.idealWidth() + 34; r = r.withSizeKeepingCentre (w, 28); for (auto* b : { &import, &open, &track }) { b->setBounds (r.removeFromLeft (b->idealWidth() + 6)); r.removeFromLeft (8); } }
 
 Timeline::Timeline (Session& x) : canvas (x), s (x), empty (x), frames (this, [this] { tick(); })
@@ -290,4 +290,4 @@ void Timeline::tick()
     if (const float px = (float) canvas.x (f); std::abs (px - playhead.x) > 0.3f) { const int a = (int) playhead.x, b = (int) px; playhead.x = px; for (int q : { a, b }) if (q > -10 && q < getWidth() + 10) playhead.repaint (q - 8, 0, 17, playhead.getHeight()); } if (++meterTick % 2 == 0) for (auto* r : rows) r->showLevel();
 }
 void Timeline::Playhead::paint (Graphics& g) { g.setColour (Colour (0xfff3ecdc)); g.fillRect (std::round (x), 0.f, 1.f, (float) getHeight()); juce::Path p; p.addTriangle (x - 5, 0, x + 6, 0, x + 0.5f, 9); g.fillPath (p); }
-} // namespace sg
+} // namespace yosegi

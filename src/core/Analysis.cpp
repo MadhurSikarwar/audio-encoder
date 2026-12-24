@@ -3,7 +3,7 @@
 #include "Spectral.h"
 #include <numeric>
 
-namespace sg
+namespace yosegi
 {
 static std::vector<float> mono (const Span& s)
 {
@@ -76,4 +76,4 @@ Beats findBeats (const Span& s, int rate, const Job& job)
     // A line through all beats is steadier than one lag of the autocorrelation.
     Beats out; const auto m = (double) f.size(); double sx = 0, sy = 0, sxy = 0, sxx = 0; for (size_t i = 0; i < f.size(); ++i) { sx += (double) i; sy += f[i]; sxy += (double) i * f[i]; sxx += (double) (i * i); out.frames.push_back (s.start + (int64) f[i]); } const double slope = m > 4 ? (m * sxy - sx * sy) / (m * sxx - sx * sx) : period * hop; out.bpm = std::round (6000.0 * rate / slope) / 100; return out;
 }
-} // namespace sg
+} // namespace yosegi

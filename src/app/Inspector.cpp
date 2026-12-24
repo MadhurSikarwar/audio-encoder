@@ -1,7 +1,7 @@
 #include "Inspector.h"
 #include "Timeline.h"
 
-namespace sg
+namespace yosegi
 {
 using namespace ui; using juce::Graphics; using juce::Colour; using juce::MouseEvent; using Just = juce::Justification;
 constexpr int rowH = 24, gap = 10;
@@ -178,4 +178,4 @@ void Inspector::addMenu()
     juce::PopupMenu m; for (auto& f : allSpecs()) if (f.type != FxType::plugin) item (m, f.label, [this, t = f.type] { s.addEffect (s.track, makeEffect (t)); }); m.addSeparator(); std::map<String, juce::PopupMenu> makers; for (auto& d : s.plugins.known.getTypes()) if (! d.isInstrument) item (makers[d.manufacturerName.isEmpty() ? String ("Other") : d.manufacturerName], d.name, [this, d] { s.addEffect (s.track, Plugins::effectFor (d)); }); juce::PopupMenu vst; for (auto& [n, p] : makers) vst.addSubMenu (n, p); if (! makers.empty()) vst.addSeparator();
     item (vst, makers.empty() ? "Find VST3 plugins" : "Look again", [this] { s.jobs.start ("Find plugins", [&p = s.plugins] (const Job& j) { return p.scan (j); }, [this] (int n) { s.say (n ? "Found " + String (n) + " plugins" : "No VST3 plugins were found in the standard folder"); }); }); m.addSubMenu ("VST3 plugins", vst); showMenu (m, &add);
 }
-} // namespace sg
+} // namespace yosegi

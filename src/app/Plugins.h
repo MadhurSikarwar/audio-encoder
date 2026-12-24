@@ -3,7 +3,7 @@
 #include "core/Engine.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 
-namespace sg
+namespace yosegi
 {
 /** VST3 plugins: finding them, running them in the mix graph, showing their windows and keeping their settings. */
 class Plugins : public PluginFactory
@@ -27,4 +27,4 @@ private:
     struct Window; juce::AudioPluginFormatManager formats; std::map<String, std::unique_ptr<Window>> windows;
     juce::File listFile() const { return Folders::home().getChildFile ("plugins.xml"); }
 };
-} // namespace sg
+} // namespace yosegi

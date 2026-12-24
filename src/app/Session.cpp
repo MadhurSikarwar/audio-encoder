@@ -1,6 +1,6 @@
 #include "Session.h"
 
-namespace sg
+namespace yosegi
 {
 using juce::File;
 
@@ -64,7 +64,7 @@ void Session::toggleLoop()
 {
     if (current->loop) edit ([] (Project& p) { p.loop = false; }); else if (range) edit ([r = *range] (Project& p) { p.loopStart = r.start; p.loopEnd = r.end; p.loop = true; }); else if (current->loopEnd > current->loopStart) edit ([] (Project& p) { p.loop = true; }); else say ("Drag across the ruler to choose a loop region first");
 }
-File Session::recordings() { auto f = File::getSpecialLocation (File::userMusicDirectory).getChildFile ("Sangam Recordings"); return f; }
+File Session::recordings() { auto f = File::getSpecialLocation (File::userMusicDirectory).getChildFile ("Yosegi Recordings"); return f; }
 void Session::setArmed (const String& id, bool on)
 {
     if (on) { const auto* t = current->track (id); if (const auto e = audio.openInputs (t->input + (t->stereoInput ? 2 : 1)); e.isNotEmpty()) { say ("Recording is not available: " + e, true); return; } } editTrack (id, [on] (Track& t) { t.armed = on; if (! on) t.monitor = false; });
@@ -91,7 +91,7 @@ static Clip clipFrom (const Media& m, int64 at) { Clip c; c.id = newId(); c.name
 
 void Session::importFiles (const juce::StringArray& paths, std::optional<int64> at, const String& trackId)
 {
-    juce::Array<File> files; int skipped = 0; for (auto& p : paths) { const File f (p); if (f.hasFileExtension ("sangam")) { open (f); return; } if (isMediaFile (f)) files.add (f); else ++skipped; } if (skipped) say (String (skipped) + (skipped == 1 ? " file is" : " files are") + " not a supported audio or video format", true); if (files.isEmpty()) return;
+    juce::Array<File> files; int skipped = 0; for (auto& p : paths) { const File f (p); if (f.hasFileExtension ("yosegi")) { open (f); return; } if (isMediaFile (f)) files.add (f); else ++skipped; } if (skipped) say (String (skipped) + (skipped == 1 ? " file is" : " files are") + " not a supported audio or video format", true); if (files.isEmpty()) return;
     auto start = [this, at, trackId, id = current->id] (const File& f, int rate, bool first)
     {
         jobs.start ("Import " + f.getFileName(), [f, rate] (const Job& j) { return importMedia (f, rate, j); }, [this, at, first, trackId, id] (const Media& m)
@@ -207,13 +207,13 @@ void Session::matchLoudness (const String& id, double want)
 }
 void Session::findBeats (const String& id)
 {
-    const auto* c = current->clip (id).second; if (! c) return; jobs.start ("Find beats", [s = Span { c->source, c->offset, c->offset + c->length }, rate = current->sampleRate] (const Job& j) { return sg::findBeats (s, rate, j); }, [this, shift = c->start - c->offset] (const Beats& b)
+    const auto* c = current->clip (id).second; if (! c) return; jobs.start ("Find beats", [s = Span { c->source, c->offset, c->offset + c->length }, rate = current->sampleRate] (const Job& j) { return yosegi::findBeats (s, rate, j); }, [this, shift = c->start - c->offset] (const Beats& b)
     { edit ([&] (Project& p) { std::erase_if (p.markers, [] (auto& m) { return m.kind == Marker::Kind::beat; }); for (auto f : b.frames) p.markers.push_back ({ newId(), {}, f + shift, Marker::Kind::beat }); p.bpm = b.bpm; p.beatOffset = b.frames.empty() ? 0 : b.frames.front() + shift; }); say ("Found " + String (b.frames.size()) + " beats at " + String (b.bpm, 1) + " BPM"); });
 }
 void Session::align (const String& id, const String& ref)
 {
     const auto *a = current->clip (ref).second, *b = current->clip (id).second; if (! a || ! b) return; auto span = [] (const Clip& c) { return Span { c.dry, c.offset, c.offset + c.length }; };
-    jobs.start ("Align clips", [x = span (*a), y = span (*b), rate = current->sampleRate] (const Job& j) { return sg::align (x, y, rate, j); }, [this, id, from = a->start] (const Alignment& r)
+    jobs.start ("Align clips", [x = span (*a), y = span (*b), rate = current->sampleRate] (const Job& j) { return yosegi::align (x, y, rate, j); }, [this, id, from = a->start] (const Alignment& r)
     {
         const int64 at = from + r.offset; editClip (id, [at] (Clip& c) { if (at >= 0) { c.start = at; return; } trim (c, c.start - at, c.end()); c.start = 0; }); const bool weak = r.confidence < 0.15;
         say (String (r.byWaveform ? "Matched the sound both recordings share. " : "Matched by rhythm. ") + (weak ? "The match is weak, so check it by ear." : "Moved to " + String ((double) std::max<int64> (0, at) / current->sampleRate, 3) + " s."), weak, "Undo", [this] { undo(); });
@@ -226,7 +226,7 @@ void Session::separate (const SeparateOptions& o)
     struct Result { Separation sep; std::vector<std::vector<std::pair<Source, Source>>> sources; };
     jobs.start ("Separate " + src.name, [src, rate, o, uses] (const Job& j)
     {
-        Result r { sg::separate (src.source, rate, o.model, o.device, o.passes, j), {} }; for (auto& s : r.sep.stems) { auto& v = r.sources.emplace_back(); for (auto& u : uses) { auto x = recipeOf (u.clip); x.edits.clear(); v.push_back (renderRecipe (s.source, rate, x, j)); } } return r;
+        Result r { yosegi::separate (src.source, rate, o.model, o.device, o.passes, j), {} }; for (auto& s : r.sep.stems) { auto& v = r.sources.emplace_back(); for (auto& u : uses) { auto x = recipeOf (u.clip); x.edits.clear(); v.push_back (renderRecipe (s.source, rate, x, j)); } } return r;
     }, [this, src, o, uses, id = current->id] (const Result& r)
     {
         if (current->id != id) return; edit ([&] (Project& p)
@@ -252,7 +252,7 @@ void Session::learnNoise (const String& trackId, const String& fxId)
 {
     const auto* t = current->track (trackId); if (! t || t->clips.empty()) { say ("This track has no audio to learn from"); return; } int64 a = std::numeric_limits<int64>::max(), b = 0; for (auto& c : t->clips) { a = std::min (a, c.start); b = std::max (b, c.end()); } const bool quiet = ! range; if (range) { a = range->start; b = range->end; } b = std::min (b, a + current->sampleRate * 60);
     Project p; p.sampleRate = current->sampleRate; Track x = *t; x.volume.clear(); x.panning.clear(); x.volumeDb = x.pan = 0; x.mute = x.solo = false; x.output.clear(); x.sends.clear(); x.effects.erase (std::find_if (x.effects.begin(), x.effects.end(), [&] (auto& e) { return e.id == fxId; }), x.effects.end()); p.add (x); auto r = std::make_shared<Render> (p, "master", &plugins);
-    jobs.start ("Learn noise", [r, a, b, quiet] (const Job& j) { std::vector<float> L, R; r->run (a, b, [&] (auto* v, int64 n) { for (int64 i = 0; i < n; i += 2) { L.push_back (v[i]); R.push_back (v[i + 1]); } }, { [&] (double q) { j.update (q); }, j.cancelled }); return sg::learnNoise (L.data(), R.data(), (int64) L.size(), quiet); },
+    jobs.start ("Learn noise", [r, a, b, quiet] (const Job& j) { std::vector<float> L, R; r->run (a, b, [&] (auto* v, int64 n) { for (int64 i = 0; i < n; i += 2) { L.push_back (v[i]); R.push_back (v[i + 1]); } }, { [&] (double q) { j.update (q); }, j.cancelled }); return yosegi::learnNoise (L.data(), R.data(), (int64) L.size(), quiet); },
         [this, trackId, fxId, quiet] (std::vector<float> n) { auto v = std::make_shared<const std::vector<float>> (std::move (n)); editEffect (trackId, fxId, [v] (Effect& e) { e.noise = v; }); say (quiet ? "Learned noise from the quietest moments" : "Learned noise from the selection"); });
 }
 
@@ -270,4 +270,4 @@ std::shared_ptr<const Peaks> Session::peaks (const Source& s)
     if (auto it = peakCache.find (s.path); it != peakCache.end()) return it->second; if (s.path.isEmpty() || ! peakPending.insert (s.path).second) return nullptr;
     jobs.start ("Draw waveform", [s] (const Job& j) { const auto f = PcmFile::open (s); return f ? Peaks::build (*f, j.cancelled) : nullptr; }, [this, s] (std::shared_ptr<const Peaks> p) { if (peakCache.size() > 400) peakCache.clear(); peakCache[s.path] = p; peakPending.erase (s.path); notify (viewChange); }); return nullptr;
 }
-} // namespace sg
+} // namespace yosegi

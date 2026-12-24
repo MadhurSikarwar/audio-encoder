@@ -1,7 +1,7 @@
 #include "Plugins.h"
 #include "Look.h"
 
-namespace sg
+namespace yosegi
 {
 namespace
 {
@@ -72,4 +72,4 @@ bool Plugins::showWindow (const Effect& e, Processor* live)
 void Plugins::closeWindow (const String& id) { windows.erase (id); }
 void Plugins::closeAll() { windows.clear(); }
 String Plugins::stateOf (Processor* live) { auto* h = dynamic_cast<Hosted*> (live); if (h == nullptr) return {}; juce::MemoryBlock m; h->plugin->getStateInformation (m); return m.toBase64Encoding(); }
-} // namespace sg
+} // namespace yosegi

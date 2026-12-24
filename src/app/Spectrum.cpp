@@ -1,7 +1,7 @@
 #include "Spectrum.h"
 #include "core/Spectral.h"
 
-namespace sg
+namespace yosegi
 {
 void LiveSpectrum::update (const Tap& tap, bool running)
 {
@@ -23,4 +23,4 @@ void LiveSpectrum::grid (juce::Graphics& g, juce::Rectangle<float> r, double lo,
 {
     g.setFont (ui::type (11)); for (int hz : { 50, 100, 200, 500, 1000, 2000, 5000, 10000 }) { const float x = r.getX() + (float) (std::log (hz / lo) / std::log (hi / lo)) * r.getWidth(); g.setColour (juce::Colour (0xff242a2e)); g.fillRect (x, r.getY(), 1.f, r.getHeight()); g.setColour (ui::col::dim); g.drawText (hz >= 1000 ? String (hz / 1000) + "k" : String (hz), (int) x + 3, (int) r.getBottom() - 15, 30, 14, juce::Justification::centredLeft); }
 }
-} // namespace sg
+} // namespace yosegi

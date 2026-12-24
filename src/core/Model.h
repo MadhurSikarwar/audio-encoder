@@ -3,7 +3,7 @@
 
 /** The project as plain values. Positions and lengths are whole frames at Project::sampleRate.
     Tracks are shared and never changed once published, so copying a project for undo or for the audio thread is cheap. */
-namespace sg
+namespace yosegi
 {
 using juce::int64;
 using juce::String;
@@ -184,4 +184,4 @@ var toVar (const ExportSettings&);
 Project projectFrom (const var&);
 std::vector<Effect> effectsFrom (const var&);
 ExportSettings exportFrom (const var&);
-} // namespace sg
+} // namespace yosegi

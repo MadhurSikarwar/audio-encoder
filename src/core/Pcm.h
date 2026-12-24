@@ -1,7 +1,7 @@
 #pragma once
 #include "Model.h"
 
-namespace sg
+namespace yosegi
 {
 /** Thrown out of long work when the user stops it. */
 struct Cancelled : std::runtime_error { Cancelled() : std::runtime_error ("Cancelled") {} };
@@ -52,4 +52,4 @@ public:
     /** Extremes of [a, b) for one channel, from the finest level that is cheap at this width. */
     std::pair<float, float> range (int channel, double a, double b) const;
 };
-} // namespace sg
+} // namespace yosegi

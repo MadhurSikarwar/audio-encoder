@@ -1,7 +1,7 @@
 #pragma once
 #include "Pcm.h"
 
-namespace sg
+namespace yosegi
 {
 /** Progress and cancellation for long work, checked from inside loops. */
 struct Job
@@ -14,7 +14,7 @@ struct Job
 /** Folders for data that can be rebuilt, and for settings. */
 struct Folders
 {
-    static juce::File home(); // %USERPROFILE%\.sangam, or SANGAM_HOME
+    static juce::File home(); // %USERPROFILE%\.yosegi, or YOSEGI_HOME
     static juce::File cache (const char* kind) { auto f = home().getChildFile ("cache").getChildFile (kind); f.createDirectory(); return f; }
 };
 
@@ -35,4 +35,4 @@ juce::File extractOriginal (const juce::File& from, const juce::File& folder, co
 bool present (const Source&);
 /** Stable name for a cache entry built from its inputs. */
 String cacheKey (const String& inputs);
-} // namespace sg
+} // namespace yosegi

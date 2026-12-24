@@ -1,6 +1,6 @@
 #include "Pcm.h"
 
-namespace sg
+namespace yosegi
 {
 std::shared_ptr<const PcmFile> PcmFile::open (const Source& s)
 {
@@ -74,4 +74,4 @@ std::pair<float, float> Peaks::range (int channel, double a, double b) const
     for (int64 i = i0; i < i1; ++i) { const float* v = l->v.data() + (size_t) i * stride + channel * 2; lo = std::min (lo, v[0]); hi = std::max (hi, v[1]); }
     return { lo, hi };
 }
-} // namespace sg
+} // namespace yosegi

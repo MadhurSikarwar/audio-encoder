@@ -1,7 +1,7 @@
 #pragma once
 #include "Media.h"
 
-namespace sg
+namespace yosegi
 {
 struct FormatSpec { const char* key; const char* label; const char* ext; std::vector<int> rates, depths; bool lossy; };
 const std::vector<FormatSpec>& formats();
@@ -15,4 +15,4 @@ std::optional<double> estimateSize (const ExportSettings&, double seconds);
 struct Encoded { juce::File file; int64 bytes = 0, clipped = 0; MediaInfo info; };
 /** Encodes cached PCM once, straight from floating point. The target is replaced only on success. */
 Encoded encode (const Source&, int rate, const ExportSettings&, const juce::File& target, const Job&);
-} // namespace sg
+} // namespace yosegi

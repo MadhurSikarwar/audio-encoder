@@ -1,6 +1,6 @@
 #include "Render.h"
 
-namespace sg
+namespace yosegi
 {
 Render::Render (const Project& p, const String& target, PluginFactory* f, bool original) : engine (p.sampleRate, f) { engine.setTarget (target); engine.original = original; engine.setProject (p); engine.reset(); }
 
@@ -62,4 +62,4 @@ LoudnessReport bounceToFile (Render& r, int64 start, int64 end, const juce::File
     const auto rep = pass (gain, true);
     w.finish(); return rep;
 }
-} // namespace sg
+} // namespace yosegi
