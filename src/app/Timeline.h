@@ -31,7 +31,7 @@ private:
     Session& s; bool dropping = false; int hoverX = -1; std::unique_ptr<juce::TextEditor> rename;
     using Drag = std::function<void (const juce::MouseEvent&, const String& key)>; Drag drag; std::function<void (bool moved)> release; bool moved = false; int dragId = 0;
     Hit hit (juce::Point<int>) const; std::vector<int64> targets (const std::set<String>& skip) const; int64 snapped (double frame, const std::vector<int64>&) const;
-    void paintClip (juce::Graphics&, const Track&, const Clip&, int y, int h); void paintAutomation (juce::Graphics&, const Track&, int lane, int y);
+    /** Up to `lap` the clip crossfades with an earlier one, which stays visible underneath. */ void paintClip (juce::Graphics&, const Track&, const Clip&, int y, int h, int64 lap); void paintAutomation (juce::Graphics&, const Track&, int lane, int y);
     void rangeDrag (const juce::MouseEvent&, std::function<void()> click); void clipDrag (const Hit&, const juce::MouseEvent&); void edgeDrag (const Hit&); void pointDrag (const Hit&, const juce::MouseEvent&); void menuFor (const Hit&, double frame); void renameMarker (const String&);
 };
 
@@ -43,7 +43,7 @@ public:
     const String id; void showLevel(); static constexpr int badge = 46;
 
 private:
-    Session& s; juce::Label name; ui::Button mute { "M", ui::Button::Style::tag }, solo { "S", ui::Button::Style::tag }, arm { "R", ui::Button::Style::tag }, lane { "Auto", ui::Button::Style::tag }, more { ui::Icon::more, "Track menu" }; int startHeight = 0; bool sizing = false; float level = -90; void menu();
+    Session& s; juce::Label name; ui::Button mute { "M", ui::Button::Style::tag }, solo { "S", ui::Button::Style::tag }, arm { "R", ui::Button::Style::tag }, lane { "Auto", ui::Button::Style::tag }, more { ui::Icon::more, "Track menu" }; int startHeight = 0; bool sizing = false; float level = -90, input = 0; juce::uint32 over = 0; void menu();
 };
 
 /** The whole project in miniature. Dragging it moves the view. */
