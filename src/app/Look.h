@@ -60,6 +60,11 @@ public:
     void show (double v) { if (! isMouseButtonDown()) setValue (v, juce::dontSendNotification); }
     /** Called with the new value and a key that is the same for the whole gesture. */
     std::function<void (double, const juce::String& gesture)> onEdit;
+    /** Called for a right click, which never moves the control. */
+    std::function<void()> onMenu;
+    void mouseDown (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu()) juce::Slider::mouseDown (e); else if (onMenu) onMenu(); }
+    void mouseDrag (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu()) juce::Slider::mouseDrag (e); }
+    void mouseUp (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu()) juce::Slider::mouseUp (e); }
     Kind kind; double zero = 0; juce::Colour wood = col::brass;
 
 private:
@@ -77,9 +82,12 @@ public:
     std::function<void (double)> onCommit;
     void resized() override; void paint (juce::Graphics&) override;
     Control slider { Control::Kind::bar }; NumberBox box; int labelWidth = 92;
+    /** Marks a value that a curve moves. */
+    void setAutomated (bool on) { if (automated != on) { automated = on; repaint(); } }
+    void mouseDown (const juce::MouseEvent& e) override { if (e.mods.isPopupMenu() && slider.onMenu) slider.onMenu(); }
 
 private:
-    juce::String name;
+    juce::String name; bool automated = false;
 };
 
 /** Choices side by side, one of them active. */

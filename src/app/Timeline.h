@@ -28,10 +28,11 @@ public:
 private:
     enum class Part { ruler, marks, marker, nothing, lane, clip, left, right, fadeIn, fadeOut, point };
     struct Hit { Part part = Part::nothing; String track, clip, marker; int point = -1, y = 0; };
+    Hit hot; // the automation point under the pointer
     Session& s; bool dropping = false; int hoverX = -1; std::unique_ptr<juce::TextEditor> rename;
     using Drag = std::function<void (const juce::MouseEvent&, const String& key)>; Drag drag; std::function<void (bool moved)> release; bool moved = false; int dragId = 0;
     Hit hit (juce::Point<int>) const; std::vector<int64> targets (const std::set<String>& skip) const; int64 snapped (double frame, const std::vector<int64>&) const;
-    /** Up to `lap` the clip crossfades with an earlier one, which stays visible underneath. */ void paintClip (juce::Graphics&, const Track&, const Clip&, int y, int h, int64 lap); void paintAutomation (juce::Graphics&, const Track&, int lane, int y);
+    /** Up to `lap` the clip crossfades with an earlier one, which stays visible underneath. */ void paintClip (juce::Graphics&, const Track&, const Clip&, int y, int h, int64 lap); void paintAutomation (juce::Graphics&, const Track&, const String& lane, int y);
     void rangeDrag (const juce::MouseEvent&, std::function<void()> click); void clipDrag (const Hit&, const juce::MouseEvent&); void edgeDrag (const Hit&); void pointDrag (const Hit&, const juce::MouseEvent&); void menuFor (const Hit&, double frame); void renameMarker (const String&);
 };
 

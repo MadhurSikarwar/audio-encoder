@@ -40,7 +40,12 @@ int EqGraph::bandAt (juce::Point<float> p) const { int best = 0; float d = 13; i
 void EqGraph::pick (int id) { if (selected == id) return; selected = id; repaint(); for (auto* r : rows) r->repaint(); }
 void EqGraph::change (int id, const std::function<void (Band&)>& f, const String& k) { s.editEffect (track, fx, [&] (Effect& e) { for (auto& b : e.bands) if (b.id == id) f (b); }, k); }
 void EqGraph::create (BandType t, double f, double g) { const auto b = makeBand (t, std::round (f), hasGain (t) ? std::round (g) : 0); if (rows.size() >= maxBands) { s.say ("An EQ holds " + String (maxBands) + " bands. Add a second EQ for more."); return; } selected = b.id; s.editEffect (track, fx, [&] (Effect& e) { e.bands.push_back (b); }); }
-void EqGraph::remove (int id) { s.editEffect (track, fx, [id] (Effect& e) { std::erase_if (e.bands, [id] (auto& b) { return b.id == id; }); }); }
+void EqGraph::remove (int id)
+{
+    // Curves are named by the band's number, so those of later bands move down by one.
+    s.editTrack (track, [&] (Track& t) { for (auto& e : t.effects) { if (e.id != fx) continue; int at = -1; for (int i = 0; i < (int) e.bands.size(); ++i) if (e.bands[(size_t) i].id == id) at = i; if (at < 0) return; e.bands.erase (e.bands.begin() + at); const auto name = [&] (int i) { return "fx:" + fx + ":band" + String (i) + "."; }; std::erase_if (t.lanes, [&] (auto& l) { return l.target.startsWith (name (at)); }); for (int i = at + 1; i <= (int) e.bands.size(); ++i) for (auto& l : t.lanes) if (l.target.startsWith (name (i))) l.target = name (i - 1) + l.target.fromLastOccurrenceOf (".", false, false); } });
+}
+String EqGraph::lane (int id, const char* what) const { if (auto* e = effect()) for (int i = 0; i < (int) e->bands.size(); ++i) if (e->bands[(size_t) i].id == id) return "fx:" + fx + ":band" + String (i) + "." + what; return {}; }
 
 void EqGraph::paint (Graphics& g)
 {
@@ -56,14 +61,15 @@ void EqGraph::mouseDown (const MouseEvent& e)
     if (e.y > graphHeight) return; const int id = bandAt (e.position); if (e.mods.isPopupMenu())
     {
         pick (id); juce::PopupMenu m; const Band* b = nullptr; if (auto* x = effect()) for (auto& q : x->bands) if (q.id == id) b = &q; const double f = freqAt (e.position.x), g = gainAt (e.position.y);
-        if (b) { for (auto t : types) item (m, bandLabel (t), [this, id, t] { change (id, [t] (Band& q) { q.type = t; q.q = makeBand (t, 100).q; }); }, true, {}, b->type == t); m.addSeparator(); item (m, b->on ? "Turn band off" : "Turn band on", [this, id] { change (id, [] (Band& q) { q.on = ! q.on; }); }); item (m, "Remove band", [this, id] { remove (id); }, true, {}, false, true); }
+        if (b) { for (auto t : types) item (m, bandLabel (t), [this, id, t] { change (id, [t] (Band& q) { q.type = t; q.q = makeBand (t, 100).q; }); }, true, {}, b->type == t); m.addSeparator(); for (auto* w : { "freq", "gain", "q" }) if (std::strcmp (w, "gain") != 0 || hasGain (b->type)) { const auto l = lane (id, w); item (m, "Automate " + String (std::strcmp (w, "freq") == 0 ? "frequency" : std::strcmp (w, "q") == 0 ? "Q" : "gain"), [this, l] { s.showLane (track, l); if (! s.automated (track, l)) if (const auto i = s.lane (track, l)) s.writeLane (track, l, i->value, "new"); }, track != "master", {}, s.automated (track, l)); } m.addSeparator(); item (m, b->on ? "Turn band off" : "Turn band on", [this, id] { change (id, [] (Band& q) { q.on = ! q.on; }); }); item (m, "Remove band", [this, id] { remove (id); }, true, {}, false, true); }
         else for (auto t : types) item (m, "Add " + String (bandLabel (t)).toLowerCase(), [this, t, f, g] { create (t, f, g); }); showMenu (m); return;
     } pick (id); ++dragId; last = e.position; for (auto& b : effect()->bands) if (b.id == id) { const auto p = point (b); dragX = p.x; dragY = p.y; }
 }
 void EqGraph::mouseDrag (const MouseEvent& e)
 {
     if (! selected || e.mods.isPopupMenu() || e.getMouseDownY() > graphHeight || ! bandAt (juce::Point<float> ((float) dragX, (float) dragY))) return; const double k = e.mods.isShiftDown() ? 0.15 : 1; dragX = juce::jlimit (0.0, (double) getWidth(), dragX + (e.position.x - last.x) * k); dragY = juce::jlimit (0.0, (double) graphHeight, dragY + (e.position.y - last.y) * k); last = e.position; const double f = freqAt ((float) dragX), g = gainAt ((float) dragY);
-    change (selected, [f, g] (Band& b) { b.freq = f < 200 ? std::round (f * 10) / 10 : std::round (f); if (hasGain (b.type)) b.gain = std::round (g * 10) / 10; }, "drageq" + String (dragId));
+    const auto key = "drageq" + String (dragId); const auto fl = lane (selected, "freq"), gl = lane (selected, "gain"); const bool af = s.automated (track, fl), ag = s.automated (track, gl); if (af) s.writeLane (track, fl, std::round (f), key); if (ag) s.writeLane (track, gl, std::round (g * 10) / 10, key);
+    if (! af || ! ag) change (selected, [f, g, af, ag] (Band& b) { if (! af) b.freq = f < 200 ? std::round (f * 10) / 10 : std::round (f); if (! ag && hasGain (b.type)) b.gain = std::round (g * 10) / 10; }, key);
 }
 void EqGraph::mouseDoubleClick (const MouseEvent& e) { if (e.y > graphHeight) return; if (const int id = bandAt (e.position)) change (id, [] (Band& b) { b.gain = 0; }); else create (BandType::bell, freqAt (e.position.x), gainAt (e.position.y)); }
 void EqGraph::mouseWheelMove (const MouseEvent& e, const juce::MouseWheelDetails& w) { const int id = e.y > graphHeight ? 0 : bandAt (e.position); if (! id) { Component::mouseWheelMove (e, w); return; } change (id, [k = std::exp (w.deltaY * 0.9)] (Band& b) { b.q = juce::jlimit (0.1, 40.0, std::round (b.q * k * 100) / 100); }, "eqq"); }

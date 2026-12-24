@@ -21,7 +21,7 @@ void Session::notify (int what) { listeners.call ([what] (Listener& l) { l.sessi
 void Session::publish (int extra)
 {
     // Selections must never point at something that is gone.
-    std::erase_if (clips, [this] (auto& id) { return current->clip (id).second == nullptr; }); if (current->track (track) == nullptr) track = "master";
+    std::erase_if (clips, [this] (auto& id) { return current->clip (id).second == nullptr; }); if (current->track (track) == nullptr) track = "master"; std::erase_if (lanes, [this] (auto& l) { return ! lane (l.first, l.second); });
     audio.sync (*current); notify (projectChange | extra);
 }
 void Session::edit (const std::function<void (Project&)>& fn, const String& key)
@@ -137,10 +137,10 @@ void Session::addTrack (Track::Kind k) { int n = 1; for (auto& t : current->trac
 void Session::editTrack (const String& id, const std::function<void (Track&)>& f, const String& key) { edit ([&] (Project& p) { if (auto* t = p.edit (id)) f (*t); }, key.isEmpty() ? key : key + ":" + id); }
 void Session::removeTrack (const String& id)
 {
-    edit ([&] (Project& p) { const int i = p.indexOf (id); if (i < 0) return; p.tracks.erase (p.tracks.begin() + i); std::vector<String> ids { "master" }; for (auto& t : p.tracks) ids.push_back (t->id); for (auto& x : ids) { const auto* t = p.track (x); const bool uses = t->output == id || std::any_of (t->sends.begin(), t->sends.end(), [&] (auto& s) { return s.bus == id; }) || std::any_of (t->effects.begin(), t->effects.end(), [&] (auto& e) { return e.sidechain == id; }); if (! uses) continue; auto* e = p.edit (x); if (e->output == id) e->output.clear(); std::erase_if (e->sends, [&] (auto& s) { return s.bus == id; }); for (auto& f : e->effects) if (f.sidechain == id) f.sidechain.clear(); } });
+    edit ([&] (Project& p) { const int i = p.indexOf (id); if (i < 0) return; p.tracks.erase (p.tracks.begin() + i); std::vector<String> ids { "master" }; for (auto& t : p.tracks) ids.push_back (t->id); for (auto& x : ids) { const auto* t = p.track (x); const bool uses = t->output == id || std::any_of (t->sends.begin(), t->sends.end(), [&] (auto& s) { return s.bus == id; }) || std::any_of (t->effects.begin(), t->effects.end(), [&] (auto& e) { return e.sidechain == id; }); if (! uses) continue; auto* e = p.edit (x); if (e->output == id) e->output.clear(); std::erase_if (e->sends, [&] (auto& s) { return s.bus == id; }); std::erase_if (e->lanes, [&] (auto& l) { return l.target == "send:" + id; }); for (auto& f : e->effects) if (f.sidechain == id) f.sidechain.clear(); } });
 }
 void Session::moveTrack (const String& id, int by) { const int i = current->indexOf (id), j = i + by; if (i < 0 || j < 0 || j >= (int) current->tracks.size()) return; edit ([i, j] (Project& p) { auto t = p.tracks[(size_t) i]; p.tracks.erase (p.tracks.begin() + i); p.tracks.insert (p.tracks.begin() + j, t); }, "move"); }
-void Session::duplicateTrack (const String& id) { const auto* t = current->track (id); if (! t || t->kind == Track::Kind::master) return; auto n = *t; n.id = newId(); n.name += " copy"; n.armed = n.monitor = false; n.effects = cloneEffects (n.effects); for (auto& c : n.clips) c.id = newId(); edit ([&] (Project& p) { p.add (n, p.indexOf (id) + 1); }); selectTrack (n.id); }
+void Session::duplicateTrack (const String& id) { const auto* t = current->track (id); if (! t || t->kind == Track::Kind::master) return; auto n = *t; n.id = newId(); n.name += " copy"; n.armed = n.monitor = false; { const auto old = n.effects; n.effects = cloneEffects (n.effects); for (auto& l : n.lanes) for (size_t i = 0; i < old.size(); ++i) l.target = l.target.replace ("fx:" + old[i].id + ":", "fx:" + n.effects[i].id + ":"); } for (auto& c : n.clips) c.id = newId(); edit ([&] (Project& p) { p.add (n, p.indexOf (id) + 1); }); selectTrack (n.id); }
 
 /* ---------- clips ---------- */
 void Session::editClip (const String& id, const std::function<void (Clip&)>& f, const String& key) { edit ([&] (Project& p) { if (auto [t, c] = p.editClip (id); c) f (*c); }, key.isEmpty() ? key : key + ":" + id); }
@@ -272,15 +272,36 @@ void Session::separate (const SeparateOptions& o)
 /* ---------- effects ---------- */
 void Session::editEffect (const String& t, const String& id, const std::function<void (Effect&)>& f, const String& key) { editTrack (t, [&] (Track& x) { for (auto& e : x.effects) if (e.id == id) f (e); }, key.isEmpty() ? key : key + ":" + id); }
 void Session::addEffect (const String& t, Effect e) { const bool hosted = e.type == FxType::plugin; const auto id = e.id; editTrack (t, [&] (Track& x) { x.effects.push_back (std::move (e)); }); if (hosted && audio.engine().processor (id) == nullptr) say ("The plugin could not be loaded: " + plugins.lastError, true); }
-void Session::removeEffect (const String& t, const String& id) { plugins.closeWindow (id); editTrack (t, [&] (Track& x) { std::erase_if (x.effects, [&] (auto& e) { return e.id == id; }); }); }
+void Session::removeEffect (const String& t, const String& id) { plugins.closeWindow (id); editTrack (t, [&] (Track& x) { std::erase_if (x.effects, [&] (auto& e) { return e.id == id; }); std::erase_if (x.lanes, [&] (auto& l) { return effectLane (l.target).first == id; }); }); }
 void Session::moveEffect (const String& t, const String& id, int to) { editTrack (t, [&] (Track& x) { auto it = std::find_if (x.effects.begin(), x.effects.end(), [&] (auto& e) { return e.id == id; }); if (it == x.effects.end()) return; auto e = *it; x.effects.erase (it); x.effects.insert (x.effects.begin() + juce::jlimit (0, (int) x.effects.size(), to), e); }); }
-void Session::loadChain (const String& t, const std::vector<Effect>& fx) { if (auto* x = current->track (t)) for (auto& e : x->effects) plugins.closeWindow (e.id); editTrack (t, [&] (Track& x) { x.effects = cloneEffects (fx); }); }
+void Session::loadChain (const String& t, const std::vector<Effect>& fx) { if (auto* x = current->track (t)) for (auto& e : x->effects) plugins.closeWindow (e.id); editTrack (t, [&] (Track& x) { x.effects = cloneEffects (fx); std::erase_if (x.lanes, [] (auto& l) { return l.target.startsWith ("fx:"); }); }); }
 void Session::learnNoise (const String& trackId, const String& fxId)
 {
     const auto* t = current->track (trackId); if (! t || t->clips.empty()) { say ("This track has no audio to learn from"); return; } int64 a = std::numeric_limits<int64>::max(), b = 0; for (auto& c : t->clips) { a = std::min (a, c.start); b = std::max (b, c.end()); } const bool quiet = ! range; if (range) { a = range->start; b = range->end; } b = std::min (b, a + current->sampleRate * 60);
-    Project p; p.sampleRate = current->sampleRate; Track x = *t; x.volume.clear(); x.panning.clear(); x.volumeDb = x.pan = 0; x.mute = x.solo = false; x.output.clear(); x.sends.clear(); x.effects.erase (std::find_if (x.effects.begin(), x.effects.end(), [&] (auto& e) { return e.id == fxId; }), x.effects.end()); p.add (x); auto r = std::make_shared<Render> (p, "master", &plugins);
+    Project p; p.sampleRate = current->sampleRate; Track x = *t; x.volume.clear(); x.panning.clear(); std::erase_if (x.lanes, [] (auto& l) { return l.target == "mute"; }); x.volumeDb = x.pan = 0; x.mute = x.solo = false; x.output.clear(); x.sends.clear(); x.effects.erase (std::find_if (x.effects.begin(), x.effects.end(), [&] (auto& e) { return e.id == fxId; }), x.effects.end()); p.add (x); auto r = std::make_shared<Render> (p, "master", &plugins);
     jobs.start ("Learn noise", [r, a, b, quiet] (const Job& j) { std::vector<float> L, R; r->run (a, b, [&] (auto* v, int64 n) { for (int64 i = 0; i < n; i += 2) { L.push_back (v[i]); R.push_back (v[i + 1]); } }, { [&] (double q) { j.update (q); }, j.cancelled }); return yosegi::learnNoise (L.data(), R.data(), (int64) L.size(), quiet); },
         [this, trackId, fxId, quiet] (std::vector<float> n) { auto v = std::make_shared<const std::vector<float>> (std::move (n)); editEffect (trackId, fxId, [v] (Effect& e) { e.noise = v; }); say (quiet ? "Learned noise from the quietest moments" : "Learned noise from the selection"); });
+}
+
+/* ---------- automation ---------- */
+std::optional<LaneInfo> Session::lane (const String& id, const String& name) const
+{
+    const auto* t = current->track (id); if (! t) return {}; auto i = laneInfo (*current, *t, name); const auto [fx, what] = effectLane (name);
+    if (i && what.startsWithChar ('p') && what.substring (1).containsOnly ("0123456789")) for (auto& e : t->effects) if (e.id == fx && e.type == FxType::plugin) if (auto* p = audio.engine().processor (fx)) { const int n = what.substring (1).getIntValue(); if (n < p->paramCount()) { i->label = e.pluginName + ": " + p->paramName (n); i->value = p->paramValue (n); } }
+    return i;
+}
+void Session::showLane (const String& id, const String& name) { if (name.isEmpty()) lanes.erase (id); else lanes[id] = name; notify (viewChange | selectionChange); }
+void Session::clearLane (const String& id, const String& name) { editTrack (id, [&] (Track& t) { lanePoints (t, name).clear(); std::erase_if (t.lanes, [] (auto& l) { return l.points.empty(); }); }); }
+void Session::writeLane (const String& id, const String& name, double v, const String& key)
+{
+    const auto info = lane (id, name); if (! info) return; const auto at = std::max<int64> (0, audio.heard()); const auto gesture = key + name; const bool going = playing() && writing == gesture && lastWrite >= 0 && lastWrite <= at; const auto from = going ? lastWrite : at;
+    editTrack (id, [&] (Track& t)
+    {
+        auto& p = lanePoints (t, name);
+        // A new pass starts with a point that holds the old value, so what came before keeps its shape.
+        if (playing() && ! going && ! p.empty() && at > 0) { const double was = curveAt (p, at - 1, info->stepped, info->log); std::erase_if (p, [&] (auto& q) { return q.frame == at - 1; }); p.push_back ({ at - 1, was }); }
+        std::erase_if (p, [&] (auto& q) { return q.frame > from && q.frame <= at || q.frame == at; }); p.push_back ({ at, v }); std::sort (p.begin(), p.end(), [] (auto& a, auto& b) { return a.frame < b.frame; });
+    }, "dragwrite" + key); lastWrite = at; writing = gesture;
 }
 
 /* ---------- markers ---------- */

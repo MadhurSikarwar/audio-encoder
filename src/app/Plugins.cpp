@@ -24,6 +24,11 @@ public:
         // A broken plugin must not be able to poison the whole mix.
         for (int i = 0; i < n; ++i) { L[i] = std::isfinite (l[i]) ? l[i] : 0.f; R[i] = std::isfinite (r[i]) ? r[i] : 0.f; }
     }
+    void automate (int i, double v) override { if (auto* p = param (i)) p->setValue ((float) v); }
+    int paramCount() const override { return plugin->getParameters().size(); }
+    String paramName (int i) const override { auto* p = param (i); return p ? p->getName (60) : String(); }
+    double paramValue (int i) const override { auto* p = param (i); return p ? p->getValue() : 0; }
+    juce::AudioProcessorParameter* param (int i) const { return plugin->getParameters()[i]; }
     std::unique_ptr<juce::AudioPluginInstance> plugin;
 
 private:

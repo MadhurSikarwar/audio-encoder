@@ -12,10 +12,27 @@ void item (juce::PopupMenu& m, const String& label, std::function<void()> action
 }
 void showMenu (juce::PopupMenu m, juce::Component* at) { auto o = juce::PopupMenu::Options().withStandardItemHeight (25); m.showMenuAsync (at ? o.withTargetComponent (at) : o.withMousePosition()); }
 
-static juce::Range<double> laneRange (int lane) { return lane == 2 ? juce::Range<double> (-1, 1) : juce::Range<double> (-48, 12); }
-static const std::vector<AutoPoint>& lanePoints (const Track& t, int lane) { return lane == 2 ? t.panning : t.volume; }
-static std::vector<AutoPoint>& lanePoints (Track& t, int lane) { return lane == 2 ? t.panning : t.volume; }
-static float laneY (double v, int lane, int y, int h) { const auto r = laneRange (lane); return (float) (y + 7 + (1 - (v - r.getStart()) / r.getLength()) * (h - 14)); }
+static float laneY (double v, const LaneInfo& i, int y, int h) { return (float) (y + 7 + (1 - juce::jlimit (0.0, 1.0, i.position (v))) * (h - 14)); }
+
+/** Every curve a track can have. Curves that exist are ticked. */
+static juce::PopupMenu laneMenu (Session& s, const String& id)
+{
+    juce::PopupMenu m; const auto* t = s.project().track (id); if (! t) return m; const auto it = s.lanes.find (id); const String shown = it == s.lanes.end() ? String() : it->second;
+    auto add = [&] (juce::PopupMenu& to, const String& lane, const String& label) { item (to, label, [&s, id, lane, shown] { s.showLane (id, lane == shown ? String() : lane); }, true, {}, automated (*t, lane)); }; std::map<String, juce::PopupMenu> effects, bands; std::vector<String> order;
+    for (auto& lane : possibleLanes (s.project(), *t))
+    {
+        const auto info = s.lane (id, lane); if (! info) continue; const auto [fx, what] = effectLane (lane); if (fx.isEmpty()) { add (m, lane, info->label); continue; } if (! effects.contains (fx)) order.push_back (fx);
+        const auto rest = info->label.fromFirstOccurrenceOf (": ", false, false); add (what.startsWith ("band") ? bands[fx] : effects[fx], lane, rest.substring (0, 1).toUpperCase() + rest.substring (1));
+    }
+    if (! order.empty()) m.addSeparator();
+    for (auto& fx : order)
+    {
+        auto& sub = effects[fx]; if (bands.contains (fx)) sub.addSubMenu ("Bands", bands[fx]); const auto name = s.lane (id, "fx:" + fx + ":on")->label.upToLastOccurrenceOf (": ", false, false);
+        if (auto* p = s.audio.engine().processor (fx); p && p->paramCount() > 0) { sub.addSeparator(); constexpr int page = 28; const int n = std::min (p->paramCount(), 2000); for (int a = 0; a < n; a += page) { juce::PopupMenu q; for (int i = a; i < std::min (n, a + page); ++i) add (n > page ? q : sub, "fx:" + fx + ":p" + String (i), p->paramName (i)); if (n > page) sub.addSubMenu (p->paramName (a) + " to " + p->paramName (std::min (n, a + page) - 1), q); } }
+        m.addSubMenu (name, sub);
+    }
+    if (shown.isNotEmpty()) { m.addSeparator(); item (m, "Clear this curve", [&s, id, shown] { s.clearLane (id, shown); }, automated (*t, shown), {}, false, true); item (m, "Hide", [&s, id] { s.showLane (id, {}); }); } return m;
+}
 
 TimelineCanvas::TimelineCanvas (Session& x) : s (x) { setTitle ("Timeline"); setBufferedToImage (true); setOpaque (true); }
 int TimelineCanvas::contentHeight() const { int h = 0; for (auto& t : s.project().tracks) h += t->height; return h; }
@@ -29,7 +46,7 @@ TimelineCanvas::Hit TimelineCanvas::hit (Point<int> p) const
     int y = top - scroll; for (auto& t : pr.tracks)
     {
         const int h = t->height; if (p.y >= y + h) { y += h; continue; }
-        if (auto l = s.lanes.find (t->id); l != s.lanes.end()) { const auto& pts = lanePoints (*t, l->second); int at = -1; for (int i = 0; i < (int) pts.size(); ++i) if (std::hypot (x ((double) pts[(size_t) i].frame) - p.x, laneY (pts[(size_t) i].value, l->second, y, h) - (float) p.y) < 8) at = i; return { Part::point, t->id, {}, {}, at, y }; }
+        if (auto l = s.lanes.find (t->id); l != s.lanes.end()) if (const auto info = s.lane (t->id, l->second)) { const auto& pts = lanePoints (*t, l->second); int at = -1; for (int i = 0; i < (int) pts.size(); ++i) if (std::hypot (x ((double) pts[(size_t) i].frame) - p.x, laneY (pts[(size_t) i].value, *info, y, h) - (float) p.y) < 8) at = i; return { Part::point, t->id, {}, {}, at, y }; }
         for (auto c = t->clips.rbegin(); c != t->clips.rend(); ++c)
         {
             const double a = x ((double) c->start), b = x ((double) c->end()); if (p.x < a - 3 || p.x > b + 3) continue; Part part = Part::clip;
@@ -89,11 +106,21 @@ void TimelineCanvas::paintClip (Graphics& g, const Track& t, const Clip& c, int 
     else { g.setColour (col::edge); g.fillRect ((float) a, Y, 1.f, H); g.fillRect ((float) b - 1, Y, 1.f, H); }
 }
 
-void TimelineCanvas::paintAutomation (Graphics& g, const Track& t, int lane, int y)
+void TimelineCanvas::paintAutomation (Graphics& g, const Track& t, const String& lane, int y)
 {
-    const int h = t.height, w = getWidth(); const auto& pts = lanePoints (t, lane); const auto& v = s.view; g.setColour (col::well.withAlpha (0.66f)); g.fillRect (0, y, w, h); g.setColour (col::faint.withAlpha (0.5f)); g.fillRect (0.f, laneY (0, lane, y, h), (float) w, 1.f); juce::Path p; p.startNewSubPath (0, laneY (automation (pts, (int64) v.start), lane, y, h));
-    for (auto& q : pts) if (const double px = x ((double) q.frame); px >= 0 && px <= w) p.lineTo ((float) px, laneY (q.value, lane, y, h)); p.lineTo ((float) w, laneY (automation (pts, (int64) (v.start + w * v.fpp)), lane, y, h)); g.setColour (col::brass); g.strokePath (p, juce::PathStrokeType (1.6f)); g.setColour (col::skin); for (auto& q : pts) g.fillPath (hexagon ({ (float) x ((double) q.frame), laneY (q.value, lane, y, h) }, 5.5f));
-    if (pts.empty()) { g.setColour (col::dim); g.setFont (type (12)); g.drawText (lane == 2 ? "Click to add a pan point" : "Click to add a volume point", 10, y + h - 20, 300, 16, Just::centredLeft); }
+    const auto info = s.lane (t.id, lane); if (! info) return; const int h = t.height, w = getWidth(); const auto& pts = lanePoints (t, lane); const auto& v = s.view; auto Y = [&] (double value) { return laneY (value, *info, y, h); };
+    g.setColour (col::well.withAlpha (0.7f)); g.fillRect (0, y, w, h); g.setColour (col::faint.withAlpha (0.5f)); g.fillRect (0.f, Y (info->value), (float) w, 1.f);
+    if (! pts.empty())
+    {
+        auto value = [&] (double px) { return curveAt (pts, (int64) (v.start + px * v.fpp), info->stepped, info->log); }; juce::Path p; p.startNewSubPath (0, Y (value (0))); float last = Y (value (0));
+        for (auto& q : pts) if (const double px = x ((double) q.frame); px >= 0 && px <= w) { if (info->stepped) p.lineTo ((float) px, last); last = Y (q.value); p.lineTo ((float) px, last); } if (info->stepped) p.lineTo ((float) w, last); else p.lineTo ((float) w, Y (value (w)));
+        g.setColour (col::brass); g.strokePath (p, juce::PathStrokeType (1.6f)); g.setColour (col::skin);
+        // Points shrink when they sit close together, so a written curve stays readable.
+        for (size_t i = 0; i < pts.size(); ++i) { const double px = x ((double) pts[i].frame); double gap = 1e9; if (i) gap = std::min (gap, px - x ((double) pts[i - 1].frame)); if (i + 1 < pts.size()) gap = std::min (gap, x ((double) pts[i + 1].frame) - px); if (px > -8 && px < w + 8) g.fillPath (hexagon ({ (float) px, Y (pts[i].value) }, (float) juce::jlimit (1.8, 5.5, gap * 0.4))); }
+    }
+    // The name of the curve sits on plain lacquer, and the point under the pointer says its value.
+    const auto bold = type (12, semibold); const auto label = pts.empty() ? info->label + ", click to add a point" : info->label; const Rectangle<float> tab (6, (float) (y + h) - 23, (float) textWidth (label, bold) + 18, 17); g.setColour (col::edge.withAlpha (0.92f)); g.fillPath (mitre (tab, 6)); g.setColour (col::brass); g.setFont (bold); g.drawText (label, tab, Just::centred);
+    if ((isMouseOver() || drag) && hot.track == t.id && hot.point >= 0 && hot.point < (int) pts.size()) { const auto& q = pts[(size_t) hot.point]; const auto text = info->text (q.value); const float tw = (float) textWidth (text, bold) + 14, px = (float) x ((double) q.frame), py = Y (q.value); const Rectangle<float> box (std::min (px + 10, (float) w - tw - 4), juce::jlimit ((float) y + 2, (float) (y + h) - 20, py - 8), tw, 17); g.setColour (col::skin); g.fillPath (mitre (box, 5)); g.setColour (col::ink); g.drawText (text, box, Just::centred); }
 }
 
 void TimelineCanvas::paint (Graphics& g)
@@ -173,9 +200,11 @@ void TimelineCanvas::clipDrag (const Hit& h, const MouseEvent& e)
 
 void TimelineCanvas::pointDrag (const Hit& h, const MouseEvent& e)
 {
-    const int lane = s.lanes[h.track], H = s.project().track (h.track)->height; const auto r = laneRange (lane); auto value = [=] (int y) { const double v = r.getEnd() - (double) (y - h.y - 7) / (H - 14) * r.getLength(), q = lane == 2 ? std::round (v * 100) / 100 : std::round (v * 10) / 10; return r.clipValue (std::abs (q) < r.getLength() / 60 ? 0 : q); }; auto frame = std::make_shared<int64> ((int64) frameAt (e.x));
-    auto sort = [] (std::vector<AutoPoint>& p) { std::sort (p.begin(), p.end(), [] (auto& a, auto& b) { return a.frame < b.frame; }); }; if (h.point >= 0) *frame = lanePoints (*s.project().track (h.track), lane)[(size_t) h.point].frame; else s.editTrack (h.track, [&] (Track& t) { auto& p = lanePoints (t, lane); p.push_back ({ *frame, value (e.y) }); sort (p); });
-    drag = [this, id = h.track, lane, value, frame, sort] (const MouseEvent& m, const String& k) { int64 to = (int64) frameAt (m.x); const auto& all = lanePoints (*s.project().track (id), lane); while (std::any_of (all.begin(), all.end(), [&] (auto& q) { return q.frame == to && to != *frame; })) ++to; s.editTrack (id, [&] (Track& t) { auto& p = lanePoints (t, lane); for (auto& q : p) if (q.frame == *frame) { q.frame = to; q.value = value (m.y); break; } sort (p); }, k); *frame = to; };
+    const String lane = s.lanes[h.track]; const auto info = s.lane (h.track, lane); if (! info) return; const int H = s.project().track (h.track)->height; const bool adds = lane == "volume" || lane == "pan";
+    auto value = [=, info = *info] (int y) { const double v = info.at (1 - (double) (y - h.y - 7) / (H - 14)); return adds && std::abs (v) < (info.hi - info.lo) / 60 ? 0 : v; }; auto frame = std::make_shared<int64> ((int64) frameAt (e.x)); auto sort = [] (std::vector<AutoPoint>& p) { std::sort (p.begin(), p.end(), [] (auto& a, auto& b) { return a.frame < b.frame; }); };
+    if (h.point >= 0) *frame = lanePoints (*s.project().track (h.track), lane)[(size_t) h.point].frame; else s.editTrack (h.track, [&] (Track& t) { auto& p = lanePoints (t, lane); p.push_back ({ *frame, value (e.y) }); sort (p); });
+    auto mark = [this, id = h.track, lane, frame] { const auto& p = lanePoints (*s.project().track (id), lane); hot = { Part::point, id, {}, {}, -1, 0 }; for (int i = 0; i < (int) p.size(); ++i) if (p[(size_t) i].frame == *frame) hot.point = i; repaint(); }; mark();
+    drag = [this, id = h.track, lane, value, frame, sort, mark] (const MouseEvent& m, const String& k) { int64 to = (int64) frameAt (m.x); const auto& all = lanePoints (*s.project().track (id), lane); while (std::any_of (all.begin(), all.end(), [&] (auto& q) { return q.frame == to && to != *frame; })) ++to; s.editTrack (id, [&] (Track& t) { auto& p = lanePoints (t, lane); for (auto& q : p) if (q.frame == *frame) { q.frame = to; q.value = value (m.y); break; } sort (p); }, k); *frame = to; mark(); };
 }
 
 void TimelineCanvas::mouseDrag (const MouseEvent& e) { if (! drag) return; if (! moved && e.getDistanceFromDragStart() < 3) return; moved = true; const auto f = drag; f (e, "drag" + String (dragId) + "t"); }
@@ -183,7 +212,7 @@ void TimelineCanvas::mouseUp (const MouseEvent&) { const auto r = std::exchange 
 void TimelineCanvas::mouseExit (const MouseEvent&) { hoverX = -1; }
 void TimelineCanvas::mouseMove (const MouseEvent& e)
 {
-    const auto h = hit (e.getPosition()); using C = juce::MouseCursor; hoverX = e.x; setMouseCursor (h.part == Part::clip ? (s.splitTool ? C::IBeamCursor : C::NormalCursor) : h.part == Part::left || h.part == Part::right ? C::LeftRightResizeCursor : h.part == Part::fadeIn || h.part == Part::fadeOut || h.part == Part::marker ? C::PointingHandCursor : h.part == Part::point ? (h.point >= 0 ? C::DraggingHandCursor : C::CrosshairCursor) : C::NormalCursor);
+    const auto h = hit (e.getPosition()); using C = juce::MouseCursor; hoverX = e.x; if (const int now = h.part == Part::point ? h.point : -1; now != hot.point || (now >= 0 && h.track != hot.track)) { hot = h; hot.point = now; repaint(); } setMouseCursor (h.part == Part::clip ? (s.splitTool ? C::IBeamCursor : C::NormalCursor) : h.part == Part::left || h.part == Part::right ? C::LeftRightResizeCursor : h.part == Part::fadeIn || h.part == Part::fadeOut || h.part == Part::marker ? C::PointingHandCursor : h.part == Part::point ? (h.point >= 0 ? C::DraggingHandCursor : C::CrosshairCursor) : C::NormalCursor);
 }
 void TimelineCanvas::mouseDoubleClick (const MouseEvent& e) { const auto h = hit (e.getPosition()); if (h.part == Part::marker) renameMarker (h.marker); else if (h.part == Part::marks) s.addMarker (Marker::Kind::section, (int64) frameAt (e.x)); else if (h.clip.isNotEmpty()) if (auto* c = s.project().clip (h.clip).second) s.setRange (Range { c->start, c->end() }); }
 void TimelineCanvas::mouseMagnify (const MouseEvent& e, float k) { s.zoom (1 / (double) k, e.x); }
@@ -214,7 +243,7 @@ void TimelineCanvas::menuFor (const Hit& h, double f)
         const auto id = h.marker; Marker::Kind now {}; for (auto& k : s.project().markers) if (k.id == id) now = k.kind; item (m, "Rename...", [this, id] { renameMarker (id); }); for (auto [k, l] : { std::pair { Marker::Kind::section, "Section" }, { Marker::Kind::sync, "Sync point" }, { Marker::Kind::beat, "Beat" } }) item (m, l, [&S, id, k = k] { S.editMarker (id, [k] (Marker& q) { q.kind = k; }); }, true, {}, now == k); m.addSeparator(); item (m, "Delete marker", [&S, id] { S.removeMarker (id); }, true, {}, false, true);
         item (m, "Delete all beat markers", [&S] { S.edit ([] (Project& p) { std::erase_if (p.markers, [] (auto& q) { return q.kind == Marker::Kind::beat; }); }); }, true, {}, false, true);
     }
-    else if (h.part == Part::point) { const int lane = s.lanes[h.track]; item (m, "Delete point", [&S, h, lane] { S.editTrack (h.track, [&] (Track& t) { auto& p = lanePoints (t, lane); p.erase (p.begin() + h.point); }); }, h.point >= 0, {}, false, true); item (m, "Clear this lane", [&S, h, lane] { S.editTrack (h.track, [&] (Track& t) { lanePoints (t, lane).clear(); }); }, true, {}, false, true); }
+    else if (h.part == Part::point) { const String lane = s.lanes[h.track]; item (m, "Delete point", [&S, h, lane] { S.editTrack (h.track, [&] (Track& t) { auto& p = lanePoints (t, lane); p.erase (p.begin() + h.point); }); }, h.point >= 0, {}, false, true); m.addSeparator(); m.addSubMenu ("Automation", laneMenu (S, h.track)); }
     else
     {
         item (m, "Add section marker", [&S, at] { S.addMarker (Marker::Kind::section, at); }, true, "M"); item (m, "Add sync point", [&S, at] { S.addMarker (Marker::Kind::sync, at); }); item (m, "Paste at playhead", [&S] { S.pasteClips(); }, true, "Ctrl+V"); m.addSeparator(); item (m, "Loop time selection", [&S] { S.toggleLoop(); }, s.range.has_value(), "L"); item (m, "Clear audio in time selection", [&S] { S.clearRange(); }, s.range.has_value(), {}, false, true); item (m, "Cut time selection out of all tracks", [&S] { S.selectClips ({}); S.rippleDelete(); }, s.range.has_value(), {}, false, true); item (m, "Insert silence of this length on all tracks", [&S] { S.insertSilence(); }, s.range.has_value()); item (m, "Crossfade overlapping clips", [&S] { S.edit ([] (Project& p) { p.crossfade = ! p.crossfade; }); }, true, {}, s.project().crossfade); item (m, "Zoom to time selection", [&S] { S.zoomToRange(); }, s.range.has_value(), "Z"); m.addSeparator(); item (m, "Add track", [&S] { S.addTrack(); }, true, "Ctrl+T"); item (m, "Add bus", [&S] { S.addTrack (Track::Kind::bus); }, true, "Ctrl+B");
@@ -229,12 +258,12 @@ void TimelineCanvas::itemDropped (const SourceDetails& d) { dropping = false; co
 TrackHead::TrackHead (Session& x, const String& i) : id (i), s (x)
 {
     for (auto* c : std::initializer_list<juce::Component*> { &name, &mute, &solo, &arm, &lane, &more }) addAndMakeVisible (c); name.setEditable (false, false, true); name.setFont (type (13, medium)); name.setBorderSize ({ 0, 0, 0, 0 }); name.setInterceptsMouseClicks (false, true); name.onTextChange = [this] { const auto t = name.getText().trim(); if (t.isNotEmpty()) s.editTrack (id, [t] (Track& q) { q.name = t; }); else refresh(); };
-    mute.onColour = col::orange; solo.onColour = col::brass; arm.onColour = col::lacquer; mute.setTooltip ("Mute"); solo.setTooltip ("Solo"); arm.setTooltip ("Arm for recording"); lane.setTooltip ("Show volume, then pan automation"); mute.onClick = [this] { s.editTrack (id, [] (Track& t) { t.mute = ! t.mute; }); }; solo.onClick = [this] { s.editTrack (id, [] (Track& t) { t.solo = ! t.solo; }); }; arm.onClick = [this] { s.setArmed (id, ! arm.getToggleState()); };
-    lane.onClick = [this] { auto& l = s.lanes; if (! l.contains (id)) l[id] = 1; else if (l[id] == 1) l[id] = 2; else l.erase (id); refresh(); s.notify (viewChange); }; more.onClick = [this] { menu(); }; refresh();
+    mute.onColour = col::orange; solo.onColour = col::brass; arm.onColour = col::lacquer; mute.setTooltip ("Mute"); solo.setTooltip ("Solo"); arm.setTooltip ("Arm for recording"); lane.setTooltip ("Automation: choose what moves over time"); mute.onClick = [this] { s.editTrack (id, [] (Track& t) { t.mute = ! t.mute; }); }; solo.onClick = [this] { s.editTrack (id, [] (Track& t) { t.solo = ! t.solo; }); }; arm.onClick = [this] { s.setArmed (id, ! arm.getToggleState()); };
+    lane.onClick = [this] { showMenu (laneMenu (s, id), &lane); }; more.onClick = [this] { menu(); }; refresh();
 }
 void TrackHead::refresh()
 {
-    const auto* t = s.project().track (id); if (! t) return; if (! name.isBeingEdited()) name.setText (t->name, juce::dontSendNotification); name.setColour (juce::Label::textColourId, s.track == id ? col::skin : col::text); mute.on (t->mute); solo.on (t->solo); arm.on (t->armed); arm.setVisible (t->kind == Track::Kind::audio); const auto l = s.lanes.find (id); lane.on (l != s.lanes.end()); lane.setButtonText (l == s.lanes.end() ? "Auto" : l->second == 2 ? "Pan" : "Vol"); for (auto* b : { &mute, &solo, &arm }) b->setTitle (b->getTooltip() + " " + t->name); repaint();
+    const auto* t = s.project().track (id); if (! t) return; if (! name.isBeingEdited()) name.setText (t->name, juce::dontSendNotification); name.setColour (juce::Label::textColourId, s.track == id ? col::skin : col::text); mute.on (t->mute); solo.on (t->solo); arm.on (t->armed); arm.setVisible (t->kind == Track::Kind::audio); const auto l = s.lanes.find (id); lane.on (l != s.lanes.end()); lane.setButtonText ("Auto"); for (auto* b : { &mute, &solo, &arm }) b->setTitle (b->getTooltip() + " " + t->name); repaint();
 }
 void TrackHead::resized() { auto r = getLocalBounds().withTrimmedLeft (badge + 10).withTrimmedRight (6).withTrimmedTop (6); auto a = r.removeFromTop (20); more.setBounds (a.removeFromRight (24)); name.setBounds (a); r.removeFromTop (3); auto b = r.removeFromTop (21); for (auto* q : { &mute, &solo }) { q->setBounds (b.removeFromLeft (25)); b.removeFromLeft (3); } if (arm.isVisible()) { arm.setBounds (b.removeFromLeft (25)); b.removeFromLeft (3); } lane.setBounds (b.removeFromLeft (42)); }
 void TrackHead::paint (Graphics& g)
