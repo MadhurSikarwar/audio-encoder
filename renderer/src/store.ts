@@ -34,11 +34,11 @@ export const S = () => useStore.getState();
 export const set = useStore.setState;
 
 let lastKey: string | undefined, lastTime = 0;
-/** Applies an undoable change. Edits sharing a key within a second (a slider drag) become one undo step. */
+/** Applies an undoable change. Edits sharing a key within a second, or during one pointer drag, become one undo step. */
 export function edit(fn: (p: Project) => void, key?: string): void {
   const s = S(), next = produce(s.project, (d) => { fn(d as Project); });
   if (next === s.project) return;
-  const now = performance.now(), merge = key !== undefined && key === lastKey && now - lastTime < 1000 && s.past.length > 0;
+  const now = performance.now(), merge = key !== undefined && key === lastKey && (key.startsWith('drag') || now - lastTime < 1000) && s.past.length > 0;
   lastKey = key; lastTime = now;
   set({ project: next, past: merge ? s.past : [...s.past.slice(-199), s.project], future: [] });
   prune();
