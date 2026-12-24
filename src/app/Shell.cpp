@@ -76,7 +76,7 @@ bool Shell::keyPressed (const juce::KeyPress& k)
 {
     if (frame) return true; const auto m = k.getModifiers(); const bool ctrl = m.isCtrlDown(), shift = m.isShiftDown(); const int c = k.getKeyCode(); const int ch = (int) k.getTextCharacter(); auto key = [c] (char x) { return c == x || c == juce::CharacterFunctions::toLowerCase (x); }; if (m.isAltDown()) return false; const auto now = s.audio.heard();
     // Arrow keys move the selected clips, or the playhead when nothing is selected.
-    auto arrows = [this] (int dir, bool far, bool fine) { const auto& p = s.project(); const double sr = p.sampleRate, beat = p.bpm > 0 ? 60 * sr / p.bpm : 0; const bool moving = ! s.clips.empty(); s.nudge ((int64) std::llround (dir * (fine ? sr * 0.001 : far ? (beat > 0 ? beat : sr * (moving ? 0.1 : 5)) : sr * (moving ? 0.01 : 1)))); };
+    auto arrows = [this] (int dir, bool far, bool fine) { const auto& p = s.project(); const double sr = p.sampleRate, beat = s.tempo().empty() ? 0 : s.tempo().at ((double) s.audio.heard()).beat; const bool moving = ! s.clips.empty(); s.nudge ((int64) std::llround (dir * (fine ? sr * 0.001 : far ? (beat > 0 ? beat : sr * (moving ? 0.1 : 5)) : sr * (moving ? 0.01 : 1)))); };
     if (ctrl)
     {
         if (c == juce::KeyPress::leftKey || c == juce::KeyPress::rightKey) { arrows (c == juce::KeyPress::rightKey ? 1 : -1, false, true); return true; }

@@ -26,7 +26,7 @@ public:
     double frameAt (double px) const { return std::max (0.0, s.view.start + px * s.view.fpp); }
 
 private:
-    enum class Part { ruler, marks, marker, nothing, lane, clip, left, right, fadeIn, fadeOut, point };
+    enum class Part { ruler, marks, marker, tempo, nothing, lane, clip, left, right, fadeIn, fadeOut, point };
     struct Hit { Part part = Part::nothing; String track, clip, marker; int point = -1, y = 0; };
     Hit hot; // the automation point under the pointer
     Session& s; bool dropping = false; int hoverX = -1; std::unique_ptr<juce::TextEditor> rename;

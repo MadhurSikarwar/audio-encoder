@@ -1,4 +1,5 @@
 #include "Session.h"
+#include "Look.h"
 
 namespace yosegi
 {
@@ -20,6 +21,7 @@ void Session::notify (int what) { listeners.call ([what] (Listener& l) { l.sessi
 /* ---------- editing ---------- */
 void Session::publish (int extra)
 {
+    bars = TempoMap (*current);
     // Selections must never point at something that is gone.
     std::erase_if (clips, [this] (auto& id) { return current->clip (id).second == nullptr; }); if (current->track (track) == nullptr) track = "master"; std::erase_if (lanes, [this] (auto& l) { return ! lane (l.first, l.second); });
     audio.sync (*current); notify (projectChange | extra);
@@ -89,12 +91,12 @@ void Session::setArmed (const String& id, bool on)
 void Session::toggleRecord()
 {
     if (audio.recording()) { stop(); return; } if (std::none_of (current->tracks.begin(), current->tracks.end(), [] (auto& t) { return t->armed; })) { say ("Press R on the track you want to record to first"); return; }
-    if (playing()) audio.player().stop(); const auto& p = *current; const double beat = p.bpm > 0 ? 60.0 * p.sampleRate / p.bpm : p.sampleRate / 2.0; const auto lead = (int64) std::llround (beat * (p.bpm > 0 ? p.beatsPerBar : 4) * std::max (1, countBars)); punchRange.reset(); loopRange.reset(); bool clicks = countBars > 0;
+    if (playing()) audio.player().stop(); const auto& p = *current; const double from = (double) (p.loop ? p.loopStart : punch && range ? range->start : audio.heard()), beat = bars.empty() ? p.sampleRate / 2.0 : bars.at (from).beat; const int inBar = bars.empty() ? 4 : bars.at (from).perBar; const auto lead = (int64) std::llround (beat * inBar * std::max (1, countBars)); punchRange.reset(); loopRange.reset(); bool clicks = countBars > 0;
     // A loop is recorded round and round. Punching in plays the music that leads up to the selection, so it needs no clicks.
     if (p.loop && p.loopEnd > p.loopStart) { loopRange = Range { p.loopStart, p.loopEnd }; audio.player().seek (p.loopStart); }
     else if (punch) { if (! range) { say ("Drag across the ruler to choose what to record, or turn off punch-in"); return; } punchRange = range; audio.player().seek (std::max<int64> (0, range->start - lead)); clicks = false; }
     audio.loopTakes = loopRange.has_value(); if (! audio.startRecording (*current, recordings())) { audio.loopTakes = false; say ("Recording could not start. Check the input in Audio settings.", true); return; }
-    audio.stopPreview(); audio.sync (*current); if (clicks) audio.countIn (lead, beat, p.bpm > 0 ? p.beatsPerBar : 4); else audio.player().play(); notify (playChange);
+    audio.stopPreview(); audio.sync (*current); if (clicks) audio.countIn (lead, beat, inBar); else audio.player().play(); notify (playChange);
 }
 void Session::finishRecording()
 {
@@ -107,7 +109,7 @@ void Session::finishRecording()
 }
 void Session::tapTempo()
 {
-    const auto now = juce::Time::currentTimeMillis(); if (! taps.empty() && now - taps.back() > 2000) taps.clear(); taps.push_back (now); if (taps.size() > 9) taps.erase (taps.begin()); if (taps.size() < 3) return; const double bpm = 60000.0 * (double) (taps.size() - 1) / (double) (taps.back() - taps.front()); edit ([bpm] (Project& p) { p.bpm = std::round (bpm * 10) / 10; }, "tap");
+    const auto now = juce::Time::currentTimeMillis(); if (! taps.empty() && now - taps.back() > 2000) taps.clear(); taps.push_back (now); if (taps.size() > 9) taps.erase (taps.begin()); if (taps.size() < 3) return; const double bpm = 60000.0 * (double) (taps.size() - 1) / (double) (taps.back() - taps.front()); setTempoHere (std::round (bpm * 10) / 10, bars.empty() ? current->beatsPerBar : bars.at ((double) audio.heard()).perBar, "tap");
 }
 
 /* ---------- media ---------- */
@@ -259,10 +261,10 @@ void Session::matchLoudness (const String& id, double want)
         say (g < full ? "Set to " + String (l.integrated + g, 1) + " LUFS. Going louder would clip, so use a limiter to reach " + String (want, 1) + "." : "Set to " + String (want, 1) + " LUFS");
     });
 }
-void Session::findBeats (const String& id)
+void Session::findBeats (const String& id, bool follow)
 {
-    const auto* c = current->clip (id).second; if (! c) return; jobs.start ("Find beats", [s = Span { c->source, c->offset, c->offset + c->length }, rate = current->sampleRate] (const Job& j) { return yosegi::findBeats (s, rate, j); }, [this, shift = c->start - c->offset] (const Beats& b)
-    { edit ([&] (Project& p) { std::erase_if (p.markers, [] (auto& m) { return m.kind == Marker::Kind::beat; }); for (auto f : b.frames) p.markers.push_back ({ newId(), {}, f + shift, Marker::Kind::beat }); p.bpm = b.bpm; p.beatOffset = b.frames.empty() ? 0 : b.frames.front() + shift; }); say ("Found " + String (b.frames.size()) + " beats at " + String (b.bpm, 1) + " BPM"); });
+    const auto* c = current->clip (id).second; if (! c) return; jobs.start ("Find beats", [s = Span { c->source, c->offset, c->offset + c->length }, rate = current->sampleRate] (const Job& j) { return yosegi::findBeats (s, rate, j); }, [this, follow, shift = c->start - c->offset] (const Beats& b)
+    { edit ([&] (Project& p) { std::erase_if (p.markers, [] (auto& m) { return m.kind == Marker::Kind::beat; }); for (auto f : b.frames) p.markers.push_back ({ newId(), {}, f + shift, Marker::Kind::beat }); p.bpm = b.bpm; p.beatOffset = b.frames.empty() ? 0 : b.frames.front() + shift; p.tempos.clear(); if (follow) { std::vector<int64> beats; for (auto f : b.frames) beats.push_back (f + shift); followBeats (p, beats); } }); const int n = (int) current->tempos.size(); say ("Found " + String (b.frames.size()) + " beats at " + String (b.bpm, 1) + " BPM" + (! follow ? "" : n ? ", with " + String (n) + (n == 1 ? " tempo change" : " tempo changes") : ". The tempo is steady.")); });
 }
 void Session::align (const String& id, const String& ref)
 {
@@ -334,6 +336,14 @@ void Session::writeLane (const String& id, const String& name, double v, const S
 /* ---------- markers ---------- */
 void Session::addMarker (Marker::Kind k, int64 f) { edit ([&] (Project& p) { p.markers.push_back ({ newId(), {}, std::max<int64> (0, f), k }); }); }
 void Session::editMarker (const String& id, const std::function<void (Marker&)>& f, const String& key) { edit ([&] (Project& p) { for (auto& m : p.markers) if (m.id == id) f (m); }, key.isEmpty() ? key : key + ":" + id); }
+void Session::setTempoHere (double bpm, int perBar, const String& key) { edit ([&, at = audio.heard()] (Project& p) { setTempo (p, at, bpm, perBar); }, key); }
+void Session::addTempo (int64 f)
+{
+    if (bars.empty()) { say ("Set the first tempo below, then add changes"); return; } const auto at = std::max<int64> (0, (int64) std::llround (bars.nearest ((double) f, bars.at ((double) f).beat * 0.99, bars.at ((double) f).beat * 1.01))); const auto now = bars.at ((double) at);
+    edit ([&] (Project& p) { std::erase_if (p.tempos, [at] (auto& c) { return c.frame == at; }); p.tempos.push_back ({ at, now.bpm, now.perBar }); std::sort (p.tempos.begin(), p.tempos.end(), [] (auto& a, auto& b) { return a.frame < b.frame; }); }); seek (at); say ("The tempo below now applies from " + ui::timeText (at, current->sampleRate, 2) + " on");
+}
+void Session::removeTempo (int i) { edit ([i] (Project& p) { if (i >= 0 && i < (int) p.tempos.size()) p.tempos.erase (p.tempos.begin() + i); }); }
+void Session::moveTempo (int i, int64 f, const String& key) { edit ([=] (Project& p) { if (i < 0 || i >= (int) p.tempos.size()) return; const int64 lo = i ? p.tempos[(size_t) i - 1].frame + 1 : 0, hi = i + 1 < (int) p.tempos.size() ? p.tempos[(size_t) i + 1].frame - 1 : std::numeric_limits<int64>::max(); p.tempos[(size_t) i].frame = std::clamp (f, lo, hi); }, key); }
 void Session::removeMarker (const String& id) { edit ([&] (Project& p) { std::erase_if (p.markers, [&] (auto& m) { return m.id == id; }); }); }
 
 /* ---------- view ---------- */

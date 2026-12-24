@@ -27,7 +27,7 @@ void Audio::sync (const Project& p)
         auto e = std::make_unique<Engine> (p.sampleRate, &plugins); auto n = std::make_unique<Player> (*e); plugins.closeAll();
         { const juce::ScopedLock sl (devices.getAudioCallbackLock()); const std::lock_guard g (prefetchLock); n->level = play->level.load(); eng.swap (e); play.swap (n); projectRate = p.sampleRate; fed = 0; previewOn = false; reference.reset(); referenceOn = false; for (auto& r : resample) r.reset(); } n.reset(); e.reset();
     }
-    eng->setProject (p); play->setLoop (p.loop && (! rec || loopTakes), p.loopStart, p.loopEnd); play->monitoring = std::any_of (p.tracks.begin(), p.tracks.end(), [] (auto& t) { return t->monitor; }); bpm = p.bpm; beatZero = p.beatOffset; beatsPerBar = p.beatsPerBar;
+    eng->setProject (p); play->setLoop (p.loop && (! rec || loopTakes), p.loopStart, p.loopEnd); play->monitoring = std::any_of (p.tracks.begin(), p.tracks.end(), [] (auto& t) { return t->monitor; }); if (auto next = std::make_shared<const TempoMap> (p); ! (*next == *tempo)) { const juce::ScopedLock sl (devices.getAudioCallbackLock()); tempo.swap (next); }
 }
 
 int64 Audio::deviceLatency() const { auto* d = devices.getCurrentAudioDevice(); return d ? (int64) (d->getOutputLatencyInSamples() * projectRate / deviceRate) : 0; }
@@ -96,12 +96,13 @@ void Audio::render (float* L, float* R, int n, Engine::Input in)
     if (mono) for (int i = 0; i < n; ++i) L[i] = R[i] = (L[i] + R[i]) * 0.5f;
     stereo.add (L, R, n, projectRate);
     if (previewOn && previewFile) { float a[256], b[256]; for (int i = 0; i < n; i += 256) { const int m = std::min (256, n - i); previewFile->read (previewPos, m, a, b); for (int k = 0; k < m; ++k) { L[i + k] += a[k]; R[i + k] += b[k]; } previewPos += m; } if (previewPos >= previewFile->frames) previewOn = false; }
-    if (const double t = bpm; metronome && rolling && t > 0)
+    if (metronome && rolling && ! tempo->empty())
     {
-        const double beat = 60 * projectRate / t; for (int i = 0; i < n; ++i)
+        // Clicks fall on the lines of the grid that start in this block, or in the few milliseconds before it.
+        for (int i = 0; i < n; ++i)
         {
-            const double pos = (double) (at + i - beatZero) / beat, whole = std::floor (pos); if ((pos - whole) * beat < 1 && pos > -0.01) { clickPhase = 0; clickHz = (int64) whole % beatsPerBar == 0 ? 1600 : 1050; }
-            click (L + i, R + i);
+            const double f = (double) (at + i); const auto& part = tempo->at (f); const double beats = (f - (double) part.start) / part.beat, whole = std::floor (beats);
+            if ((beats - whole) * part.beat < 1 && f > -1) { clickPhase = 0; const auto k = (int64) whole % part.perBar; clickHz = k == 0 ? 1600 : 1050; } click (L + i, R + i);
         }
     }
 }

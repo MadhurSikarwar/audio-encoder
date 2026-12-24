@@ -63,6 +63,6 @@ public:
 
 private:
     Session& s; PlayButton playButton; ui::Button start { ui::Icon::start, "Go to start (Home)", ui::Button::Style::normal }, record { ui::Icon::record, "Record on armed tracks (R)", ui::Button::Style::normal }, loop { ui::Icon::loop, "Loop the time selection (L)", ui::Button::Style::normal }, click { ui::Icon::click, "Metronome (K)", ui::Button::Style::normal }, options { ui::Icon::more, "Recording options" }, tap { "Tap", ui::Button::Style::quiet }, beatOne { "Set beat 1", ui::Button::Style::quiet };
-    ui::Segments compare { { "Original", "Processed", "Reference" }, "Compare" }; ui::NumberBox bpm, bar; juce::Rectangle<int> clock, barText, tempoText, info; String time, position; juce::VBlankAttachment frames; void sessionChanged (int) override; void tick();
+    ui::Segments compare { { "Original", "Processed", "Reference" }, "Compare" }; ui::NumberBox bpm, bar; juce::Rectangle<int> clock, barText, tempoText, info; String time, position; juce::VBlankAttachment frames; void sessionChanged (int) override; void tick(); void showTempo(); double bpmValue = 0, barValue = 4;
 };
 } // namespace yosegi
