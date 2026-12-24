@@ -8,7 +8,7 @@ namespace yosegi
 void item (juce::PopupMenu&, const String& label, std::function<void()> action, bool enabled = true, const String& key = {}, bool ticked = false, bool danger = false);
 void showMenu (juce::PopupMenu, juce::Component* at = nullptr);
 
-constexpr int headWidth = 218;
+constexpr int headWidth = 232;
 
 /** Clips, automation, markers and the ruler. Painted into a buffer that is redrawn only when something changes. */
 class TimelineCanvas : public juce::Component, public juce::FileDragAndDropTarget, public juce::DragAndDropTarget
@@ -40,13 +40,23 @@ class TrackHead : public juce::Component
 {
 public:
     TrackHead (Session&, const String& trackId); void refresh(); void paint (juce::Graphics&) override; void resized() override; void mouseDown (const juce::MouseEvent&) override; void mouseDrag (const juce::MouseEvent&) override; void mouseMove (const juce::MouseEvent&) override; void mouseDoubleClick (const juce::MouseEvent&) override { name.showEditor(); }
-    const String id; void showLevel();
+    const String id; void showLevel(); static constexpr int badge = 46;
 
 private:
     Session& s; juce::Label name; ui::Button mute { "M", ui::Button::Style::tag }, solo { "S", ui::Button::Style::tag }, arm { "R", ui::Button::Style::tag }, lane { "Auto", ui::Button::Style::tag }, more { ui::Icon::more, "Track menu" }; int startHeight = 0; bool sizing = false; float level = -90; void menu();
 };
 
-class Timeline : public juce::Component, private Session::Listener, private juce::ScrollBar::Listener
+/** The whole project in miniature. Dragging it moves the view. */
+class Overview : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    explicit Overview (Session& x) : s (x) { setTitle ("Overview"); setTooltip ("The whole project. Drag to move, double-click to show everything."); setMouseCursor (juce::MouseCursor::DraggingHandCursor); } void paint (juce::Graphics&) override; void mouseDown (const juce::MouseEvent&) override; void mouseDrag (const juce::MouseEvent&) override; void mouseDoubleClick (const juce::MouseEvent&) override { s.fit(); }
+
+private:
+    Session& s; double grab = 0; double length() const { return std::max ({ (double) s.project().end() * 1.04, s.view.start + s.viewWidth * s.view.fpp, 1.0 }); }
+};
+
+class Timeline : public juce::Component, private Session::Listener
 {
 public:
     explicit Timeline (Session&); ~Timeline() override; void resized() override; void paint (juce::Graphics&) override; TimelineCanvas canvas;
@@ -54,8 +64,7 @@ public:
 private:
     struct Playhead : juce::Component { explicit Playhead (Timeline& t) : owner (t) { setInterceptsMouseClicks (false, false); } void paint (juce::Graphics&) override; Timeline& owner; float x = -10; };
     struct Heads : juce::Component { void paint (juce::Graphics& g) override { g.fillAll (ui::col::base); } };
-    struct Empty : juce::Component { explicit Empty (Session&); void paint (juce::Graphics&) override; void resized() override; ui::Button import { "Import files", ui::Button::Style::primary }, open { "Open project" }, track { "Add empty track" }; };
-    Session& s; Playhead playhead { *this }; Heads heads; Empty empty; juce::OwnedArray<TrackHead> rows; juce::ScrollBar across { false }; ui::Button addTrack { ui::Icon::plus, "Add track or bus" }; juce::VBlankAttachment frames; int meterTick = 0;
-    void sessionChanged (int) override; void scrollBarMoved (juce::ScrollBar*, double) override; void layoutHeads(); void tick();
+    Session& s; Playhead playhead { *this }; Heads heads; juce::OwnedArray<TrackHead> rows; Overview overview; ui::Button addTrack { ui::Icon::plus, "Add track or bus" }; juce::VBlankAttachment frames; int meterTick = 0; float overX = -1;
+    void sessionChanged (int) override; void layoutHeads(); void tick();
 };
 } // namespace yosegi
