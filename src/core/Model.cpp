@@ -54,6 +54,12 @@ const std::vector<FxSpec>& allSpecs()
     using P = Param;
     static const std::vector<const char*> onOff { "Off", "On" };
     static const std::vector<FxSpec> all {
+        { FxType::synth, "synth", "Yosegi synth", "Eight instruments made from scratch", {
+            { "sound", "Sound", 0, 7, 0, "", 1, false, { "Electric piano", "Organ", "Soft pad", "Plucked string", "Bass", "Lead", "Bells", "Drum kit" } }, { "bright", "Brightness", 0, 100, 50, "%", 1 }, { "attack", "Attack", 0, 3000, 0, "ms", 1 }, { "release", "Release", 10, 6000, 300, "ms", 1, true },
+            { "vibrato", "Vibrato", 0, 100, 0, "%", 1 }, { "touch", "Touch", 0, 100, 70, "%", 1 }, { "tune", "Tune", -1200, 1200, 0, "cents", 1 }, { "level", "Level", -36, 12, 0, "dB" } } },
+        { FxType::sampler, "sampler", "Sampler", "Plays any recording from the keyboard", {
+            { "root", "Recorded note", 0, 127, 60, "", 1 }, { "mode", "Plays", 0, 2, 0, "", 1, false, { "While held", "To the end", "Looped" } }, { "start", "Start", 0, 100, 0, "%", 0.1 }, { "attack", "Attack", 0, 2000, 1, "ms", 1 }, { "release", "Release", 1, 5000, 120, "ms", 1, true },
+            { "touch", "Touch", 0, 100, 70, "%", 1 }, { "tune", "Tune", -1200, 1200, 0, "cents", 1 }, { "level", "Level", -36, 12, 0, "dB" } } },
         { FxType::eq, "eq", "Parametric EQ", "Shape tone with draggable bands", { { "output", "Output", -24, 24, 0, "dB" } } },
         { FxType::compressor, "compressor", "Compressor", "Evens out level", {
             { "threshold", "Threshold", -60, 0, -20, "dB", 0.5 }, { "ratio", "Ratio", 1, 20, 3, ":1", 0.1, true }, { "knee", "Knee", 0, 24, 6, "dB", 0.5 },

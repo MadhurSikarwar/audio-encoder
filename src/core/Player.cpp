@@ -15,7 +15,7 @@ void Player::render (float* L, float* R, int n, Engine::Input in)
             if (wantPlay) { if (! live) engine.reset(); rolling = true; fade = 0; }
         }
         const bool looping = loop && rolling && pos < loopEnd; int m = std::min (n - at, kBlock); if (looping) m = (int) std::min<int64> (m, loopEnd - pos);
-        const float* shifted[64]; Engine::Input part { shifted, std::min (in.count, 64) }; for (int c = 0; c < part.count; ++c) shifted[c] = in.channels[c] + at;
+        const float* shifted[64]; Engine::Input part { shifted, std::min (in.count, 64), in.midi, in.midiCount, in.midiBase + at }; for (int c = 0; c < part.count; ++c) shifted[c] = in.channels[c] + at;
         if (rolling || live) engine.process (pos, m, L + at, R + at, rolling, part); else { std::fill_n (L + at, m, 0.f); std::fill_n (R + at, m, 0.f); }
         const float goal = rolling ? (leaving ? 0.f : 1.f) : live ? 1.f : 0.f;
         for (int i = at; i < at + m; ++i) { fade = goal > fade ? std::min (goal, fade + step) : std::max (goal, fade - step); L[i] *= fade * lv; R[i] *= fade * lv; }

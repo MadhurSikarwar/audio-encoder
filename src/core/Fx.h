@@ -1,6 +1,6 @@
 #pragma once
 #include "Dsp.h"
-#include "Model.h"
+#include "Midi.h"
 #include "Room.h"
 
 namespace yosegi
@@ -15,6 +15,7 @@ struct FxParams
     int numBands = 0;
     std::shared_ptr<const std::vector<double>> noise; // power per bin
     std::shared_ptr<const Impulse> impulse;
+    std::shared_ptr<const std::vector<float>> sample; // interleaved stereo, for the sampler
     FxParams() = default;
     explicit FxParams (const Effect&, double sr = 48000);
 };
@@ -28,6 +29,10 @@ public:
     /** scL and scR feed the detector of dynamics effects; they are the input itself without a sidechain. */
     virtual void process (float* L, float* R, int n, const float* scL, const float* scR) = 0;
     virtual void reset() = 0;
+    /** Notes for the coming block. Called before process on tracks that play notes. */
+    virtual void midi (const MidiBlock&) {}
+    /** True for instruments, which make sound rather than change it. */
+    virtual bool generates() const { return false; }
     virtual int latency() const { return 0; }
     /** Parameters of hosted plugins, all from 0 to 1. Built-in effects are automated through update. */
     virtual void automate (int /*index*/, double /*value*/) {}

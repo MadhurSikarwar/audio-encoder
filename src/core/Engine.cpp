@@ -33,13 +33,13 @@ double fadeGain (const Clip& c, int64 i)
 /** One effect plus a dry path of equal delay, so bypassing neither shifts timing nor clicks. */
 struct Engine::Slot
 {
-    Slot (FxType t, std::unique_ptr<Processor> p) : type (t), proc (std::move (p)), dry (proc ? proc->latency() : 0) {}
-    FxType type; std::unique_ptr<Processor> proc; DelayLine dry; Smooth wet { 1 }; bool bypass = false;
+    Slot (FxType t, std::unique_ptr<Processor> p) : type (t), proc (std::move (p)), dry (proc ? proc->latency() : 0), instrument (proc && proc->generates()) {}
+    FxType type; std::unique_ptr<Processor> proc; DelayLine dry; const bool instrument; Smooth wet { 1 }; bool bypass = false;
     void reset() { if (proc) proc->reset(); dry.reset(); wet.cur = NAN; }
     void process (float* L, float* R, int n, bool original, double sr, const float* sl, const float* srr)
     {
         if (! proc) return;
-        wet.target = bypass || original ? 0 : 1; const double d = wet.step (n, sr, 0.008); Buf a, b; dry.process (L, R, a.data(), b.data(), n); proc->process (L, R, n, sl, srr);
+        wet.target = bypass || (original && ! instrument) ? 0 : 1; const double d = wet.step (n, sr, 0.008); Buf a, b; dry.process (L, R, a.data(), b.data(), n); proc->process (L, R, n, sl, srr);
         if (d == 0 && wet.cur == 1) return;
         double w = wet.cur; for (int i = 0; i < n; ++i) { w += d; const auto k = (size_t) i; L[i] = (float) (a[k] + (L[i] - a[k]) * w); R[i] = (float) (b[k] + (R[i] - b[k]) * w); }
         wet.finish (d, w); if (wet.cur == 0) proc->reduction = 0;
@@ -86,11 +86,12 @@ struct Engine::Edge { int from; bool pre, main; double gain; std::shared_ptr<Del
 struct Engine::Node
 {
     Meter meter; Smooth in { 1 }, gl { 1 }, gr { 1 }, gate { 1 }; Buf L {}, R {}, preL {}, preR {}; std::map<String, std::shared_ptr<Smooth>> sends;
-    void reset() { in.cur = gl.cur = gr.cur = gate.cur = NAN; } // sends belong to the thread that builds plans
+    MidiBlock midi; std::array<bool, 128> held {}; int64 expected = -1; const MidiPart* seen = nullptr; // notes started by clips
+    void reset() { in.cur = gl.cur = gr.cur = gate.cur = NAN; held.fill (false); expected = -1; } // sends belong to the thread that builds plans
 };
 struct Engine::NodePlan
 {
-    std::shared_ptr<Node> node; std::vector<SlotPlan> chain; std::vector<ClipPlan> clips; std::vector<Edge> inputs; std::vector<AutoPoint> volume, pan, mute; int inLatency = 0; std::shared_ptr<DelayLine> align;
+    std::shared_ptr<Node> node; std::vector<SlotPlan> chain; std::vector<ClipPlan> clips; std::vector<Edge> inputs; std::vector<AutoPoint> volume, pan, mute; std::shared_ptr<const MidiPart> part; bool notes = false, armed = false; int inLatency = 0; std::shared_ptr<DelayLine> align;
     double inGain = 1, volumeDb = 0, panPos = 0; bool audible = true, monitor = false, stereoIn = false, used = true; int input = 0, outLatency = 0; juce::uint32 idHash = 0;
 };
 struct Engine::Plan { std::vector<NodePlan> nodes; int output = 0; TempoMap tempo; };
@@ -155,7 +156,7 @@ void Engine::setProject (const Project& p)
             if (t.kind == Track::Kind::bus && k != i) for (auto& s : f.sends) if (s.bus == t.id && ! needs (k, i)) { add (false, s.preFader, s.db, lanePoints (f, "send:" + s.bus)); break; }
         }
         for (auto& c : playedClips (t, p.crossfade)) { ClipPlan cp { c, PcmFile::open (c.source), PcmFile::open (c.dry), dbToGain (c.gainDb) }; cp.clip.name.clear(); cp.clip.edits.clear(); files->push_back (cp); n.clips.push_back (std::move (cp)); }
-        n.volume = t.volume; n.pan = t.panning; n.mute = lanePoints (t, "mute"); n.inLatency = before; n.inGain = dbToGain (t.inputGainDb); n.volumeDb = t.volumeDb; n.panPos = t.pan; n.audible = audible[(size_t) i]; n.monitor = t.monitor; n.input = t.input; n.stereoIn = t.stereoInput;
+        n.volume = t.volume; n.pan = t.panning; n.mute = lanePoints (t, "mute"); n.inLatency = before; n.inGain = dbToGain (t.inputGainDb); n.volumeDb = t.volumeDb; n.panPos = t.pan; n.audible = audible[(size_t) i]; n.monitor = t.monitor && t.kind == Track::Kind::audio; n.notes = playsNotes (t); n.armed = t.armed; if (n.notes) n.part = midiPart (t); n.input = t.input; n.stereoIn = t.stereoInput;
         plan->nodes.push_back (std::move (n));
     }
     plan->tempo = TempoMap (p); plan->output = place[(size_t) out]; totalLatency = lat[(size_t) out];
@@ -175,6 +176,25 @@ static void ramp (Smooth& a, Smooth& b, float* L, float* R, int n, double sr, do
 {
     const double da = a.step (n, sr, seconds), db = b.step (n, sr, seconds); double x = a.cur, y = b.cur; if (da == 0 && db == 0 && x == 1 && y == 1) return;
     for (int i = 0; i < n; ++i) { x += da; y += db; L[i] = (float) (L[i] * x); R[i] = (float) (R[i] * y); } a.finish (da, x); b.finish (db, y);
+}
+
+/** Collects what a track's instruments hear in this block: its clips while the song runs, and the keyboard. */
+void Engine::gather (NodePlan& p, int64 pos, int n, bool rolling, Input in)
+{
+    auto& nd = *p.node; auto& out = nd.midi; out.count = 0; const auto& part = *p.part;
+    // After a jump, a stop or an edit, notes that should no longer sound are ended and those that should already sound are started.
+    if (! rolling || pos != nd.expected || nd.seen != p.part.get())
+    {
+        std::array<int, 128> want {}; const bool jumped = rolling && pos != nd.expected; if (rolling) for (auto& q : part.notes) { if (q.on >= pos) break; if (q.off > pos) want[(size_t) q.pitch] = q.velocity; }
+        for (size_t i = 0; i < 128; ++i) { if (nd.held[i] && ! want[i]) { out.add (0, 0x80, (int) i, 0); nd.held[i] = false; } else if (want[i] && ! nd.held[i]) { out.add (0, 0x90, (int) i, want[i]); nd.held[i] = true; } } if (jumped || ! rolling) { if (nd.expected >= 0) out.add (0, 0xb0, 64, 0); } nd.seen = p.part.get();
+    }
+    nd.expected = rolling ? pos + n : -1;
+    if (rolling) for (auto e = std::lower_bound (part.events.begin(), part.events.end(), pos, [] (auto& m, int64 f) { return m.frame < f; }); e != part.events.end() && e->frame < pos + n; ++e) { out.add ((int) (e->frame - pos), e->status, e->a, e->b); if (e->status == 0x90) nd.held[e->a & 127] = true; else if (e->status == 0x80) nd.held[e->a & 127] = false; }
+    if (in.midiCount > 0 && (p.armed || p.idHash == midiHash.load (std::memory_order_relaxed)))
+    {
+        for (int i = 0; i < in.midiCount; ++i) if (const int at = in.midi[i].offset - in.midiBase; at >= 0 && at < n) out.add (at, in.midi[i].status, in.midi[i].a, in.midi[i].b);
+        for (int i = 1; i < out.count; ++i) { const auto m = out.events[(size_t) i]; int k = i; for (; k > 0 && out.events[(size_t) k - 1].offset > m.offset; --k) out.events[(size_t) k] = out.events[(size_t) k - 1]; out.events[(size_t) k] = m; } // both lists are in order already, and nothing here may allocate
+    }
 }
 
 void Engine::run (NodePlan& p, int64 pos, int n, bool rolling, bool dry, Input in)
@@ -198,8 +218,10 @@ void Engine::run (NodePlan& p, int64 pos, int n, bool rolling, bool dry, Input i
         for (int i = 0; i < n; ++i) { g += d; L[i] = (float) (L[i] + a[(size_t) i] * g); R[i] = (float) (R[i] + b[(size_t) i] * g); } e.smooth->finish (d, g);
     }
     nd.in.target = p.inGain; { Smooth copy = nd.in; ramp (nd.in, copy, L, R, n, sr); }
+    if (p.notes) gather (p, pos, n, rolling, in);
     for (auto& s : p.chain)
     {
+        if (p.notes && s.slot->proc) s.slot->proc->midi (nd.midi);
         if (! s.lanes.empty() || s.synced()) s.follow (pos + n - s.late, (int64) (sr * 0.011), current->tempo, sr);
         const float *sl = L, *srr = R; if (s.side >= 0) { auto& f = *current->nodes[(size_t) s.side].node; s.sideDelay->process (f.L.data(), f.R.data(), a.data(), b.data(), n); sl = a.data(); srr = b.data(); }
         s.slot->process (L, R, n, dry, sr, sl, srr);

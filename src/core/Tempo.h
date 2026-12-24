@@ -18,6 +18,8 @@ public:
     struct Position { int64 bar; int beat; double phase; }; // counted from 0; phase runs from 0 to 1 inside the beat
     Position position (double frame) const;
     double frameOf (int64 bar, int beat = 0) const;
+    /** Beats since the first bar, running evenly through tempo changes, and back. */
+    double beats (double frame) const; double frame (double beats) const;
     /** Calls back for each line of a grid whose lines are at least `apart` frames from each other. */
     void grid (double from, double to, double apart, const std::function<void (double frame, bool bar)>&) const;
     /** The nearest line of a grid whose cells are between `least` and `most` frames wide. */

@@ -45,9 +45,15 @@ enum class FadeCurve { linear, equalPower, smooth };
 /** One recording of a moment that was recorded more than once. `shift` is its position relative to the other takes, in media frames. */
 struct Take { String mediaId, name; int64 shift = 0; std::vector<SpectralEdit> edits; bool operator== (const Take&) const = default; };
 
+/** A note of a MIDI clip. Its start counts from where the clip's content begins. */
+struct Note { int64 start = 0, length = 1; int pitch = 60, velocity = 100; bool operator== (const Note&) const = default; };
+/** Pedal, bend, pressure and other controllers. */
+struct Control { int64 frame = 0; juce::uint8 status = 0xb0, a = 0, b = 0; bool operator== (const Control&) const = default; };
+
 struct Clip
 {
     String id, name, mediaId;
+    bool midi = false; std::vector<Note> notes; std::vector<Control> controls; // a clip holds either notes or a recording
     int64 start = 0, offset = 0, length = 0, fadeIn = 0, fadeOut = 0;
     double gainDb = 0;
     FadeCurve curve = FadeCurve::equalPower;
@@ -62,7 +68,7 @@ struct Clip
     int64 end() const { return start + length; }
 };
 
-enum class FxType { eq, compressor, multiband, limiter, gate, deesser, transient, saturation, reverb, delay, chorus, width, bass, clarity, hum, denoise, declick, declip, pitch, room, amp, gain, plugin };
+enum class FxType { synth, sampler, eq, compressor, multiband, limiter, gate, deesser, transient, saturation, reverb, delay, chorus, width, bass, clarity, hum, denoise, declick, declip, pitch, room, amp, gain, plugin };
 enum class BandType { bell, lowShelf, highShelf, highPass, lowPass, bandPass, bandStop, notch };
 
 struct Band
@@ -85,7 +91,7 @@ struct Effect
     std::vector<Band> bands;
     std::shared_ptr<const std::vector<float>> noise; // learned profile in dB per bin
     String pluginName, plugin, state;                // description XML and base64 state of a hosted plugin
-    Source impulse; String impulsePath;              // a recorded room, for the room reverb
+    Source impulse; String impulsePath;              // a recorded room for the room reverb, or the sound a sampler plays
     String sidechain;                                // track that drives the detector; empty means the track itself
     double get (const char* key) const;
     void set (const char* key, double v);
@@ -98,7 +104,7 @@ struct Send { String bus; double db = 0; bool preFader = false; };
 
 struct Track
 {
-    enum class Kind { audio, bus, master };
+    enum class Kind { audio, bus, master, instrument };
     String id, name;
     Kind kind = Kind::audio;
     juce::uint32 colour = 0xff3aa59b;

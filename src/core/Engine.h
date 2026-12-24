@@ -47,7 +47,7 @@ public:
     /** Delay in samples between timeline position and output. */
     int latency() const { return totalLatency; }
 
-    struct Input { const float* const* channels = nullptr; int count = 0; };
+    struct Input { const float* const* channels = nullptr; int count = 0; const MidiMessage* midi = nullptr; int midiCount = 0, midiBase = 0; /* added to offsets that count from an earlier point */ };
     /** Renders n <= kBlock frames from pos. With rolling false only live inputs and tails are heard. */
     void process (int64 pos, int n, float* L, float* R, bool rolling = true, Input in = {});
     /** Clears tails and jumps parameters to their targets. Audio thread. */
@@ -59,6 +59,7 @@ public:
     LoudnessMeter loudness;
     Tap masterTap, trackTap;
     std::atomic<juce::uint32> tapHash { 0 }; // which strip feeds trackTap
+    std::atomic<juce::uint32> midiHash { 0 }; // which instrument hears the keyboard, besides those that are armed
     static juce::uint32 hash (const String& id) { return (juce::uint32) id.hashCode(); }
 
     /** For the interface. Null when the strip or effect does not exist. */
@@ -73,7 +74,7 @@ private:
     std::map<String, std::shared_ptr<Slot>> slots; std::map<String, std::shared_ptr<Node>> nodes; std::map<String, std::shared_ptr<DelayLine>> delays;
     std::atomic<Plan*> pending { nullptr }; Plan* current = nullptr; std::array<std::atomic<Plan*>, 8> retired {}; std::atomic<int> totalLatency { 0 };
     std::shared_ptr<const std::vector<ClipPlan>> clipsForPrefetch; mutable juce::CriticalSection prefetchLock;
-    void collect(); void takePlan(); void run (NodePlan&, int64 pos, int n, bool rolling, bool dry, Input);
+    void collect(); void takePlan(); void run (NodePlan&, int64 pos, int n, bool rolling, bool dry, Input); void gather (NodePlan&, int64 pos, int n, bool rolling, Input);
     std::shared_ptr<DelayLine> delayFor (const String& key, int length, std::map<String, std::shared_ptr<DelayLine>>& keep);
 };
 } // namespace yosegi

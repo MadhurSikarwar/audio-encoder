@@ -20,6 +20,9 @@ TempoMap::Position TempoMap::position (double f) const
 }
 double TempoMap::frameOf (int64 bar, int beat) const { if (parts.empty()) return 0; size_t i = parts.size() - 1; while (i > 0 && bar < parts[i].firstBar) --i; const auto& p = parts[i]; return (double) p.start + ((double) (bar - p.firstBar) * p.perBar + beat) * p.beat; }
 
+double TempoMap::beats (double f) const { double sum = 0; for (size_t i = 0; i < parts.size(); ++i) { const bool last = i + 1 == parts.size() || f < (double) parts[i + 1].start; const double end = last ? f : (double) parts[i + 1].start; sum += (end - (double) parts[i].start) / parts[i].beat; if (last) break; } return sum; }
+double TempoMap::frame (double b) const { for (size_t i = 0; i < parts.size(); ++i) { const double here = i + 1 == parts.size() ? 1e300 : (double) (parts[i + 1].start - parts[i].start) / parts[i].beat; if (b < here) return (double) parts[i].start + b * parts[i].beat; b -= here; } return 0; }
+
 void TempoMap::grid (double from, double to, double apart, const std::function<void (double, bool)>& line) const
 {
     for (size_t i = 0; i < parts.size(); ++i)

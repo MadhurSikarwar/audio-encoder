@@ -61,6 +61,7 @@ var toVar (const Clip& c)
     Obj o; o ("id", c.id) ("name", c.name) ("mediaId", c.mediaId) ("start", c.start) ("offset", c.offset) ("length", c.length) ("fadeIn", c.fadeIn) ("fadeOut", c.fadeOut) ("gainDb", c.gainDb)
         ("curve", (int) c.curve) ("reversed", c.reversed) ("speed", c.speed) ("semitones", c.semitones) ("keepPitch", c.keepPitch) ("source", toVar (c.source)) ("dry", toVar (c.dry))
         ("edits", toVar (c.edits));
+    if (c.midi) o ("midi", true) ("notes", list (c.notes, [] (auto& n) -> var { return juce::Array<var> { n.start, n.length, n.pitch, n.velocity }; })) ("controls", list (c.controls, [] (auto& k) -> var { return juce::Array<var> { k.frame, (int) k.status, (int) k.a, (int) k.b }; }));
     if (! c.takes.empty()) o ("takes", list (c.takes, [] (auto& t) -> var { return Obj() ("mediaId", t.mediaId) ("name", t.name) ("shift", t.shift) ("edits", toVar (t.edits)); })) ("take", c.take);
     return o;
 }
@@ -70,6 +71,12 @@ Clip clip (const var& v)
     Clip c; c.id = v["id"].toString(); c.name = v["name"].toString(); c.mediaId = v["mediaId"].toString(); c.start = frames (v, "start"); c.offset = (int64) v["offset"]; c.length = frames (v, "length");
     c.fadeIn = std::min (c.length, frames (v, "fadeIn")); c.fadeOut = std::min (c.length - c.fadeIn, frames (v, "fadeOut")); c.gainDb = num (v, "gainDb", 0); c.curve = pick (v["curve"], FadeCurve::smooth, FadeCurve::equalPower); c.reversed = flag (v, "reversed");
     c.speed = juce::jlimit (0.25, 4.0, num (v, "speed", 1)); c.semitones = juce::jlimit (-24.0, 24.0, num (v, "semitones", 0)); c.keepPitch = flag (v, "keepPitch", true); c.source = source (v["source"]); c.dry = source (v["dry"]);
+    if (flag (v, "midi"))
+    {
+        c.midi = true; c.fadeIn = c.fadeOut = 0;
+        if (auto* a = v["notes"].getArray()) for (auto& n : *a) if (n.size() == 4) c.notes.push_back ({ (int64) n[0], std::max<int64> (1, (int64) n[1]), juce::jlimit (0, 127, (int) n[2]), juce::jlimit (1, 127, (int) n[3]) });
+        if (auto* a = v["controls"].getArray()) for (auto& k : *a) if (k.size() == 4) c.controls.push_back ({ (int64) k[0], (juce::uint8) (int) k[1], (juce::uint8) ((int) k[2] & 127), (juce::uint8) ((int) k[3] & 127) });
+    }
     c.edits = editsFrom (v["edits"]); if (auto* a = v["takes"].getArray(); a && a->size() > 1) { for (auto& t : *a) c.takes.push_back ({ t["mediaId"].toString(), t["name"].toString(), (int64) t["shift"], editsFrom (t["edits"]) }); c.take = juce::jlimit (0, (int) c.takes.size() - 1, (int) num (v, "take", 0)); }
     return c;
 }
@@ -90,7 +97,7 @@ var toVar (const Track& t)
 
 Track track (const var& v)
 {
-    Track t; t.id = v["id"].toString(); if (t.id.isEmpty()) t.id = newId(); t.name = v["name"].toString(); t.kind = pick (v["kind"], Track::Kind::master); t.colour = (juce::uint32) (int64) v["colour"] | 0xff000000; t.height = juce::jlimit (30, 600, (int) num (v, "height", 92));
+    Track t; t.id = v["id"].toString(); if (t.id.isEmpty()) t.id = newId(); t.name = v["name"].toString(); t.kind = pick (v["kind"], Track::Kind::instrument); t.colour = (juce::uint32) (int64) v["colour"] | 0xff000000; t.height = juce::jlimit (30, 600, (int) num (v, "height", 92));
     t.inputGainDb = num (v, "inputGainDb", 0); t.volumeDb = juce::jlimit (-120.0, 24.0, num (v, "volumeDb", 0)); t.pan = juce::jlimit (-1.0, 1.0, num (v, "pan", 0)); t.mute = flag (v, "mute"); t.solo = flag (v, "solo"); t.group = juce::jlimit (0, 8, (int) num (v, "group", 0)); t.input = (int) num (v, "input", 0); t.stereoInput = flag (v, "stereoInput"); t.output = v["output"].toString();
     if (auto* a = v["sends"].getArray()) for (auto& s : *a) t.sends.push_back ({ s["bus"].toString(), num (s, "db", 0), flag (s, "pre") });
     t.effects = effectsFrom (v["effects"]); if (auto* a = v["clips"].getArray()) for (auto& c : *a) t.clips.push_back (clip (c));
