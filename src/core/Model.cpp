@@ -1,0 +1,171 @@
+#include "Model.h"
+
+namespace sg
+{
+String newId() { return juce::Uuid().toString().substring (0, 16); }
+
+Project::Project() { Track m; m.id = "master"; m.name = "Master"; m.kind = Track::Kind::master; master = std::make_shared<const Track> (std::move (m)); }
+
+int Project::indexOf (const String& trackId) const { for (size_t i = 0; i < tracks.size(); ++i) if (tracks[i]->id == trackId) return (int) i; return -1; }
+
+const Track* Project::track (const String& trackId) const
+{
+    if (trackId == "master") return master.get();
+    const int i = indexOf (trackId); return i < 0 ? nullptr : tracks[(size_t) i].get();
+}
+
+Track* Project::edit (const String& trackId)
+{
+    const int i = indexOf (trackId); if (i < 0 && trackId != "master") return nullptr;
+    auto& slot = i < 0 ? master : tracks[(size_t) i]; auto copy = std::make_shared<Track> (*slot); auto* p = copy.get(); slot = std::move (copy); return p;
+}
+
+Track& Project::add (Track t, int index)
+{
+    auto p = std::make_shared<Track> (std::move (t)); auto& ref = *p;
+    tracks.insert (index < 0 || index > (int) tracks.size() ? tracks.end() : tracks.begin() + index, std::move (p)); return ref;
+}
+
+int64 Project::end() const { int64 e = 0; for (auto& t : tracks) for (auto& c : t->clips) e = std::max (e, c.end()); return e; }
+
+std::pair<const Track*, const Clip*> Project::clip (const String& clipId) const
+{
+    for (auto& t : tracks) for (auto& c : t->clips) if (c.id == clipId) return { t.get(), &c };
+    return {};
+}
+std::pair<Track*, Clip*> Project::editClip (const String& clipId)
+{
+    if (auto [t, c] = clip (clipId); c) { auto* e = edit (t->id); for (auto& x : e->clips) if (x.id == clipId) return { e, &x }; }
+    return {};
+}
+
+bool Project::wouldLoop (const String& from, const String& to, int depth) const
+{
+    if (from == to || depth > (int) tracks.size()) return true;
+    auto* t = track (to); if (t == nullptr || t->kind == Track::Kind::master) return false;
+    if (t->output.isNotEmpty() && wouldLoop (from, t->output, depth + 1)) return true;
+    for (auto& s : t->sends) if (wouldLoop (from, s.bus, depth + 1)) return true;
+    return false;
+}
+
+/* ---------- effects ---------- */
+const std::vector<FxSpec>& allSpecs()
+{
+    using P = Param;
+    static const std::vector<const char*> onOff { "Off", "On" };
+    static const std::vector<FxSpec> all {
+        { FxType::eq, "eq", "Parametric EQ", "Shape tone with draggable bands", { { "output", "Output", -24, 24, 0, "dB" } } },
+        { FxType::compressor, "compressor", "Compressor", "Evens out level", {
+            { "threshold", "Threshold", -60, 0, -20, "dB", 0.5 }, { "ratio", "Ratio", 1, 20, 3, ":1", 0.1, true }, { "knee", "Knee", 0, 24, 6, "dB", 0.5 },
+            { "attack", "Attack", 0.1, 200, 15, "ms", 0.1, true }, { "release", "Release", 10, 2000, 140, "ms", 1, true }, { "makeup", "Makeup", -12, 24, 0, "dB" },
+            { "mix", "Mix", 0, 100, 100, "%", 1 }, { "lowcut", "Detector low cut", 20, 500, 20, "Hz", 1, true }, { "detect", "Detect", 0, 1, 0, "", 1, false, { "Peak", "RMS" } } } },
+        { FxType::multiband, "multiband", "Multiband compressor", "Three bands with phase-matched crossovers", {
+            { "low", "Low split", 40, 500, 160, "Hz", 1, true }, { "high", "High split", 800, 12000, 3500, "Hz", 10, true },
+            { "tl", "Low threshold", -60, 0, -22, "dB", 0.5 }, { "tm", "Mid threshold", -60, 0, -22, "dB", 0.5 }, { "th", "High threshold", -60, 0, -26, "dB", 0.5 },
+            { "ratio", "Ratio", 1, 10, 2, ":1", 0.1, true }, { "attack", "Attack", 0.5, 200, 20, "ms", 0.1, true }, { "release", "Release", 20, 1500, 160, "ms", 1, true },
+            { "gl", "Low gain", -12, 12, 0, "dB" }, { "gm", "Mid gain", -12, 12, 0, "dB" }, { "gh", "High gain", -12, 12, 0, "dB" } } },
+        { FxType::limiter, "limiter", "Limiter", "True-peak detection with look-ahead", {
+            { "gain", "Drive", 0, 24, 0, "dB" }, { "ceiling", "Ceiling", -12, 0, -1, "dBTP" }, { "release", "Release", 5, 1000, 80, "ms", 1, true } } },
+        { FxType::gate, "gate", "Noise gate", "Silences what falls below a level", {
+            { "threshold", "Threshold", -90, 0, -48, "dB", 0.5 }, { "range", "Range", -90, 0, -40, "dB", 0.5 }, { "attack", "Attack", 0.05, 50, 0.3, "ms", 0.05, true },
+            { "hold", "Hold", 0, 500, 60, "ms", 1 }, { "release", "Release", 5, 1500, 180, "ms", 1, true } } },
+        { FxType::deesser, "deesser", "De-esser", "Tames harsh s and t sounds", {
+            { "freq", "Frequency", 2000, 12000, 6000, "Hz", 10, true }, { "threshold", "Threshold", -60, 0, -30, "dB", 0.5 }, { "range", "Most reduction", 0, 24, 8, "dB", 0.5 },
+            { "listen", "Listen to band", 0, 1, 0, "", 1, false, onOff } } },
+        { FxType::transient, "transient", "Transient shaper", "Attack and sustain at any level", {
+            { "attack", "Attack", -100, 100, 30, "%", 1 }, { "sustain", "Sustain", -100, 100, 0, "%", 1 }, { "output", "Output", -18, 18, 0, "dB" } } },
+        { FxType::saturation, "saturation", "Saturation", "Adds harmonics, oversampled four times", {
+            { "drive", "Drive", 0, 36, 6, "dB" }, { "colour", "Colour", 0, 2, 0, "", 1, false, { "Tape", "Tube", "Hard" } }, { "tone", "Tone", 1000, 20000, 20000, "Hz", 10, true },
+            { "mix", "Mix", 0, 100, 100, "%", 1 }, { "output", "Output", -24, 12, 0, "dB" } } },
+        { FxType::reverb, "reverb", "Reverb", "Rooms to halls", {
+            { "mix", "Mix", 0, 100, 18, "%", 1 }, { "decay", "Decay", 0.1, 10, 1.4, "s", 0.05, true }, { "size", "Size", 0.3, 1.5, 0.8, "x", 0.01 }, { "predelay", "Pre-delay", 0, 200, 18, "ms", 1 },
+            { "damping", "Damping", 1000, 20000, 6500, "Hz", 10, true }, { "lowcut", "Low cut", 20, 1000, 180, "Hz", 1, true }, { "width", "Width", 0, 100, 100, "%", 1 } } },
+        { FxType::delay, "delay", "Delay", "Echo with filtered repeats", {
+            { "time", "Time", 1, 2000, 350, "ms", 1, true }, { "feedback", "Feedback", 0, 95, 35, "%", 1 }, { "mix", "Mix", 0, 100, 25, "%", 1 }, { "lowcut", "Low cut", 20, 2000, 150, "Hz", 1, true },
+            { "highcut", "High cut", 500, 20000, 7000, "Hz", 10, true }, { "mode", "Stereo", 0, 1, 0, "", 1, false, { "Straight", "Ping-pong" } } } },
+        { FxType::chorus, "chorus", "Chorus", "Movement and thickness", {
+            { "rate", "Rate", 0.05, 8, 0.7, "Hz", 0.01, true }, { "depth", "Depth", 0, 100, 40, "%", 1 }, { "delay", "Delay", 1, 30, 9, "ms", 0.1 }, { "feedback", "Feedback", 0, 90, 0, "%", 1 },
+            { "mix", "Mix", 0, 100, 40, "%", 1 } } },
+        { FxType::width, "width", "Stereo width", "Mid and side balance", { { "width", "Width", 0, 200, 100, "%", 1 }, { "monobelow", "Mono below", 0, 400, 0, "Hz", 1 } } },
+        { FxType::bass, "bass", "Bass enhancer", "Low resonance with harmonics small speakers can play", {
+            { "freq", "Centre", 40, 220, 85, "Hz", 1, true }, { "boost", "Boost", 0, 15, 4, "dB" }, { "harmonics", "Harmonics", 0, 100, 25, "%", 1 }, { "subcut", "Sub cut", 10, 60, 28, "Hz", 1, true } } },
+        { FxType::clarity, "clarity", "Clarity", "Attack and presence above a split frequency", {
+            { "freq", "Split", 800, 8000, 2200, "Hz", 10, true }, { "attack", "Attack", 0, 100, 40, "%", 1 }, { "presence", "Presence", -6, 12, 2.5, "dB" }, { "harmonics", "Edge", 0, 100, 10, "%", 1 } } },
+        { FxType::hum, "hum", "Hum remover", "Narrow notches on the mains frequency", {
+            { "freq", "Mains", 45, 65, 50, "Hz", 0.01 }, { "harmonics", "Harmonics", 1, 16, 6, "", 1 }, { "depth", "Depth", -60, 0, -36, "dB", 1 }, { "width", "Width", 0.5, 12, 2, "Hz", 0.1, true } } },
+        { FxType::denoise, "denoise", "Noise reduction", "Removes steady noise from a learned profile", {
+            { "reduction", "Reduction", 0, 40, 14, "dB", 0.5 }, { "sensitivity", "Sensitivity", -10, 20, 4, "dB", 0.5 }, { "transients", "Keep attacks", 0, 100, 80, "%", 1 } } },
+        { FxType::gain, "gain", "Gain", "Trim, polarity and channel swap", {
+            { "gain", "Gain", -48, 48, 0, "dB" }, { "invert", "Invert polarity", 0, 1, 0, "", 1, false, onOff }, { "swap", "Swap left and right", 0, 1, 0, "", 1, false, onOff }, { "mono", "Mono", 0, 1, 0, "", 1, false, onOff } } },
+        { FxType::plugin, "plugin", "Plugin", "", {} },
+    };
+    return all;
+}
+const FxSpec& spec (FxType t) { return allSpecs()[(size_t) t]; }
+
+static int paramIndex (FxType t, const char* key) { auto& p = spec (t).params; for (size_t i = 0; i < p.size(); ++i) if (std::strcmp (p[i].key, key) == 0) return (int) i; return -1; }
+double Effect::get (const char* key) const { const int i = paramIndex (type, key); jassert (i >= 0); return i >= 0 && i < (int) params.size() ? params[(size_t) i] : 0; }
+void Effect::set (const char* key, double v) { const int i = paramIndex (type, key); jassert (i >= 0); if (i >= 0 && i < (int) params.size()) params[(size_t) i] = v; }
+
+const char* bandLabel (BandType t) { static const char* n[] { "Bell", "Low shelf", "High shelf", "High-pass", "Low-pass", "Band-pass", "Band-stop", "Notch" }; return n[(int) t]; }
+
+Band makeBand (BandType type, double freq, double gain, double q)
+{
+    static std::atomic<int> next { 1 };
+    Band b; b.id = next++; b.type = type; b.freq = freq; b.gain = gain;
+    b.q = q > 0 ? q : type == BandType::notch ? 20 : type == BandType::bell || type == BandType::bandPass || type == BandType::bandStop ? 1 : 0.707;
+    return b;
+}
+
+Effect makeEffect (FxType type, std::initializer_list<std::pair<const char*, double>> values, std::vector<Band> bands)
+{
+    Effect e; e.id = newId(); e.type = type;
+    for (auto& p : spec (type).params) e.params.push_back (p.def);
+    for (auto& [k, v] : values) e.set (k, v);
+    if (type == FxType::eq)
+    {
+        e.bands = std::move (bands);
+        if (e.bands.empty()) { e.bands = { makeBand (BandType::highPass, 30), makeBand (BandType::lowShelf, 110), makeBand (BandType::bell, 450), makeBand (BandType::bell, 3000), makeBand (BandType::highShelf, 9000) }; e.bands[0].on = false; }
+    }
+    return e;
+}
+
+std::vector<Effect> cloneEffects (std::vector<Effect> fx)
+{
+    for (auto& e : fx) { e.id = newId(); for (auto& b : e.bands) b = [&] { auto n = makeBand (b.type, b.freq, b.gain, b.q); n.slope = b.slope; n.on = b.on; return n; }(); }
+    return fx;
+}
+
+Track makeTrack (const String& name, int index, Track::Kind kind)
+{
+    static const juce::uint32 colours[] { 0xffc98b52, 0xff7fa08a, 0xff6f93b5, 0xffb57a86, 0xffa59a5b, 0xff8c83b0, 0xff5f9ea0, 0xffb0785a };
+    Track t; t.id = newId(); t.name = name; t.kind = kind; t.colour = colours[index & 7]; if (kind == Track::Kind::bus) t.height = 52; return t;
+}
+
+/* ---------- factory presets: starting points, since every source differs ---------- */
+const std::vector<ChainPreset>& factoryPresets()
+{
+    using F = FxType; using B = BandType;
+    static const std::vector<ChainPreset> all {
+        { "Lead vocal", "Vocals", { makeEffect (F::eq, {}, { makeBand (B::highPass, 80), makeBand (B::bell, 280, -2.5, 1.1), makeBand (B::bell, 3500, 2, 0.9), makeBand (B::highShelf, 11000, 2) }), makeEffect (F::compressor, { { "threshold", -22 }, { "ratio", 3 }, { "attack", 8 }, { "release", 90 }, { "makeup", 3 } }), makeEffect (F::deesser), makeEffect (F::reverb, { { "mix", 12 }, { "decay", 1.6 }, { "predelay", 35 } }) } },
+        { "Backing vocals", "Vocals", { makeEffect (F::eq, {}, { makeBand (B::highPass, 140), makeBand (B::bell, 400, -3, 1), makeBand (B::highShelf, 9000, 2.5) }), makeEffect (F::compressor, { { "threshold", -26 }, { "ratio", 4 }, { "attack", 4 }, { "release", 80 }, { "makeup", 4 } }), makeEffect (F::width, { { "width", 140 } }), makeEffect (F::reverb, { { "mix", 22 }, { "decay", 2 } }) } },
+        { "Spoken voice", "Vocals", { makeEffect (F::gate, { { "threshold", -52 }, { "range", -18 }, { "hold", 180 }, { "release", 300 } }), makeEffect (F::eq, {}, { makeBand (B::highPass, 85), makeBand (B::bell, 220, -2, 1), makeBand (B::bell, 4000, 2.5, 0.8) }), makeEffect (F::deesser), makeEffect (F::compressor, { { "threshold", -24 }, { "ratio", 3.5 }, { "attack", 6 }, { "release", 120 }, { "makeup", 5 } }), makeEffect (F::limiter, { { "ceiling", -1.5 } }) } },
+        { "Tabla clarity", "Tabla", { makeEffect (F::eq, {}, { makeBand (B::highPass, 38), makeBand (B::bell, 320, -3, 1.1), makeBand (B::bell, 3200, 2, 0.9), makeBand (B::highShelf, 9000, 1.5) }), makeEffect (F::clarity, { { "attack", 35 }, { "presence", 1.5 }, { "harmonics", 8 } }), makeEffect (F::compressor, { { "threshold", -18 }, { "ratio", 2 }, { "attack", 20 }, { "release", 120 }, { "makeup", 1 } }) } },
+        { "Deep bayan", "Tabla", { makeEffect (F::bass, { { "freq", 80 }, { "boost", 6 }, { "harmonics", 35 }, { "subcut", 30 } }), makeEffect (F::eq, {}, { makeBand (B::bell, 240, -2.5, 1.2), makeBand (B::bell, 2800, 1, 1) }), makeEffect (F::compressor, { { "threshold", -20 }, { "ratio", 2.5 }, { "attack", 28 }, { "release", 180 }, { "makeup", 1.5 } }) } },
+        { "Sharp dayan", "Tabla", { makeEffect (F::eq, {}, { makeBand (B::highPass, 55), makeBand (B::bell, 500, -2, 1), makeBand (B::bell, 4200, 2.5, 1) }), makeEffect (F::transient, { { "attack", 40 }, { "sustain", -12 } }), makeEffect (F::clarity, { { "freq", 2600 }, { "attack", 55 }, { "presence", 3 }, { "harmonics", 15 } }) } },
+        { "Balanced tabla cover", "Tabla", { makeEffect (F::eq, {}, { makeBand (B::highPass, 34), makeBand (B::bell, 350, -2, 1), makeBand (B::bell, 1800, -1, 1.2), makeBand (B::highShelf, 8000, 1.5) }), makeEffect (F::bass, { { "boost", 2.5 }, { "harmonics", 18 } }), makeEffect (F::clarity, { { "attack", 28 }, { "presence", 1.5 }, { "harmonics", 6 } }), makeEffect (F::compressor, { { "threshold", -20 }, { "ratio", 2.8 }, { "attack", 14 }, { "release", 130 }, { "makeup", 2 } }), makeEffect (F::reverb, { { "mix", 12 }, { "decay", 1.1 } }) } },
+        { "Punchy drums", "Drums", { makeEffect (F::transient, { { "attack", 35 }, { "sustain", -10 } }), makeEffect (F::compressor, { { "threshold", -16 }, { "ratio", 4 }, { "attack", 22 }, { "release", 90 }, { "makeup", 2 }, { "mix", 70 }, { "lowcut", 90 } }), makeEffect (F::eq, {}, { makeBand (B::lowShelf, 80, 2), makeBand (B::bell, 400, -3, 1), makeBand (B::highShelf, 8000, 2) }) } },
+        { "Tight bass", "Bass and guitar", { makeEffect (F::eq, {}, { makeBand (B::highPass, 32), makeBand (B::bell, 250, -2, 1), makeBand (B::bell, 900, 1.5, 1) }), makeEffect (F::compressor, { { "threshold", -24 }, { "ratio", 4 }, { "attack", 12 }, { "release", 110 }, { "makeup", 4 } }), makeEffect (F::saturation, { { "drive", 6 }, { "mix", 30 } }) } },
+        { "Acoustic guitar", "Bass and guitar", { makeEffect (F::eq, {}, { makeBand (B::highPass, 75), makeBand (B::bell, 220, -2.5, 1.2), makeBand (B::bell, 5000, 1.5, 0.8), makeBand (B::highShelf, 10000, 2) }), makeEffect (F::compressor, { { "threshold", -20 }, { "ratio", 2.5 }, { "attack", 18 }, { "release", 140 }, { "makeup", 2 } }), makeEffect (F::reverb, { { "mix", 10 }, { "decay", 1.3 } }) } },
+        { "Electric guitar", "Bass and guitar", { makeEffect (F::eq, {}, { makeBand (B::highPass, 90), makeBand (B::bell, 2500, 1.5, 1), makeBand (B::lowPass, 9500) }), makeEffect (F::saturation, { { "drive", 10 }, { "colour", 1 }, { "mix", 40 } }), makeEffect (F::delay, { { "mix", 12 }, { "feedback", 25 } }) } },
+        { "Wide pad", "Keys and synths", { makeEffect (F::eq, {}, { makeBand (B::highPass, 120), makeBand (B::bell, 350, -2, 1) }), makeEffect (F::chorus, { { "mix", 35 } }), makeEffect (F::width, { { "width", 150 }, { "monobelow", 150 } }), makeEffect (F::reverb, { { "mix", 25 }, { "decay", 3 }, { "size", 1.2 } }) } },
+        { "Hall send", "Buses", { makeEffect (F::reverb, { { "mix", 100 }, { "decay", 2.6 }, { "size", 1.2 }, { "predelay", 28 }, { "lowcut", 220 } }) } },
+        { "Echo send", "Buses", { makeEffect (F::delay, { { "mix", 100 }, { "feedback", 40 }, { "mode", 1 } }) } },
+        { "Bus glue", "Buses", { makeEffect (F::compressor, { { "threshold", -16 }, { "ratio", 2 }, { "knee", 8 }, { "attack", 30 }, { "release", 180 }, { "makeup", 1 }, { "lowcut", 80 } }) } },
+        { "Gentle master", "Mastering", { makeEffect (F::compressor, { { "threshold", -14 }, { "ratio", 1.6 }, { "knee", 10 }, { "attack", 30 }, { "release", 220 }, { "makeup", 0.5 }, { "lowcut", 80 } }), makeEffect (F::limiter, { { "ceiling", -1 } }) } },
+        { "Loud master", "Mastering", { makeEffect (F::eq, {}, { makeBand (B::highPass, 25), makeBand (B::lowShelf, 90, 1), makeBand (B::highShelf, 10000, 1.5) }), makeEffect (F::multiband), makeEffect (F::saturation, { { "drive", 3 }, { "mix", 40 } }), makeEffect (F::limiter, { { "gain", 5 }, { "ceiling", -1 }, { "release", 60 } }) } },
+        { "Clean up a noisy recording", "Repair", { makeEffect (F::hum), makeEffect (F::denoise), makeEffect (F::eq, {}, { makeBand (B::highPass, 60) }) } },
+    };
+    return all;
+}
+} // namespace sg

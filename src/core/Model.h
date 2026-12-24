@@ -1,0 +1,187 @@
+#pragma once
+#include "Juce.h"
+
+/** The project as plain values. Positions and lengths are whole frames at Project::sampleRate.
+    Tracks are shared and never changed once published, so copying a project for undo or for the audio thread is cheap. */
+namespace sg
+{
+using juce::int64;
+using juce::String;
+using juce::var;
+
+String newId();
+
+struct Source
+{
+    String path; // interleaved float32 PCM at the project rate
+    int64 frames = 0;
+    int channels = 2;
+    bool operator== (const Source&) const = default;
+};
+
+struct MediaInfo { String codec, container; int sampleRate = 0, channels = 0, bitDepth = 0, bitRate = 0; double duration = 0; };
+
+struct Media
+{
+    enum class Kind { audio, video, stem, recording };
+    String id, name, originalPath, hash;
+    Kind kind = Kind::audio;
+    Source source;
+    MediaInfo info;
+    String parentId, stem, model; // stems only
+};
+
+struct SpectralEdit
+{
+    String id;
+    int64 start = 0, end = 0; // frames in the unstretched media
+    double low = 0, high = 0, gainDb = 0;
+    int fftSize = 2048;
+    bool operator== (const SpectralEdit&) const = default;
+};
+
+enum class FadeCurve { linear, equalPower, smooth };
+
+struct Clip
+{
+    String id, name, mediaId;
+    int64 start = 0, offset = 0, length = 0, fadeIn = 0, fadeOut = 0;
+    double gainDb = 0;
+    FadeCurve curve = FadeCurve::equalPower;
+    bool reversed = false;
+    double speed = 1, semitones = 0;
+    bool keepPitch = true;
+    std::vector<SpectralEdit> edits;
+    Source source; // rendered with speed, pitch, reverse and spectral edits
+    Source dry;    // same timing without spectral edits, for A/B
+    int64 end() const { return start + length; }
+};
+
+enum class FxType { eq, compressor, multiband, limiter, gate, deesser, transient, saturation, reverb, delay, chorus, width, bass, clarity, hum, denoise, gain, plugin };
+enum class BandType { bell, lowShelf, highShelf, highPass, lowPass, bandPass, bandStop, notch };
+
+struct Band
+{
+    int id = 0;
+    BandType type = BandType::bell;
+    double freq = 1000, gain = 0, q = 1;
+    int slope = 24; // dB per octave, pass filters only
+    bool on = true;
+};
+
+struct Effect
+{
+    String id;
+    FxType type = FxType::gain;
+    bool bypass = false;
+    std::vector<double> params; // in the order of spec (type).params
+    std::vector<Band> bands;
+    std::shared_ptr<const std::vector<float>> noise; // learned profile in dB per bin
+    String pluginName, plugin, state;                // description XML and base64 state of a hosted plugin
+    String sidechain;                                // track that drives the detector; empty means the track itself
+    double get (const char* key) const;
+    void set (const char* key, double v);
+};
+
+struct AutoPoint { int64 frame = 0; double value = 0; };
+struct Send { String bus; double db = 0; bool preFader = false; };
+
+struct Track
+{
+    enum class Kind { audio, bus, master };
+    String id, name;
+    Kind kind = Kind::audio;
+    juce::uint32 colour = 0xffc98b52;
+    int height = 92;
+    double inputGainDb = 0, volumeDb = 0, pan = 0;
+    bool mute = false, solo = false, armed = false, monitor = false;
+    int input = 0; // first hardware input; stereo pairs when stereoInput is set
+    bool stereoInput = false;
+    String output; // bus id; empty means master
+    std::vector<Send> sends;
+    std::vector<Effect> effects;
+    std::vector<Clip> clips;
+    std::vector<AutoPoint> volume, panning;
+};
+using TrackPtr = std::shared_ptr<const Track>;
+
+struct Marker
+{
+    enum class Kind { section, beat, sync };
+    String id, label;
+    int64 frame = 0;
+    Kind kind = Kind::section;
+};
+
+struct ExportSettings
+{
+    String format = "wav"; // wav flac mp3 aac opus mp4
+    int sampleRate = 48000, bitDepth = 24, bitrate = 320, quality = 0, channels = 2;
+    bool vbr = false, dither = true, normalise = false;
+    double lufs = -14, ceiling = -1, tail = 2;
+    String videoSize = "1920x1080", cover;
+    std::map<String, String> tags;
+};
+
+struct Project
+{
+    String id = newId(), name = "Untitled";
+    int sampleRate = 48000;
+    std::map<String, Media> media;
+    std::vector<TrackPtr> tracks;
+    TrackPtr master;
+    std::vector<Marker> markers;
+    int64 loopStart = 0, loopEnd = 0;
+    bool loop = false;
+    double bpm = 0;
+    int64 beatOffset = 0;
+    int beatsPerBar = 4;
+    ExportSettings exporting;
+
+    Project();
+    /** Looks up a track, a bus or the master. */
+    const Track* track (const String& trackId) const;
+    /** Gives a private copy of a track to change. Null when it does not exist. */
+    Track* edit (const String& trackId);
+    Track& add (Track t, int index = -1);
+    int indexOf (const String& trackId) const;
+    int64 end() const;
+    std::pair<const Track*, const Clip*> clip (const String& clipId) const;
+    std::pair<Track*, Clip*> editClip (const String& clipId);
+    /** True when routing `from` into `to` would feed a bus back into itself. */
+    bool wouldLoop (const String& from, const String& to, int depth = 0) const;
+};
+using ProjectPtr = std::shared_ptr<const Project>;
+
+struct Param
+{
+    const char* key; const char* label;
+    double min, max, def;
+    const char* unit = "";
+    double step = 0.1;
+    bool log = false;
+    std::vector<const char*> options {};
+};
+struct FxSpec { FxType type; const char* key; const char* label; const char* note; std::vector<Param> params; };
+const FxSpec& spec (FxType);
+const std::vector<FxSpec>& allSpecs();
+
+const char* bandLabel (BandType);
+inline bool hasGain (BandType t) { return t == BandType::bell || t == BandType::lowShelf || t == BandType::highShelf; }
+Band makeBand (BandType, double freq, double gain = 0, double q = 0);
+Effect makeEffect (FxType, std::initializer_list<std::pair<const char*, double>> params = {}, std::vector<Band> bands = {});
+Track makeTrack (const String& name, int index, Track::Kind = Track::Kind::audio);
+/** Copies with new ids, so one preset can be used on several tracks. */
+std::vector<Effect> cloneEffects (std::vector<Effect>);
+
+struct ChainPreset { String name, group; std::vector<Effect> effects; };
+const std::vector<ChainPreset>& factoryPresets();
+
+var toVar (const Project&);
+var toVar (const std::vector<Effect>&);
+var toVar (const ExportSettings&);
+/** Throws std::runtime_error for data that is not a project. */
+Project projectFrom (const var&);
+std::vector<Effect> effectsFrom (const var&);
+ExportSettings exportFrom (const var&);
+} // namespace sg
