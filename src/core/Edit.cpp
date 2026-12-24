@@ -1,4 +1,5 @@
 #include "Edit.h"
+#include "Pcm.h"
 #include <numeric>
 
 namespace yosegi
@@ -69,6 +70,25 @@ std::vector<Clip> playedClips (const Track& t, bool crossfade)
     return v;
 }
 
+std::vector<Lips> cutLips (const std::vector<Clip>& v, int length)
+{
+    std::vector<Lips> r (v.size());
+    for (size_t i = 0; i < v.size(); ++i)
+    {
+        const auto& c = v[i]; if (c.midi) continue; auto joins = [&] (const Clip& a, const Clip& b) { return a.end() == b.start && a.source == b.source && a.offset + a.length == b.offset && a.gainDb == b.gainDb; };
+        const bool from = std::any_of (v.begin(), v.end(), [&] (auto& o) { return &o != &c && joins (o, c); }), into = std::any_of (v.begin(), v.end(), [&] (auto& o) { return &o != &c && joins (c, o); });
+        if (! from && c.fadeIn < length && c.offset > 0) r[i].before = (int) std::min<int64> ({ length, c.offset, c.start }); if (! into && c.fadeOut < length) r[i].after = (int) std::clamp<int64> (c.source.frames - c.offset - c.length, 0, length);
+    }
+    return r;
+}
+
+int64 zeroNear (const Clip& c, int64 at, int reach)
+{
+    if (c.midi || at <= c.start || at >= c.end()) return at; const auto f = PcmFile::open (c.source); if (! f) return at; const int n = reach * 2 + 2; std::vector<float> l ((size_t) n), r ((size_t) n); f->read (c.offset + at - c.start - reach - 1, n, l.data(), r.data());
+    // Both channels count: the best place is where the wave turns from below to above, or is quietest.
+    int64 best = at; double least = 1e9; for (int i = 1; i < n; ++i) { const double a = (l[(size_t) i - 1] + r[(size_t) i - 1]) * 0.5, b = (l[(size_t) i] + r[(size_t) i]) * 0.5; if (! (a <= 0 && b > 0)) continue; const int far_ = std::abs (i - reach - 1); if (far_ < least) { least = far_; best = at + i - reach - 1; } } return juce::jlimit (c.start, c.end(), best);
+}
+
 Clip withTake (const Clip& was, int index, const Source& wet, const Source& dry)
 {
     Clip c = was; if (index < 0 || index >= (int) c.takes.size()) return c;
@@ -107,6 +127,63 @@ String placeRecording (Project& p, const Recorded& r)
         if (c.takes.empty()) c.takes.push_back ({ c.mediaId, c.name, 0, {} }); const int n = (int) before.size(); c.takes.insert (c.takes.begin(), before.begin(), before.end()); c.take += n; for (size_t i = 0; i < c.takes.size(); ++i) if (c.takes[i].name.startsWith ("Take ") || (int) i >= n) c.takes[i].name = "Take " + String ((int) i + 1);
     }
     t->clips.push_back (c); return c.id;
+}
+
+bool Selection::covers (const String& track, const Clip& c) const { return c.start < end && c.end() > start && (clips.empty() ? tracks.contains (track) : std::find (clips.begin(), clips.end(), c.id) != clips.end()); }
+bool touches (const Project& p, const Selection& s) { for (auto& t : p.tracks) for (auto& c : t->clips) if (s.covers (t->id, c)) return true; return false; }
+Clip twinOf (const Clip& c) { Clip n = c; n.id = newId(); return n; }
+
+std::vector<String> isolate (Project& p, const Selection& s)
+{
+    std::vector<std::pair<int64, String>> found;
+    for (auto& id : trackIds (p))
+    {
+        if (! std::any_of (p.track (id)->clips.begin(), p.track (id)->clips.end(), [&] (auto& c) { return s.covers (id, c); })) continue;
+        auto* t = p.edit (id); std::vector<Clip> more;
+        for (auto& c : t->clips) { if (! s.covers (id, c)) continue; auto* inside = &c; if (auto r = splitClip (c, s.start)) { more.push_back (*r); inside = &more.back(); } const auto first = std::pair (inside->start, inside->id); if (auto r = splitClip (*inside, s.end)) more.push_back (*r); found.push_back (first); }
+        t->clips.insert (t->clips.end(), more.begin(), more.end());
+    }
+    std::sort (found.begin(), found.end()); std::vector<String> ids; for (auto& f : found) ids.push_back (f.second); return ids;
+}
+
+void clearSelection (Project& p, const Selection& s) { const auto ids = isolate (p, s); for (auto& id : ids) if (auto [t, c] = p.editClip (id); c) std::erase_if (t->clips, [&id = id] (auto& x) { return x.id == id; }); }
+
+void closeSelection (Project& p, const Selection& s)
+{
+    std::set<String> on; for (auto& t : p.tracks) for (auto& c : t->clips) if (s.covers (t->id, c)) on.insert (t->id); clearSelection (p, s);
+    // Everything on these tracks closes up, also where the selection reached beyond the sound.
+    for (auto& id : on) for (auto& c : p.edit (id)->clips) if (c.start >= s.end) c.start -= s.end - s.start;
+}
+
+void fadeSelection (Project& p, const Selection& s, bool in)
+{
+    std::vector<String> ids; for (auto& t : p.tracks) for (auto& c : t->clips) if (s.covers (t->id, c)) ids.push_back (c.id);
+    for (auto& id : ids)
+    {
+        auto [t, c] = p.editClip (id); if (! c || c->midi) continue;
+        // A fade that begins or ends with its clip is simply that clip's fade.
+        if (in && s.start <= c->start) { c->fadeIn = std::min (s.end, c->end()) - c->start; c->fadeOut = std::min (c->fadeOut, c->length - c->fadeIn); continue; }
+        if (! in && s.end >= c->end()) { c->fadeOut = c->end() - std::max (s.start, c->start); c->fadeIn = std::min (c->fadeIn, c->length - c->fadeOut); continue; }
+        for (auto& piece : isolate (p, { s.start, s.end, {}, { id } })) if (auto [o, x] = p.editClip (piece); x) (in ? x->fadeIn : x->fadeOut) = x->length;
+    }
+}
+
+Copied copySelection (const Project& p, const Selection& s)
+{
+    Project q = p; Copied out; out.length = s.end - s.start; for (auto& id : isolate (q, s)) { const auto [t, c] = q.clip (id); auto n = *c; n.start -= s.start; out.pieces.push_back ({ t->id, n }); } return out;
+}
+Copied copyClips (const Project& p, const std::vector<String>& ids)
+{
+    Copied out; int64 a = std::numeric_limits<int64>::max(), b = 0; for (auto& id : ids) if (const auto [t, c] = p.clip (id); c) { out.pieces.push_back ({ t->id, *c }); a = std::min (a, c->start); b = std::max (b, c->end()); } for (auto& q : out.pieces) q.clip.start -= a; out.length = out.empty() ? 0 : b - a; return out;
+}
+
+std::vector<String> paste (Project& p, const Copied& what, int64 at, const String& onto, bool makeRoom)
+{
+    std::vector<String> made; if (what.empty()) return made; at = std::max<int64> (0, at); const bool one = std::all_of (what.pieces.begin(), what.pieces.end(), [&] (auto& q) { return q.track == what.pieces[0].track; });
+    auto fits = [&] (const String& id, const Clip& c) { const auto* t = p.track (id); return t != nullptr && t->kind == (c.midi ? Track::Kind::instrument : Track::Kind::audio); }; auto goal = [&] (const Copied::Piece& q) { return one && fits (onto, q.clip) ? onto : fits (q.track, q.clip) ? q.track : String(); };
+    std::set<String> on; for (auto& q : what.pieces) if (const auto g = goal (q); g.isNotEmpty()) on.insert (g);
+    for (auto& id : on) { if (makeRoom) { auto* t = p.edit (id); splitAll (*t, at); for (auto& c : t->clips) if (c.start >= at) c.start += what.length; } else clearSelection (p, { at, at + what.length, { id }, {} }); }
+    for (auto& q : what.pieces) if (const auto g = goal (q); g.isNotEmpty()) { auto n = twinOf (q.clip); n.start += at; made.push_back (n.id); p.edit (g)->clips.push_back (n); } return made;
 }
 
 void removeAndClose (Project& p, const std::vector<String>& ids)

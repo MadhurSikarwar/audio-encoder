@@ -44,3 +44,37 @@ TEST ("pieces of different takes join without a click")
     const auto one = makeSource (SR * 2, 1, tone (220, 0.5)), two = makeSource (SR * 2, 1, [] (int64 i, int) { return 0.5f * (float) std::cos (2 * pi * 220 * (double) i / SR); }); Project p; const auto id = p.add (makeTrack ("t", 0)).id; const auto m1 = mediaOf (one, "a"), m2 = mediaOf (two, "b"); placeRecording (p, { id, m1, 0, 0, 0, 0, 0, SR }); const auto made = placeRecording (p, { id, m2, 0, 0, 0, 0, 0, SR }); CHECK (p.clip (made).second->takes.size() == 2);
     auto* t = p.edit (id); auto right = *splitClip (t->clips[0], SR); right = withTake (right, 0, one, one); t->clips.push_back (right); const auto a = bounce (p, 0, 2 * SR); float jump = 0; for (int64 i = 1000; i < 2 * SR - 1000; ++i) jump = std::max (jump, std::abs (a.at (i) - a.at (i - 1))); CHECK (jump < 0.03f); CHECK_NEAR (a.at (SR + 5000), one.frames ? 0.5 * std::sin (2 * pi * 220 * (SR + 5000) / SR) : 0, 1e-4);
 }
+/** A track whose samples say where they come from. */
+static Source ruler (int64 frames) { return makeSource (frames, 1, [] (int64 i, int) { return (float) (i + 1) / (SR * 16.f); }); }
+static double sampleAt (const Project& p, int64 at) { return bounce (p, at, at + 1).at (0) * SR * 16.0 - 1; }
+
+TEST ("a selection inside a clip can be cleared, closed, copied and pasted, to the sample")
+{
+    const auto s = ruler (SR * 8); Project p; p.crossfade = p.softCuts = false; const auto a = p.add (trackOf (s)).id, b = p.add (trackOf (s)).id; p.edit (b)->mute = true; const Selection sel { SR * 2, SR * 3, { a }, {} }; const auto copied = copySelection (p, sel); CHECK (copied.pieces.size() == 1 && copied.length == SR && copied.pieces[0].clip.length == SR);
+    auto q = p; clearSelection (q, sel); CHECK (q.track (a)->clips.size() == 2); CHECK (q.track (b)->clips.size() == 1); CHECK_NEAR (sampleAt (q, SR * 2 - 1), SR * 2 - 1, 0.2); CHECK (bounce (q, SR * 2, SR * 3).level (0, SR) < -200); CHECK_NEAR (sampleAt (q, SR * 3), SR * 3, 0.2);
+    q = p; closeSelection (q, sel); CHECK (q.track (a)->clips.size() == 2 && q.track (b)->clips[0].length == SR * 8); CHECK_NEAR (sampleAt (q, SR * 2), SR * 3, 0.2); CHECK_NEAR (sampleAt (q, SR * 6), SR * 7, 0.2);
+    q = p; auto made = paste (q, copied, SR * 5, a, false); CHECK (made.size() == 1 && q.track (a)->clips.size() == 3); CHECK_NEAR (sampleAt (q, SR * 5), SR * 2, 0.2); CHECK_NEAR (sampleAt (q, SR * 6 - 1), SR * 3 - 1, 0.2); CHECK_NEAR (sampleAt (q, SR * 6), SR * 6, 0.2); // replaces, and leaves the rest alone
+    q = p; made = paste (q, copied, SR * 5, a, true); CHECK_NEAR (sampleAt (q, SR * 5), SR * 2, 0.2); CHECK_NEAR (sampleAt (q, SR * 6), SR * 5, 0.2); CHECK (q.end() == SR * 9); // makes room
+    const Selection only { SR, SR * 4, {}, { p.track (b)->clips[0].id } }; q = p; clearSelection (q, only); CHECK (q.track (a)->clips.size() == 1 && q.track (b)->clips.size() == 2); CHECK (touches (p, only)); CHECK (! touches (p, { SR * 9, SR * 10, { a }, {} }));
+}
+TEST ("fading a selection splits only where it has to")
+{
+    const auto s = makeSource (SR * 4, 1, tone (500, 0.5)); Project p; const auto id = p.add (trackOf (s)).id; auto q = p; fadeSelection (q, { 0, SR, { id }, {} }, true); CHECK (q.track (id)->clips.size() == 1 && q.track (id)->clips[0].fadeIn == SR); q = p; fadeSelection (q, { SR * 3, SR * 5, { id }, {} }, false); CHECK (q.track (id)->clips.size() == 1 && q.track (id)->clips[0].fadeOut == SR);
+    q = p; fadeSelection (q, { SR, SR * 2, { id }, {} }, false); CHECK (q.track (id)->clips.size() == 3); const auto a = bounce (q, 0, SR * 4); CHECK_NEAR (a.toneDb (500, 4800, SR - 4800), gainToDb (0.5), 0.05); CHECK_NEAR (a.toneDb (500, SR * 3 / 2 - 960, SR * 3 / 2 + 960), gainToDb (0.5) - 3, 0.3); CHECK_NEAR (a.toneDb (500, SR * 2 + 4800, SR * 4 - 4800), gainToDb (0.5), 0.05);
+}
+/** Largest step between neighbouring samples, which is what a click is. */
+static double step (const Audio& a, int64 from, int64 to) { double m = 0; for (int64 i = from + 1; i < to; ++i) m = std::max (m, (double) std::abs (a.at (i) - a.at (i - 1))); return m; }
+TEST ("cuts do not click, and the sound between them is untouched")
+{
+    const auto s = makeSource (SR * 4, 1, tone (200, 0.8)); Project p; const auto id = p.add (trackOf (s)).id; const int64 a = SR + 60, b = SR * 2 + 60; clearSelection (p, { a, b, { id }, {} }); const auto soft = bounce (p, 0, SR * 4); auto q = p; q.softCuts = false; const auto hard = bounce (q, 0, SR * 4); const double natural = step (soft, 1000, 40000); CHECK (step (hard, a - 200, a + 200) > 0.5); CHECK (step (soft, a - 200, a + 200) < natural * 2.2); CHECK (step (soft, b - 200, b + 200) < natural * 2.2);
+    double worst = 0; for (int64 i = 0; i < a; ++i) worst = std::max (worst, (double) std::abs (soft.at (i) - hard.at (i))); for (int64 i = b; i < SR * 4; ++i) worst = std::max (worst, (double) std::abs (soft.at (i) - hard.at (i))); CHECK (worst == 0); // every sample that is meant to be heard is exactly the recording
+    CHECK (soft.level (a + 100, b - 100) < -200); Project w; const auto t = w.add (trackOf (s)).id; auto* e = w.edit (t); auto r = *splitClip (e->clips[0], SR); e->clips.push_back (r); Project whole; whole.add (trackOf (s)); const auto x = bounce (w, 0, SR * 4), y = bounce (whole, 0, SR * 4); worst = 0; for (size_t i = 0; i < x.x.size(); ++i) worst = std::max (worst, (double) std::abs (x.x[i] - y.x[i])); CHECK (worst == 0); // a split that is not moved changes nothing
+}
+TEST ("closing a gap joins two sounds without a click")
+{
+    const auto s = makeSource (SR * 4, 1, tone (200, 0.8)); Project p; const auto id = p.add (trackOf (s)).id; closeSelection (p, { SR + 60, SR * 2 + 137, { id }, {} }); const auto a = bounce (p, 0, SR * 2); CHECK (step (a, SR - 300, SR + 400) < step (a, 1000, 40000) * 2.5);
+}
+TEST ("a zero crossing is found on both sides, and never far away")
+{
+    const auto s = makeSource (SR, 1, tone (1000, 0.5)); const auto c = clipOf (s, 100); for (int64 at : { 5003, 5020, 5044 }) { const auto z = zeroNear (c, at, 72); CHECK (std::abs (z - at) <= 24 && (z - 100) % 48 <= 1); } CHECK (zeroNear (c, 50, 72) == 50); const auto flat = makeSource (SR, 1, [] (int64, int) { return 0.5f; }); CHECK (zeroNear (clipOf (flat), 5000, 72) == 5000);
+}

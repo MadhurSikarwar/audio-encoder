@@ -1,5 +1,6 @@
 #pragma once
 #include "Model.h"
+#include <set>
 
 /** Edits that only need the project, so they can be tested without a window. */
 namespace yosegi
@@ -11,6 +12,14 @@ std::optional<Clip> splitClip (Clip&, int64 at);
     A clip that lies inside another is layered on top of it and keeps its own fades. */
 std::vector<Clip> playedClips (const Track&, bool crossfade);
 
+/** How far a clip is heard beyond its edges, so that a cut in the middle of a sound does not click. The clip itself keeps its level right up to the cut.
+    Nothing is added where the sound carries on in the next clip, where a fade already does the work, or where the recording itself begins or ends. */
+struct Lips { int before = 0, after = 0; };
+std::vector<Lips> cutLips (const std::vector<Clip>& played, int length);
+
+/** The frame near `at` where the sound of a clip passes through zero, within `reach` on both sides. Gives `at` when there is none. */
+int64 zeroNear (const Clip&, int64 at, int reach);
+
 /** The clip showing another of its takes. `from` and `to` are the lengths of the rendered sources of the old and new take. */
 Clip withTake (const Clip&, int index, const Source& wet, const Source& dry);
 
@@ -19,6 +28,28 @@ struct Recorded { String trackId; Media media; int64 start = 0; int64 punchIn = 
 /** Puts a recording on its track and returns the id of its clip. Passes of a loop become takes. What was there before is replaced,
     and kept as a take when it covered the same stretch. */
 String placeRecording (Project&, const Recorded&);
+
+/** A stretch of time on some tracks. With clips named, only those are meant. */
+struct Selection { int64 start = 0, end = 0; std::set<String> tracks; std::vector<String> clips; bool covers (const String& track, const Clip&) const; };
+/** True when there is anything of a clip inside. */
+bool touches (const Project&, const Selection&);
+/** Cuts out what lies inside and leaves a gap. */
+void clearSelection (Project&, const Selection&);
+/** Cuts out what lies inside and moves what follows on the same tracks to the left. */
+void closeSelection (Project&, const Selection&);
+/** Splits at both ends, so that what lies inside can be changed on its own. Returns the pieces in order of time. */
+std::vector<String> isolate (Project&, const Selection&);
+/** Fades in or out over the selection. Splits only where the selection does not reach the end of its clip. */
+void fadeSelection (Project&, const Selection&, bool in);
+
+/** Pieces of clips, with starts counted from the beginning of what was copied. */
+struct Copied { struct Piece { String track; Clip clip; }; std::vector<Piece> pieces; int64 length = 0; bool empty() const { return pieces.empty(); } };
+Copied copySelection (const Project&, const Selection&);
+Copied copyClips (const Project&, const std::vector<String>& clipIds);
+/** Puts copied pieces down and replaces what was there, or pushes it to the right. Pieces from one track go onto `onto` when it can hold them, the others back to their own tracks. */
+std::vector<String> paste (Project&, const Copied&, int64 at, const String& onto, bool makeRoom);
+/** The same clip under a new name, for copies. */
+Clip twinOf (const Clip&);
 
 /** Removes clips and moves what follows on the same tracks to the left, closing the gaps. */
 void removeAndClose (Project&, const std::vector<String>& clipIds);
