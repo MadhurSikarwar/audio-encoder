@@ -1,6 +1,7 @@
 #include "Engine.h"
 #include "Edit.h"
 #include "Automation.h"
+#include "Tempo.h"
 
 namespace yosegi
 {
@@ -48,9 +49,9 @@ struct Engine::Slot
 struct ParamLane { int index; std::vector<AutoPoint> points; bool stepped, log; double last = NAN; };
 struct Engine::SlotPlan
 {
-    std::shared_ptr<Slot> slot; FxParams params; bool bypass; int side = -1; std::shared_ptr<DelayLine> sideDelay; int late = 0; std::vector<ParamLane> lanes;
+    std::shared_ptr<Slot> slot; FxParams params; bool bypass; int side = -1; std::shared_ptr<DelayLine> sideDelay; int late = 0; std::vector<ParamLane> lanes; bool syncs = false; bool synced() const { return syncs; }
     /** Moves the settings to where their curves are. Effects glide to a new value over some milliseconds, so curves are read that much `ahead`; switches are not. Allocates nothing. */
-    void follow (int64 frame, int64 ahead)
+    void follow (int64 frame, int64 ahead, const TempoMap& tempo, double sr)
     {
         bool moved = false;
         for (auto& l : lanes)
@@ -59,6 +60,11 @@ struct Engine::SlotPlan
             if (l.index < 0) { slot->bypass = v < 0.5; continue; }
             if (slot->type == FxType::plugin) { if (slot->proc) slot->proc->automate (l.index, v); continue; }
             if (l.index < 100) params.p[(size_t) l.index] = v; else { auto& b = params.bands[(size_t) (l.index - 100) / 3]; (l.index % 3 == 1 ? b.freq : l.index % 3 == 2 ? b.gain : b.q) = v; } moved = true;
+        }
+        if (synced())
+        {
+            const auto note = juce::roundToInt (params.p[6]); double ms = noteBeats (note) * (tempo.empty() ? sr / 2 : tempo.at ((double) frame).beat) / sr * 1000; while (ms > 4000) ms /= 2;
+            if (note > 0 && ms != params.p[0]) { params.p[0] = ms; moved = true; }
         }
         if (moved && slot->proc) slot->proc->update (params);
     }
@@ -87,7 +93,7 @@ struct Engine::NodePlan
     std::shared_ptr<Node> node; std::vector<SlotPlan> chain; std::vector<ClipPlan> clips; std::vector<Edge> inputs; std::vector<AutoPoint> volume, pan, mute; int inLatency = 0; std::shared_ptr<DelayLine> align;
     double inGain = 1, volumeDb = 0, panPos = 0; bool audible = true, monitor = false, stereoIn = false, used = true; int input = 0, outLatency = 0; juce::uint32 idHash = 0;
 };
-struct Engine::Plan { std::vector<NodePlan> nodes; int output = 0; };
+struct Engine::Plan { std::vector<NodePlan> nodes; int output = 0; TempoMap tempo; };
 
 Engine::Engine (double r, PluginFactory* f) : loudness (r), sr (r), factory (f) {}
 Engine::~Engine() { delete pending.exchange (nullptr); delete current; collect(); }
@@ -137,7 +143,7 @@ void Engine::setProject (const Project& p)
         {
             auto s = slots.contains (e.id) ? slots[e.id] : nullptr;
             if (! s || s->type != e.type) s = std::make_shared<Slot> (e.type, e.type == FxType::plugin ? (factory ? factory->create (e, sr) : nullptr) : makeProcessor (e.type, sr));
-            nextSlots[e.id] = s; SlotPlan sp { s, FxParams (e), e.bypass, -1, nullptr, here, lanesFor (p, t, e) };
+            nextSlots[e.id] = s; SlotPlan sp { s, FxParams (e), e.bypass, -1, nullptr, here, lanesFor (p, t, e) }; sp.syncs = e.type == FxType::delay && (e.get ("sync") > 0.5 || automated (t, "fx:" + e.id + ":sync"));
             if (auto it = side.find (e.id); it != side.end()) { sp.side = place[(size_t) it->second]; sp.sideDelay = delayFor ("side" + e.id, here - lat[(size_t) it->second], nextDelays); }
             n.chain.push_back (std::move (sp)); here += s->dry.len;
         }
@@ -152,7 +158,7 @@ void Engine::setProject (const Project& p)
         n.volume = t.volume; n.pan = t.panning; n.mute = lanePoints (t, "mute"); n.inLatency = before; n.inGain = dbToGain (t.inputGainDb); n.volumeDb = t.volumeDb; n.panPos = t.pan; n.audible = audible[(size_t) i]; n.monitor = t.monitor; n.input = t.input; n.stereoIn = t.stereoInput;
         plan->nodes.push_back (std::move (n));
     }
-    plan->output = place[(size_t) out]; totalLatency = lat[(size_t) out];
+    plan->tempo = TempoMap (p); plan->output = place[(size_t) out]; totalLatency = lat[(size_t) out];
     { const juce::ScopedLock sl (prefetchLock); clipsForPrefetch = files; slots.swap (nextSlots); nodes.swap (nextNodes); }
     delays.swap (nextDelays); delete pending.exchange (plan.release());
 }
@@ -194,7 +200,7 @@ void Engine::run (NodePlan& p, int64 pos, int n, bool rolling, bool dry, Input i
     nd.in.target = p.inGain; { Smooth copy = nd.in; ramp (nd.in, copy, L, R, n, sr); }
     for (auto& s : p.chain)
     {
-        if (! s.lanes.empty()) s.follow (pos + n - s.late, (int64) (sr * 0.011));
+        if (! s.lanes.empty() || s.synced()) s.follow (pos + n - s.late, (int64) (sr * 0.011), current->tempo, sr);
         const float *sl = L, *srr = R; if (s.side >= 0) { auto& f = *current->nodes[(size_t) s.side].node; s.sideDelay->process (f.L.data(), f.R.data(), a.data(), b.data(), n); sl = a.data(); srr = b.data(); }
         s.slot->process (L, R, n, dry, sr, sl, srr);
     }

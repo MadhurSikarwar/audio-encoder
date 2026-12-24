@@ -124,6 +124,8 @@ struct Marker
     Kind kind = Kind::section;
 };
 
+struct TempoChange { int64 frame = 0; double bpm = 120; int beatsPerBar = 4; bool operator== (const TempoChange&) const = default; };
+
 struct ExportSettings
 {
     String format = "wav"; // wav flac mp3 aac opus mp4
@@ -147,6 +149,7 @@ struct Project
     double bpm = 0;
     int64 beatOffset = 0;
     int beatsPerBar = 4;
+    std::vector<TempoChange> tempos; // later changes; Tempo.h turns all of this into bars and beats
     bool crossfade = true; // clips that overlap at their ends fade into each other
     String reference; double referenceLufs = -200; // a finished song to compare the mix with
     ExportSettings exporting;

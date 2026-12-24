@@ -339,8 +339,8 @@ struct Tape
 class Delay final : public Processor
 {
 public:
-    explicit Delay (double r) : sr (r), l (juce::roundToInt (2.1 * r)), rr (juce::roundToInt (2.1 * r)) {}
-    void update (const FxParams& x) override { time.target = x.p[0] / 1000 * sr; fb = x.p[1] / 100; mix.target = x.p[2] / 100; hp.set (pass (BandType::highPass, x.p[3], sr).c.data()); lp.set (pass (BandType::lowPass, x.p[4], sr).c.data()); cross = x.p[5] > 0.5; }
+    explicit Delay (double r) : sr (r), l (juce::roundToInt (4.1 * r)), rr (juce::roundToInt (4.1 * r)) {}
+    void update (const FxParams& x) override { time.target = std::min (4.0, x.p[0] / 1000) * sr; fb = x.p[1] / 100; mix.target = x.p[2] / 100; hp.set (pass (BandType::highPass, x.p[3], sr).c.data()); lp.set (pass (BandType::lowPass, x.p[4], sr).c.data()); cross = x.p[5] > 0.5; }
     void reset() override { l.reset(); rr.reset(); hp.reset(); lp.reset(); time.snap(); mix.snap(); }
     void process (float* L, float* R, int n, const float*, const float*) override
     {

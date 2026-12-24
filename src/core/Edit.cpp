@@ -40,6 +40,9 @@ void remap (Project& p, const std::function<int64 (int64)>& to, const std::funct
         for (auto* v : all) { std::erase_if (*v, [&] (auto& q) { return drop (q.frame); }); for (auto& q : *v) q.frame = to (q.frame); }
     }
     std::erase_if (p.markers, [&] (auto& m) { return drop (m.frame); }); for (auto& m : p.markers) m.frame = to (m.frame);
+    // Bars after a cut keep their tempo, so the last change inside it moves to the join.
+    { std::vector<TempoChange> keep; std::optional<TempoChange> last; for (auto& c : p.tempos) if (drop (c.frame)) last = c; else keep.push_back (c); for (auto& c : keep) c.frame = to (c.frame); if (last) { last->frame = to (last->frame); if (! std::any_of (keep.begin(), keep.end(), [&] (auto& c) { return c.frame == last->frame; })) keep.push_back (*last); } std::sort (keep.begin(), keep.end(), [] (auto& a, auto& b) { return a.frame < b.frame; }); p.tempos = keep; }
+    if (p.bpm > 0) p.beatOffset = p.beatOffset < 0 ? p.beatOffset : to (p.beatOffset);
     p.loopStart = to (p.loopStart); p.loopEnd = to (p.loopEnd); if (p.loopEnd <= p.loopStart) { p.loop = false; p.loopStart = p.loopEnd = 0; }
 }
 } // namespace

@@ -1,4 +1,4 @@
-#include "Model.h"
+#include "Tempo.h"
 
 namespace yosegi
 {
@@ -82,7 +82,7 @@ const std::vector<FxSpec>& allSpecs()
             { "damping", "Damping", 1000, 20000, 6500, "Hz", 10, true }, { "lowcut", "Low cut", 20, 1000, 180, "Hz", 1, true }, { "width", "Width", 0, 100, 100, "%", 1 } } },
         { FxType::delay, "delay", "Delay", "Echo with filtered repeats", {
             { "time", "Time", 1, 2000, 350, "ms", 1, true }, { "feedback", "Feedback", 0, 95, 35, "%", 1 }, { "mix", "Mix", 0, 100, 25, "%", 1 }, { "lowcut", "Low cut", 20, 2000, 150, "Hz", 1, true },
-            { "highcut", "High cut", 500, 20000, 7000, "Hz", 10, true }, { "mode", "Stereo", 0, 1, 0, "", 1, false, { "Straight", "Ping-pong" } } } },
+            { "highcut", "High cut", 500, 20000, 7000, "Hz", 10, true }, { "mode", "Stereo", 0, 1, 0, "", 1, false, { "Straight", "Ping-pong" } }, { "sync", "Follow tempo", 0, 13, 0, "", 1, false, noteNames() } } },
         { FxType::chorus, "chorus", "Chorus", "Movement and thickness", {
             { "rate", "Rate", 0.05, 8, 0.7, "Hz", 0.01, true }, { "depth", "Depth", 0, 100, 40, "%", 1 }, { "delay", "Delay", 1, 30, 9, "ms", 0.1 }, { "feedback", "Feedback", 0, 90, 0, "%", 1 },
             { "mix", "Mix", 0, 100, 40, "%", 1 } } },
