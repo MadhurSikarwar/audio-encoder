@@ -1,0 +1,181 @@
+#include "Inspector.h"
+#include "Timeline.h"
+
+namespace sg
+{
+using namespace ui; using juce::Graphics; using juce::Colour; using juce::MouseEvent; using Just = juce::Justification;
+constexpr int rowH = 24, gap = 10;
+
+/* ---------- effects ---------- */
+class Inspector::FxCard : public juce::Component
+{
+public:
+    FxCard (Session& x, Inspector& o, const String& t, const Effect& e) : track (t), id (e.id), kind (e.type), s (x), owner (o)
+    {
+        const auto& sp = spec (kind); for (auto* c : std::initializer_list<juce::Component*> { &power, &fold, &more }) addAndMakeVisible (c); power.onClick = [this] { s.editEffect (track, id, [] (Effect& q) { q.bypass = ! q.bypass; }); }; power.setTitle (String (sp.label) + " on"); fold.setTitle ("Show or hide " + String (sp.label)); fold.onClick = [this] { open = ! open; layoutChildren(); owner.layoutPage(); }; more.onClick = [this] { menu(); };
+        if (kind == FxType::eq) { eq = std::make_unique<EqGraph> (s, track, id); eq->onHeight = [this] { owner.layoutPage(); }; addAndMakeVisible (*eq); }
+        if (kind == FxType::denoise) { extra = std::make_unique<ui::Button> ("Learn noise"); extra->onClick = [this] { s.learnNoise (track, id); }; } if (kind == FxType::plugin) { extra = std::make_unique<ui::Button> ("Open window"); extra->onClick = [this] { if (auto* q = effect()) if (! s.plugins.showWindow (*q, s.audio.engine().processor (id))) s.say ("This plugin is not loaded. " + s.plugins.lastError, true); }; } if (extra) addAndMakeVisible (*extra);
+        for (size_t i = 0; i < sp.params.size(); ++i)
+        {
+            const auto& p = sp.params[i]; if (! p.options.empty()) { juce::StringArray n; for (auto* q : p.options) n.add (q); auto* g = new Segments (n, p.label); g->onPick = [this, i] (int k) { s.editEffect (track, id, [&] (Effect& q) { q.params[i] = k; }); }; choices.add (g); addAndMakeVisible (g); controls.push_back (g); continue; }
+            auto* r = new ParamRow (p.label, p.min, p.max, p.def, p.step, p.unit, p.log); r->onEdit = [this, i] (double v, const String& k) { s.editEffect (track, id, [&] (Effect& q) { q.params[i] = v; }, k + "p" + String ((int) i)); }; rows.add (r); addAndMakeVisible (r); controls.push_back (r);
+        }
+        if (kind == FxType::compressor || kind == FxType::gate) { side = std::make_unique<Choice> ("Sidechain"); side->onChange = [this] { const int k = side->index(); s.editEffect (track, id, [&] (Effect& q) { q.sidechain = k > 0 ? sources[(size_t) k - 1] : String(); }); }; addAndMakeVisible (*side); }
+        refresh();
+    }
+    const Effect* effect() const { if (auto* t = s.project().track (track)) for (auto& e : t->effects) if (e.id == id) return &e; return nullptr; }
+    int index() const { int i = 0; if (auto* t = s.project().track (track)) for (auto& e : t->effects) { if (e.id == id) return i; ++i; } return 0; }
+    void refresh()
+    {
+        const auto* e = effect(); if (! e) return; off = e->bypass; label = kind == FxType::plugin ? e->pluginName : String (spec (kind).label); size_t r = 0, c = 0; for (size_t i = 0; i < e->params.size(); ++i) if (spec (kind).params[i].options.empty()) rows[(int) r++]->show (e->params[i]); else choices[(int) c++]->show (juce::roundToInt (e->params[i])); if (eq) eq->refresh();
+        if (kind == FxType::denoise) { extra->setButtonText (s.range ? "Learn from selection" : "Learn from quiet parts"); extra->setEnabled (track != "master"); status = e->noise ? "Profile learned" : track == "master" ? "Put this on a track to learn noise" : "No profile yet, so this does nothing"; } if (kind == FxType::plugin) status = s.audio.engine().processor (id) ? String() : String ("Not loaded");
+        if (side) { sources.clear(); juce::StringArray n { "This track" }; int at = 0; for (auto& t : s.project().tracks) if (t->id != track) { sources.push_back (t->id); n.add (t->name); if (t->id == e->sidechain) at = n.size() - 1; } side->setItems (n); side->show (at); } repaint();
+    }
+    int idealHeight() const { if (! open) return 30; int h = 30 + 8; if (eq) h += eq->idealHeight() + 6; if (extra) h += 30; for (auto* c : controls) h += dynamic_cast<Segments*> (c) ? rowH + 4 : rowH; if (side) h += rowH + 4; return h + 6; }
+    void resized() override { layoutChildren(); }
+    void layoutChildren()
+    {
+        auto r = getLocalBounds(); auto h = r.removeFromTop (30); power.setBounds (h.removeFromLeft (28)); more.setBounds (h.removeFromRight (28).reduced (2, 3)); fold.setButtonText (open ? "Hide" : "Show"); fold.setBounds (h.removeFromRight (44).reduced (0, 3)); header = h; r = r.reduced (gap, 0).withTrimmedTop (8);
+        for (auto* c : controls) c->setVisible (open); if (eq) { eq->setVisible (open); eq->setBounds (r.removeFromTop (eq->idealHeight())); r.removeFromTop (6); } if (extra) { extra->setVisible (open); auto q = r.removeFromTop (30).withTrimmedBottom (6); extra->setBounds (q.removeFromLeft (extra->idealWidth() + 12)); statusArea = q.withTrimmedLeft (8); }
+        for (auto* c : controls) if (dynamic_cast<Segments*> (c)) c->setBounds (r.removeFromTop (rowH + 4).withTrimmedLeft (92).reduced (0, 3)); else c->setBounds (r.removeFromTop (rowH)); if (side) { side->setVisible (open); side->setBounds (r.removeFromTop (rowH + 4).withTrimmedLeft (92).reduced (0, 3)); }
+    }
+    void paint (Graphics& g) override
+    {
+        g.fillAll (col::base); g.setColour (col::raised); g.fillRect (0, 0, getWidth(), 30); const auto d = power.getBounds().toFloat().withSizeKeepingCentre (11, 11); g.setColour (off ? col::faint : col::brass); if (off) g.drawEllipse (d, 1.8f); else g.fillEllipse (d); g.setColour (off ? col::faint : col::skin); g.setFont (type (13, semibold)); g.drawText (label, header, Just::centredLeft, true);
+        if (shownGr < -0.05f) { const auto b = juce::Rectangle<float> (56, 4).withCentre ({ (float) header.getRight() - 32, 15 }); g.setColour (col::well); g.fillRect (b); g.setColour (col::brass); g.fillRect (b.withLeft (b.getRight() - b.getWidth() * std::min (1.f, -shownGr / 24))); }
+        if (open) { g.setFont (type()); g.setColour (col::dim); for (auto* c : controls) if (auto* q = dynamic_cast<Segments*> (c)) g.drawText (q->getTitle(), gap, q->getY(), 88, q->getHeight(), Just::centredLeft, true); if (side) g.drawText ("Listens to", gap, side->getY(), 88, side->getHeight(), Just::centredLeft); if (extra) g.drawText (status, statusArea, Just::centredLeft, true); } g.setColour (col::line); g.fillRect (0, getHeight() - 1, getWidth(), 1); if (target) { g.setColour (col::brass); g.fillRect (0, 0, getWidth(), 2); }
+    }
+    void tick() { if (kind != FxType::compressor && kind != FxType::limiter && kind != FxType::gate && kind != FxType::multiband && kind != FxType::deesser) return; const float now = s.playing() ? s.audio.engine().reduction (id) : 0.f, next = std::min (now, shownGr * 0.9f); if (std::abs (next - shownGr) > 0.05f) { shownGr = next; repaint (header); } }
+    void mouseDown (const MouseEvent& e) override { if (e.mods.isPopupMenu() && e.y < 30) menu(); }
+    void mouseDrag (const MouseEvent& e) override
+    {
+        // Dragging the title moves the effect in the chain.
+        if (e.getMouseDownY() > 30 || e.getDistanceFromDragStart() < 6) return; const int y = e.getEventRelativeTo (getParentComponent()).y; if (y < getY() - 4 && index() > 0) s.moveEffect (track, id, index() - 1); else if (y > getBottom() + 4) s.moveEffect (track, id, index() + 1);
+    }
+    void mouseDoubleClick (const MouseEvent& e) override { if (e.y < 30) fold.triggerClick(); }
+    void menu()
+    {
+        juce::PopupMenu m; auto& S = s; const auto t = track, i = id; const int at = index(), n = (int) s.project().track (track)->effects.size(); item (m, "Move up", [&S, t, i, at] { S.moveEffect (t, i, at - 1); }, at > 0); item (m, "Move down", [&S, t, i, at] { S.moveEffect (t, i, at + 1); }, at + 1 < n); item (m, "Reset values", [&S, t, i] { S.editEffect (t, i, [] (Effect& e) { const auto d = makeEffect (e.type); e.params = d.params; if (e.type == FxType::eq) e.bands = d.bands; }); }, kind != FxType::plugin); m.addSeparator(); item (m, "Remove", [&S, t, i] { S.removeEffect (t, i); }, true, {}, false, true); showMenu (m, &more);
+    }
+    const String track, id; const FxType kind;
+
+private:
+    struct Dot : juce::Button { Dot() : juce::Button ({}) { setTooltip ("Turn on or bypass"); } void paintButton (Graphics&, bool, bool) override {} };
+    Session& s; Inspector& owner; Dot power; ui::Button fold { "Hide", ui::Button::Style::quiet }, more { Icon::more, "Effect menu" }; std::unique_ptr<EqGraph> eq; std::unique_ptr<ui::Button> extra; std::unique_ptr<Choice> side; std::vector<String> sources; juce::OwnedArray<ParamRow> rows; juce::OwnedArray<Segments> choices; std::vector<juce::Component*> controls; bool open = true, off = false, target = false; String label, status; juce::Rectangle<int> header, statusArea; float shownGr = 0;
+};
+
+class Inspector::FxPage : public Page
+{
+public:
+    FxPage (Session& x, Inspector& o, const String& t) : s (x), owner (o), track (t) { refresh(); }
+    void refresh() override
+    {
+        const auto* t = s.project().track (track); if (! t) return; bool same = cards.size() == (int) t->effects.size(); for (int i = 0; same && i < cards.size(); ++i) same = cards[i]->id == t->effects[(size_t) i].id;
+        if (! same) { juce::OwnedArray<FxCard> next; for (auto& e : t->effects) { FxCard* keep = nullptr; for (int i = 0; i < cards.size(); ++i) if (cards[i]->id == e.id && cards[i]->kind == e.type) { keep = cards.removeAndReturn (i); break; } next.add (keep ? keep : new FxCard (s, owner, track, e)); addAndMakeVisible (next.getLast()); } cards.swapWith (next); owner.layoutPage(); } for (auto* c : cards) c->refresh(); repaint();
+    }
+    int idealHeight() const override { int h = 0; for (auto* c : cards) h += c->idealHeight(); return cards.isEmpty() ? 100 : h; }
+    void resized() override { int y = 0; for (auto* c : cards) { const int h = c->idealHeight(); c->setBounds (0, y, getWidth(), h); y += h; } }
+    void paint (Graphics& g) override { if (! cards.isEmpty()) return; g.setColour (col::dim); g.setFont (type()); g.drawFittedText (track == "master" ? "No effects on the master. The Gentle master preset adds glue compression and a true-peak limiter." : "No effects here yet. Start from a preset for this kind of sound and adjust from there, or add effects one by one.", getLocalBounds().reduced (12, 14), Just::topLeft, 4, 1.f); }
+    void tick() { for (auto* c : cards) c->tick(); }
+
+private:
+    Session& s; Inspector& owner; const String track; juce::OwnedArray<FxCard> cards;
+};
+
+/* ---------- forms ---------- */
+/** Rows of labelled controls under small headings. */
+struct Form : juce::Component
+{
+    struct Line { juce::Component* c; String label; int height; bool heading, note; }; std::vector<Line> lines; juce::OwnedArray<juce::Component> owned;
+    template <typename T> T* row (const String& label, T* c, int h = 28) { owned.add (c); addAndMakeVisible (c); lines.push_back ({ c, label, h, false, false }); return c; } void heading (const String& t) { lines.push_back ({ nullptr, t, 30, true, false }); } void note (const String& t, int h) { lines.push_back ({ nullptr, t, h, false, true }); }
+    int height() const { int h = 8; for (auto& l : lines) h += l.height; return h + 8; }
+    void resized() override { auto r = getLocalBounds().reduced (gap, 8); for (auto& l : lines) { auto q = r.removeFromTop (l.height); if (l.c) l.c->setBounds (l.label.isEmpty() ? q.reduced (0, 2) : q.withTrimmedLeft (92).reduced (0, 2)); } }
+    void paint (Graphics& g) override { auto r = getLocalBounds().reduced (gap, 8); for (auto& l : lines) { auto q = r.removeFromTop (l.height); if (l.heading) { g.setColour (col::line); g.fillRect (0, q.getY() + 3, getWidth(), 1); } if (l.label.isEmpty()) continue; g.setFont (l.heading ? type (13, semibold) : type (l.note ? 12.5f : 13.f)); g.setColour (l.heading ? col::skin : col::dim); if (l.note) g.drawFittedText (l.label, q, Just::topLeft, 5, 1.f); else g.drawText (l.label, q.withTrimmedTop (l.heading ? 5 : 0).withWidth (l.heading ? q.getWidth() : 88), Just::centredLeft, true); } }
+};
+struct Buttons : juce::Component { juce::OwnedArray<ui::Button> b; ui::Button* add (const String& t, std::function<void()> f) { auto* x = b.add (new ui::Button (t)); x->onClick = std::move (f); addAndMakeVisible (x); return x; } void resized() override { auto r = getLocalBounds(); for (auto* x : b) { x->setBounds (r.removeFromLeft (std::min (r.getWidth(), x->idealWidth() + 4))); r.removeFromLeft (6); } } };
+struct Colours : juce::Component { std::function<void (juce::uint32)> pick; juce::uint32 now = 0; void paint (Graphics& g) override { for (int i = 0; i < 8; ++i) { const auto r = juce::Rectangle<int> (i * 25, 3, 20, 20); g.setColour (Colour (makeTrack ({}, i).colour)); g.fillRect (r); if (makeTrack ({}, i).colour == now) { g.setColour (col::skin); g.drawRect (r.expanded (2), 1); } } } void mouseDown (const MouseEvent& e) override { if (const int i = e.x / 25; i >= 0 && i < 8) pick (makeTrack ({}, i).colour); } };
+struct NameField : juce::TextEditor { std::function<void (const String&)> done; NameField() { setFont (type()); setIndents (6, 4); onReturnKey = [this] { giveAwayKeyboardFocus(); }; onFocusLost = [this] { if (getText().trim().isNotEmpty()) done (getText().trim()); }; } void show (const String& t) { if (! hasKeyboardFocus (true)) setText (t, false); } };
+
+class Inspector::TrackPage : public Page
+{
+public:
+    TrackPage (Session& x, const String& t) : s (x), id (t)
+    {
+        addAndMakeVisible (form); auto edit = [this] (auto f) { return [this, f] (double v, const String& k) { s.editTrack (id, [&] (Track& q) { f (q, v); }, k); }; }; name = form.row ("Name", new NameField); name->setTitle ("Track name"); name->done = [this] (const String& v) { s.editTrack (id, [&] (Track& q) { q.name = v; }); }; colours = form.row ("Colour", new Colours); colours->pick = [this] (juce::uint32 c) { s.editTrack (id, [c] (Track& q) { q.colour = c; }); };
+        form.heading ("Level"); in = form.row ({}, new ParamRow ("Input gain", -24, 24, 0, 0.1, "dB")); in->onEdit = edit ([] (Track& q, double v) { q.inputGainDb = v; }); vol = form.row ({}, new ParamRow ("Volume", -60, 12, 0, 0.1, "dB")); vol->onEdit = edit ([] (Track& q, double v) { q.volumeDb = v <= -60 ? -120 : v; }); pan = form.row ({}, new ParamRow ("Pan", -100, 100, 0, 1, "")); pan->onEdit = edit ([] (Track& q, double v) { q.pan = v / 100; });
+        if (s.project().track (id)->kind == Track::Kind::audio)
+        {
+            form.heading ("Recording"); input = form.row ("Input", new Choice ("Recording input")); input->onChange = [this] { const int i = input->index(); s.editTrack (id, [i] (Track& q) { q.stereoInput = i % 3 == 2; q.input = i / 3 * 2 + (i % 3 == 1); }); if (s.project().track (id)->armed) s.setArmed (id, true); }; auto* b = form.row ({}, new Buttons, 30); arm = b->add ("Arm", [this] { s.setArmed (id, ! s.project().track (id)->armed); }); arm->onColour = col::red; hear = b->add ("Hear the input", [this] { const bool on = ! s.project().track (id)->monitor; if (on && ! s.project().track (id)->armed) s.setArmed (id, true); s.editTrack (id, [on] (Track& q) { q.monitor = on; }); }); form.note ("Use headphones when you hear the input, or the speakers will feed back.", 34);
+        }
+        form.heading ("Automation"); auto* a = form.row ({}, new Buttons, 30); auto lane = [this] (int l) { if (s.lanes.contains (id) && s.lanes[id] == l) s.lanes.erase (id); else s.lanes[id] = l; s.notify (projectChange); }; a->add ("Volume lane", [lane] { lane (1); }); a->add ("Pan lane", [lane] { lane (2); }); a->add ("Clear both", [this] { s.editTrack (id, [] (Track& q) { q.volume.clear(); q.panning.clear(); }); }); form.note ("Click in a lane to add points, then drag them into shape. They add to the fader.", 34);
+        form.heading ("Track"); auto* c = form.row ({}, new Buttons, 30); c->add ("Duplicate", [this] { s.duplicateTrack (id); }); c->add ("Export...", [this] { s.openDialog ("export", "track:" + id); }); c->add ("Delete", [this] { juce::MessageManager::callAsync ([&S = s, i = id] { S.removeTrack (i); }); }); refresh();
+    }
+    void refresh() override { const auto* t = s.project().track (id); if (! t) return; name->show (t->name); colours->now = t->colour; colours->repaint(); in->show (t->inputGainDb); vol->show (std::max (-60.0, t->volumeDb)); pan->show (t->pan * 100); if (input) { juce::StringArray n; auto* d = s.audio.devices.getCurrentAudioDevice(); const int k = std::max (2, d ? d->getActiveInputChannels().countNumberOfSetBits() : 2); for (int i = 0; i + 1 < k + 1 && i < 32; i += 2) { n.add ("Input " + String (i + 1)); n.add ("Input " + String (i + 2)); n.add ("Inputs " + String (i + 1) + " and " + String (i + 2)); } input->setItems (n); input->show (t->input / 2 * 3 + (t->stereoInput ? 2 : t->input % 2)); arm->on (t->armed); hear->on (t->monitor); } }
+    int idealHeight() const override { return form.height(); } void resized() override { form.setBounds (getLocalBounds()); }
+
+private:
+    Session& s; const String id; Form form; NameField* name; Colours* colours; ParamRow *in, *vol, *pan; Choice* input = nullptr; ui::Button *arm = nullptr, *hear = nullptr;
+};
+
+class Inspector::ClipPage : public Page
+{
+public:
+    ClipPage (Session& x, const String& c) : s (x), id (c) { addAndMakeVisible (form); build(); }
+    const Clip* clip() const { return s.project().clip (id).second; }
+    void build()
+    {
+        const auto* c = clip(); if (! c) return; edits = c->edits; const double sr = s.project().sampleRate; name = form.row ("Name", new NameField); name->setTitle ("Clip name"); name->done = [this] (const String& v) { s.editClip (id, [&] (Clip& q) { q.name = v; }); }; start = form.row ("Starts at", new NumberBox); start->setRange (0, 1e7, 4, "s"); start->setTitle ("Clip start"); start->onValue = [this, sr] (double v) { s.editClip (id, [&] (Clip& q) { q.start = (int64) std::llround (v * sr); }); };
+        form.heading ("Level"); gain = form.row ({}, new ParamRow ("Gain", -48, 24, 0, 0.1, "dB")); gain->onEdit = [this] (double v, const String& k) { s.editClip (id, [v] (Clip& q) { q.gainDb = v; }, k); }; auto* b = form.row ({}, new Buttons, 30); b->add ("Match to -18 LUFS", [this] { s.matchLoudness (id, -18); }); b->add ("-23", [this] { s.matchLoudness (id, -23); }); b->add ("-14", [this] { s.matchLoudness (id, -14); });
+        form.heading ("Fades"); const double len = std::max (10.0, (double) c->length / sr * 1000); in = form.row ({}, new ParamRow ("Fade in", 0, len, 0, 1, "ms")); out = form.row ({}, new ParamRow ("Fade out", 0, len, 0, 1, "ms")); in->onEdit = [this, sr] (double v, const String& k) { s.editClip (id, [&] (Clip& q) { q.fadeIn = std::clamp<int64> ((int64) (v / 1000 * sr), 0, q.length - q.fadeOut); }, k); }; out->onEdit = [this, sr] (double v, const String& k) { s.editClip (id, [&] (Clip& q) { q.fadeOut = std::clamp<int64> ((int64) (v / 1000 * sr), 0, q.length - q.fadeIn); }, k); }; curve = form.row ("Shape", new Segments ({ "Linear", "Equal power", "Smooth" }, "Fade shape")); curve->onPick = [this] (int i) { s.editClip (id, [i] (Clip& q) { q.curve = (FadeCurve) i; }); };
+        form.heading ("Speed and pitch"); speed = form.row ({}, new ParamRow ("Speed", 25, 400, 100, 0.01, "%", true)); speed->onCommit = [this] (double v) { s.changeRecipe (id, [v] (Recipe& r) { r.speed = v / 100; }); }; pitch = form.row ({}, new ParamRow ("Pitch", -24, 24, 0, 0.01, "st")); pitch->onCommit = [this] (double v) { s.changeRecipe (id, [v] (Recipe& r) { r.semitones = v; }); }; keep = form.row ({}, new juce::ToggleButton ("Keep pitch when speed changes")); keep->onClick = [this] { s.changeRecipe (id, [on = keep->getToggleState()] (Recipe& r) { r.keepPitch = on; }); }; rev = form.row ({}, new juce::ToggleButton ("Reversed")); rev->onClick = [this] { s.changeRecipe (id, [on = rev->getToggleState()] (Recipe& r) { r.reversed = on; }); }; form.note ("1 st is a semitone and 0.01 st is one cent. Attacks keep their place when the speed changes.", 34);
+        form.heading ("Spectral edits"); if (c->edits.empty()) form.note ("Drag a rectangle on the spectrogram to lower, raise or remove a sound at one time and pitch.", 34);
+        for (size_t i = 0; i < c->edits.size(); ++i)
+        {
+            const auto& e = c->edits[i]; auto* q = form.row ({}, new Buttons, 28); q->add (String (juce::roundToInt (e.low)) + " to " + String (juce::roundToInt (e.high)) + " Hz at " + timeText ((int64) (e.start / c->speed), sr, 2), [this, i] { reveal (i); }); q->add ("Remove", [this, k = e.id] { s.changeRecipe (id, [&] (Recipe& r) { std::erase_if (r.edits, [&] (auto& w) { return w.id == k; }); }); }); auto* l = form.row ({}, new ParamRow ("Level", -60, 24, 0, 0.1, "dB")); l->show (std::max (-60.0, e.gainDb)); l->onCommit = [this, k = e.id] (double v) { s.changeRecipe (id, [&] (Recipe& r) { for (auto& w : r.edits) if (w.id == k) w.gainDb = v <= -60 ? -96 : v; }); };
+        } refresh();
+    }
+    void reveal (size_t i) { const auto* c = clip(); const auto m = c ? s.project().media.find (c->mediaId) : s.project().media.end(); if (m == s.project().media.end()) return; const auto& e = c->edits[i]; const double a = fromMedia (*c, m->second.source.frames, (double) e.start), b = fromMedia (*c, m->second.source.frames, (double) e.end), k = pitchFactor (*c); s.setSpectro ([] (SpectroSettings& q) { q.mode = SpectroSettings::clip; }); s.setRegion (Region { (int64) std::min (a, b), (int64) std::max (a, b), e.low * k, e.high * k }); s.seek ((int64) std::min (a, b)); }
+    bool stale() const { const auto* c = clip(); return c && ! (c->edits == edits); }
+    void refresh() override { const auto* c = clip(); if (! c || ! name) return; const double sr = s.project().sampleRate; name->show (c->name); start->setValue ((double) c->start / sr); gain->show (c->gainDb); in->show ((double) c->fadeIn / sr * 1000); out->show ((double) c->fadeOut / sr * 1000); curve->show ((int) c->curve); speed->show (c->speed * 100); pitch->show (c->semitones); keep->setToggleState (c->keepPitch, juce::dontSendNotification); rev->setToggleState (c->reversed, juce::dontSendNotification); }
+    int idealHeight() const override { return form.height(); } void resized() override { form.setBounds (getLocalBounds()); }
+
+private:
+    Session& s; const String id; Form form; std::vector<SpectralEdit> edits; NameField* name = nullptr; NumberBox* start = nullptr; ParamRow *gain = nullptr, *in = nullptr, *out = nullptr, *speed = nullptr, *pitch = nullptr; Segments* curve = nullptr; juce::ToggleButton *keep = nullptr, *rev = nullptr;
+};
+
+/* ---------- the panel ---------- */
+Inspector::Inspector (Session& x) : s (x), frames (this, [this] { if (auto* p = dynamic_cast<FxPage*> (page.get())) p->tick(); })
+{
+    for (auto* t : { "Effects", "Track", "Clip" }) { auto* b = tabs.add (new ui::Button (t, ui::Button::Style::quiet)); addAndMakeVisible (b); b->onClick = [this, i = tabs.size() - 1] { showTab (i); }; } for (auto* b : { &bypass, &presets, &add }) addAndMakeVisible (b); addAndMakeVisible (view); view.setScrollBarsShown (true, false);
+    bypass.onClick = [this] { const auto* t = s.selectedTrack(); if (! t) return; const bool all = std::all_of (t->effects.begin(), t->effects.end(), [] (auto& e) { return e.bypass; }); s.editTrack (t->id, [all] (Track& q) { for (auto& e : q.effects) e.bypass = ! all; }); }; presets.onClick = [this] { presetMenu(); }; add.onClick = [this] { addMenu(); }; s.add (this); rebuild();
+}
+Inspector::~Inspector() { s.remove (this); view.setViewedComponent (nullptr, false); }
+void Inspector::showTab (int i) { tab = i; rebuild(); }
+void Inspector::sessionChanged (int what)
+{
+    if (! (what & (projectChange | selectionChange))) return; const auto* t = s.selectedTrack(); const bool clip = s.selectedClip() != nullptr; const int at = tab == 2 && ! clip ? 0 : tab == 1 && (! t || t->kind == Track::Kind::master) ? 0 : tab; const auto want = String (at) + ":" + (at == 2 ? s.clips.front() : s.track);
+    auto* c = dynamic_cast<ClipPage*> (page.get()); if (want != shown || (c && c->stale())) { juce::MessageManager::callAsync ([w = SafePointer<Inspector> (this)] { if (w) w->rebuild(); }); return; } if (page) page->refresh(); if (t) { const bool all = ! t->effects.empty() && std::all_of (t->effects.begin(), t->effects.end(), [] (auto& e) { return e.bypass; }); bypass.setButtonText (all ? "Turn all on" : "Bypass all"); bypass.setEnabled (! t->effects.empty()); } repaint();
+}
+void Inspector::rebuild()
+{
+    const auto* t = s.selectedTrack(); if (! t) return; const bool clip = s.selectedClip() != nullptr, master = t->kind == Track::Kind::master; const int at = (tab == 2 && ! clip) || (tab == 1 && master) ? 0 : tab; shown = String (at) + ":" + (at == 2 ? s.clips.front() : s.track); view.setViewedComponent (nullptr, false); page.reset();
+    if (at == 0) page = std::make_unique<FxPage> (s, *this, s.track); else if (at == 1) page = std::make_unique<TrackPage> (s, s.track); else page = std::make_unique<ClipPage> (s, s.clips.front()); view.setViewedComponent (page.get(), false); for (int i = 0; i < 3; ++i) { tabs[i]->on (i == at); tabs[i]->setEnabled (i == 0 || (i == 1 && ! master) || (i == 2 && clip)); } for (auto* b : { &bypass, &presets, &add }) b->setVisible (at == 0); resized(); sessionChanged (projectChange);
+}
+void Inspector::layoutPage() { if (! page) return; const int h = page->idealHeight(), w = view.getWidth() - (h > view.getHeight() ? 10 : 0); if (page->getWidth() == w && page->getHeight() == h) page->resized(); else page->setSize (w, h); }
+void Inspector::resized()
+{
+    auto r = getLocalBounds(); auto t = r.removeFromTop (TimelineCanvas::top).withTrimmedBottom (1).reduced (6, 8); for (auto* b : tabs) { b->setBounds (t.removeFromLeft (b->idealWidth() + 6)); t.removeFromLeft (2); } if (add.isVisible()) { auto h = r.removeFromTop (36).reduced (8, 5); add.setBounds (h.removeFromRight (add.idealWidth())); h.removeFromRight (6); presets.setBounds (h.removeFromRight (presets.idealWidth())); h.removeFromRight (4); bypass.setBounds (h.removeFromRight (82)); } view.setBounds (r); layoutPage();
+}
+void Inspector::paint (Graphics& g) { g.fillAll (col::base); g.setColour (col::line); g.fillRect (0, TimelineCanvas::top - 1, getWidth(), 1); for (auto* b : tabs) if (b->getToggleState()) { g.setColour (col::brass); g.fillRect (b->getX() + 6, TimelineCanvas::top - 3, b->getWidth() - 12, 2); } if (add.isVisible()) if (auto* t = s.selectedTrack()) { g.setColour (col::skin); g.setFont (type (13, semibold)); g.drawText (t->name, 12, TimelineCanvas::top, bypass.getX() - 16, 36, Just::centredLeft, true); g.setColour (col::line); g.fillRect (0, TimelineCanvas::top + 35, getWidth(), 1); } }
+
+void Inspector::presetMenu()
+{
+    juce::PopupMenu m; std::map<String, juce::PopupMenu> groups; std::vector<String> order; auto put = [&] (const ChainPreset& p) { if (! groups.contains (p.group)) order.push_back (p.group); item (groups[p.group], p.name, [this, p] { s.loadChain (s.track, p.effects); s.say ("Loaded " + p.name); }); }; for (auto& p : factoryPresets()) put (p); const auto mine = s.chainPresets(); for (auto& p : mine) put (p); for (auto& g : order) m.addSubMenu (g, groups[g]); m.addSeparator();
+    item (m, "Save this chain...", [this] { s.openDialog ("savechain", s.track); }, s.selectedTrack() && ! s.selectedTrack()->effects.empty()); if (! mine.empty()) { juce::PopupMenu d; for (auto& p : mine) item (d, p.name, [this, n = p.name] { s.deletePreset ("chain", n); s.say ("Deleted " + n); }, true, {}, false, true); m.addSubMenu ("Delete", d); } showMenu (m, &presets);
+}
+void Inspector::addMenu()
+{
+    juce::PopupMenu m; for (auto& f : allSpecs()) if (f.type != FxType::plugin) item (m, f.label, [this, t = f.type] { s.addEffect (s.track, makeEffect (t)); }); m.addSeparator(); std::map<String, juce::PopupMenu> makers; for (auto& d : s.plugins.known.getTypes()) if (! d.isInstrument) item (makers[d.manufacturerName.isEmpty() ? String ("Other") : d.manufacturerName], d.name, [this, d] { s.addEffect (s.track, Plugins::effectFor (d)); }); juce::PopupMenu vst; for (auto& [n, p] : makers) vst.addSubMenu (n, p); if (! makers.empty()) vst.addSeparator();
+    item (vst, makers.empty() ? "Find VST3 plugins" : "Look again", [this] { s.jobs.start ("Find plugins", [&p = s.plugins] (const Job& j) { return p.scan (j); }, [this] (int n) { s.say (n ? "Found " + String (n) + " plugins" : "No VST3 plugins were found in the standard folder"); }); }); m.addSubMenu ("VST3 plugins", vst); showMenu (m, &add);
+}
+} // namespace sg

@@ -40,6 +40,16 @@ target_link_libraries(sangam_core PUBLIC sangam_juce)
 target_compile_definitions(sangam_core PRIVATE SANGAM_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_precompile_headers(sangam_core PRIVATE src/core/Juce.h)
 
+juce_add_binary_data(sangam_assets SOURCES
+    assets/fonts/IBMPlexSansCondensed-Regular.ttf assets/fonts/IBMPlexSansCondensed-Medium.ttf assets/fonts/IBMPlexSansCondensed-SemiBold.ttf assets/icon.png)
+
+# The interface, as a library so that the window tests can drive it.
+file(GLOB APP_SOURCES CONFIGURE_DEPENDS src/app/*.cpp)
+list(FILTER APP_SOURCES EXCLUDE REGEX "Main\\.cpp$")
+add_library(sangam_app STATIC ${APP_SOURCES})
+target_link_libraries(sangam_app PUBLIC sangam_core sangam_assets)
+target_precompile_headers(sangam_app PRIVATE src/app/Look.h)
+
 file(GLOB TEST_SOURCES CONFIGURE_DEPENDS tests/*.cpp)
 juce_add_console_app(sangam_tests PRODUCT_NAME sangam_tests)
 target_sources(sangam_tests PRIVATE ${TEST_SOURCES})
