@@ -1,0 +1,55 @@
+#pragma once
+#include "Session.h"
+#include "Spectrum.h"
+
+namespace sg
+{
+/** Peak bars with an RMS core, a held peak, and a clip light that stays on until clicked. */
+class LevelMeter : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    LevelMeter() { setTooltip ("Click to clear the clip light"); } void feed (Meter*, bool alive); void paint (juce::Graphics&) override; void mouseDown (const juce::MouseEvent&) override { clip = false; repaint(); }
+
+private:
+    std::array<float, 2> peak { -90, -90 }, rms { -90, -90 }, hold { -90, -90 }; std::array<int, 2> age {}; bool clip = false;
+};
+
+class Strip : public juce::Component
+{
+public:
+    Strip (Session&, const String& id); void refresh(); void tick(); void paint (juce::Graphics&) override; void resized() override; void mouseDown (const juce::MouseEvent&) override { s.selectTrack (id); } const String id;
+
+private:
+    struct SendRow : juce::Component { SendRow (Session&, String track, String bus); void paint (juce::Graphics&) override; void resized() override; void mouseUp (const juce::MouseEvent&) override; Session& s; String track, bus, name; ui::Control knob { ui::Control::Kind::knob }; bool on = false, pre = false; };
+    Session& s; ui::Control pan { ui::Control::Kind::knob }, fader { ui::Control::Kind::fader }; ui::Button mute { "M", ui::Button::Style::tag }, solo { "S", ui::Button::Style::tag }, out { "Master" }; ui::NumberBox db; LevelMeter meter; juce::OwnedArray<SendRow> sends; bool selected = false; String name; juce::Colour colour; Track::Kind kind; String panText;
+};
+
+/** Master loudness figures and spectrum. */
+class MasterView : public juce::Component
+{
+public:
+    explicit MasterView (Session&); void tick(); void paint (juce::Graphics&) override; void resized() override;
+
+private:
+    Session& s; LiveSpectrum spectrum; ui::Button reset { "Reset" }; juce::Rectangle<int> graph; int count = 0; std::array<String, 5> values;
+};
+
+class Mixer : public juce::Component, private Session::Listener
+{
+public:
+    explicit Mixer (Session&); ~Mixer() override { s.remove (this); } void resized() override; void paint (juce::Graphics& g) override { g.fillAll (ui::col::base); }
+
+private:
+    Session& s; juce::Viewport view; juce::Component row; juce::OwnedArray<Strip> strips; Strip master; MasterView info; juce::VBlankAttachment frames; int count = 0; void sessionChanged (int) override; void layout();
+};
+
+class Transport : public juce::Component, private Session::Listener
+{
+public:
+    explicit Transport (Session&); ~Transport() override { s.remove (this); } void paint (juce::Graphics&) override; void resized() override;
+
+private:
+    Session& s; ui::Button start { ui::Icon::start, "Go to start (Home)", ui::Button::Style::normal }, playButton { ui::Icon::play, "Play or pause (Space)", ui::Button::Style::normal }, record { ui::Icon::record, "Record on armed tracks (R)", ui::Button::Style::normal }, loop { ui::Icon::loop, "Loop the time selection (L)", ui::Button::Style::normal }, click { ui::Icon::click, "Metronome (K)", ui::Button::Style::normal }, tap { "Tap", ui::Button::Style::quiet }, beatOne { "Set beat 1", ui::Button::Style::quiet };
+    ui::Segments compare { { "Original", "Processed" }, "Compare" }; ui::NumberBox bpm, bar; juce::Rectangle<int> clock, barText, tempoText, info; String time, position; juce::VBlankAttachment frames; void sessionChanged (int) override; void tick();
+};
+} // namespace sg
