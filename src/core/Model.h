@@ -62,7 +62,7 @@ struct Clip
     int64 end() const { return start + length; }
 };
 
-enum class FxType { eq, compressor, multiband, limiter, gate, deesser, transient, saturation, reverb, delay, chorus, width, bass, clarity, hum, denoise, gain, plugin };
+enum class FxType { eq, compressor, multiband, limiter, gate, deesser, transient, saturation, reverb, delay, chorus, width, bass, clarity, hum, denoise, declick, declip, pitch, room, amp, gain, plugin };
 enum class BandType { bell, lowShelf, highShelf, highPass, lowPass, bandPass, bandStop, notch };
 
 struct Band
@@ -85,6 +85,7 @@ struct Effect
     std::vector<Band> bands;
     std::shared_ptr<const std::vector<float>> noise; // learned profile in dB per bin
     String pluginName, plugin, state;                // description XML and base64 state of a hosted plugin
+    Source impulse; String impulsePath;              // a recorded room, for the room reverb
     String sidechain;                                // track that drives the detector; empty means the track itself
     double get (const char* key) const;
     void set (const char* key, double v);

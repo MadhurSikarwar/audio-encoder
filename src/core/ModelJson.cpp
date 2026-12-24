@@ -27,6 +27,7 @@ var toVar (const Effect& e)
     if (! e.bands.empty()) o ("bands", list (e.bands, [] (auto& b) -> var { return Obj() ("type", (int) b.type) ("freq", b.freq) ("gain", b.gain) ("q", b.q) ("slope", b.slope) ("on", b.on) ("channel", b.channel) ("move", b.move) ("threshold", b.threshold); }));
     if (e.noise) o ("noise", juce::Base64::toBase64 (e.noise->data(), e.noise->size() * sizeof (float)));
     if (e.type == FxType::plugin) o ("pluginName", e.pluginName) ("plugin", e.plugin) ("state", e.state);
+    if (e.impulse.frames > 0) o ("impulse", toVar (e.impulse)) ("impulsePath", e.impulsePath);
     if (e.sidechain.isNotEmpty()) o ("sidechain", e.sidechain);
     return o;
 }
@@ -46,7 +47,7 @@ std::optional<Effect> effect (const var& v)
         }
         if (juce::MemoryOutputStream m; v["noise"].isString() && juce::Base64::convertFromBase64 (m, v["noise"].toString()))
         { auto* f = static_cast<const float*> (m.getData()); e.noise = std::make_shared<const std::vector<float>> (f, f + m.getDataSize() / sizeof (float)); }
-        e.pluginName = v["pluginName"].toString(); e.plugin = v["plugin"].toString(); e.state = v["state"].toString(); e.sidechain = v["sidechain"].toString();
+        e.pluginName = v["pluginName"].toString(); e.plugin = v["plugin"].toString(); e.state = v["state"].toString(); e.sidechain = v["sidechain"].toString(); if (v["impulse"].isObject()) { e.impulse = source (v["impulse"]); e.impulsePath = v["impulsePath"].toString(); }
         return e;
     }
     return {};

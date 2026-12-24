@@ -143,7 +143,7 @@ void Engine::setProject (const Project& p)
         {
             auto s = slots.contains (e.id) ? slots[e.id] : nullptr;
             if (! s || s->type != e.type) s = std::make_shared<Slot> (e.type, e.type == FxType::plugin ? (factory ? factory->create (e, sr) : nullptr) : makeProcessor (e.type, sr));
-            nextSlots[e.id] = s; SlotPlan sp { s, FxParams (e), e.bypass, -1, nullptr, here, lanesFor (p, t, e) }; sp.syncs = e.type == FxType::delay && (e.get ("sync") > 0.5 || automated (t, "fx:" + e.id + ":sync"));
+            nextSlots[e.id] = s; SlotPlan sp { s, FxParams (e, sr), e.bypass, -1, nullptr, here, lanesFor (p, t, e) }; sp.syncs = e.type == FxType::delay && (e.get ("sync") > 0.5 || automated (t, "fx:" + e.id + ":sync"));
             if (auto it = side.find (e.id); it != side.end()) { sp.side = place[(size_t) it->second]; sp.sideDelay = delayFor ("side" + e.id, here - lat[(size_t) it->second], nextDelays); }
             n.chain.push_back (std::move (sp)); here += s->dry.len;
         }

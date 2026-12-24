@@ -1,6 +1,7 @@
 #pragma once
 #include "Dsp.h"
 #include "Model.h"
+#include "Room.h"
 
 namespace yosegi
 {
@@ -13,8 +14,9 @@ struct FxParams
     std::array<Band, maxBands> bands {};
     int numBands = 0;
     std::shared_ptr<const std::vector<double>> noise; // power per bin
+    std::shared_ptr<const Impulse> impulse;
     FxParams() = default;
-    explicit FxParams (const Effect&);
+    explicit FxParams (const Effect&, double sr = 48000);
 };
 
 /** One effect. Constructed off the audio thread; update, process and reset never allocate. */

@@ -1,10 +1,12 @@
 #include "Fx.h"
 #include "Filters.h"
+#include "FxParts.h"
 
 namespace yosegi
 {
-FxParams::FxParams (const Effect& e)
+FxParams::FxParams (const Effect& e, double sr)
 {
+    if (e.type == FxType::room) impulse = impulseFor (e, sr);
     std::copy_n (e.params.begin(), std::min (e.params.size(), p.size()), p.begin());
     numBands = (int) std::min<size_t> (e.bands.size(), maxBands); std::copy_n (e.bands.begin(), numBands, bands.begin());
     if (e.noise && e.noise->size() == denoiseFft / 2 + 1)
@@ -588,6 +590,11 @@ std::unique_ptr<Processor> makeProcessor (FxType t, double sr)
         case FxType::clarity: return std::make_unique<Clarity> (sr);
         case FxType::hum: return std::make_unique<Hum> (sr);
         case FxType::denoise: return std::make_unique<Denoise>();
+        case FxType::declick: return makeDeclick (sr);
+        case FxType::declip: return makeDeclip (sr);
+        case FxType::pitch: return makePitch (sr);
+        case FxType::room: return makeRoom (sr);
+        case FxType::amp: return makeAmp (sr);
         case FxType::gain: return std::make_unique<Gain> (sr);
         case FxType::plugin: break;
     }

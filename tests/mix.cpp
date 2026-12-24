@@ -20,7 +20,7 @@ TEST ("every effect reports its true latency and stays in time")
     const auto s = makeSource (SR, 1, [] (int64 i, int) { return i == 20000 ? 0.5f : 0.f; });
     for (auto& f : allSpecs())
     {
-        if (f.type == FxType::plugin || f.type == FxType::reverb || f.type == FxType::delay || f.type == FxType::chorus || f.type == FxType::gate) continue;
+        if (f.type == FxType::plugin || f.type == FxType::reverb || f.type == FxType::room || f.type == FxType::amp || f.type == FxType::delay || f.type == FxType::chorus || f.type == FxType::gate || f.type == FxType::declick) continue; // a single sample is a click
         const auto a = through (makeEffect (f.type), s); int64 at = 0; for (int64 i = 0; i < a.frames(); ++i) if (std::abs (a.at (i)) > std::abs (a.at (at))) at = i; yosegi::test::check (std::abs (at - 20000) <= 1, f.key, __FILE__, __LINE__, std::to_string (at));
     }
 }
