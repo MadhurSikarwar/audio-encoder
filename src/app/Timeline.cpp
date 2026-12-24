@@ -1,0 +1,293 @@
+#include "Timeline.h"
+
+namespace sg
+{
+using namespace ui;
+using juce::Colour; using juce::Graphics; using juce::MouseEvent; using juce::Rectangle; using juce::Point;
+using Just = juce::Justification;
+
+void item (juce::PopupMenu& m, const String& label, std::function<void()> action, bool enabled, const String& key, bool ticked, bool danger)
+{
+    juce::PopupMenu::Item i (label); i.itemID = m.getNumItems() + 1; i.action = std::move (action); i.isEnabled = enabled; i.isTicked = ticked; i.shortcutKeyDescription = key; if (danger) i.colour = Colour (0xffea8a77); m.addItem (std::move (i));
+}
+void showMenu (juce::PopupMenu m, juce::Component* at) { auto o = juce::PopupMenu::Options().withStandardItemHeight (25); m.showMenuAsync (at ? o.withTargetComponent (at) : o.withMousePosition()); }
+
+static juce::Range<double> laneRange (int lane) { return lane == 2 ? juce::Range<double> (-1, 1) : juce::Range<double> (-48, 12); }
+static const std::vector<AutoPoint>& lanePoints (const Track& t, int lane) { return lane == 2 ? t.panning : t.volume; }
+static std::vector<AutoPoint>& lanePoints (Track& t, int lane) { return lane == 2 ? t.panning : t.volume; }
+static float laneY (double v, int lane, int y, int h) { const auto r = laneRange (lane); return (float) (y + 7 + (1 - (v - r.getStart()) / r.getLength()) * (h - 14)); }
+
+TimelineCanvas::TimelineCanvas (Session& x) : s (x) { setTitle ("Timeline"); setBufferedToImage (true); setOpaque (true); }
+int TimelineCanvas::contentHeight() const { int h = 0; for (auto& t : s.project().tracks) h += t->height; return h; }
+void TimelineCanvas::resized() { s.viewWidth = std::max (50, getWidth()); }
+
+/* ---------- finding things under the pointer ---------- */
+TimelineCanvas::Hit TimelineCanvas::hit (Point<int> p) const
+{
+    const auto& pr = s.project(); if (p.y < ruler) return { Part::ruler };
+    if (p.y < top) { for (auto m = pr.markers.rbegin(); m != pr.markers.rend(); ++m) if (std::abs (x ((double) m->frame) - p.x) < 6) return { Part::marker, {}, {}, m->id }; return { Part::marks }; }
+    int y = top - scroll; for (auto& t : pr.tracks)
+    {
+        const int h = t->height; if (p.y >= y + h) { y += h; continue; }
+        if (auto l = s.lanes.find (t->id); l != s.lanes.end()) { const auto& pts = lanePoints (*t, l->second); int at = -1; for (int i = 0; i < (int) pts.size(); ++i) if (std::hypot (x ((double) pts[(size_t) i].frame) - p.x, laneY (pts[(size_t) i].value, l->second, y, h) - (float) p.y) < 8) at = i; return { Part::point, t->id, {}, {}, at, y }; }
+        for (auto c = t->clips.rbegin(); c != t->clips.rend(); ++c)
+        {
+            const double a = x ((double) c->start), b = x ((double) c->end()); if (p.x < a - 3 || p.x > b + 3) continue; Part part = Part::clip;
+            if (b - a > 36) { const double in = a + (double) c->fadeIn / s.view.fpp, out = b - (double) c->fadeOut / s.view.fpp; if (p.y < y + 16 && (std::abs (p.x - in) < 7 || (p.x < a + 9 && ! c->fadeIn))) part = Part::fadeIn; else if (p.y < y + 16 && (std::abs (p.x - out) < 7 || (p.x > b - 9 && ! c->fadeOut))) part = Part::fadeOut; else if (p.x < a + 7) part = Part::left; else if (p.x > b - 7) part = Part::right; }
+            return { part, t->id, c->id, {}, -1, y };
+        }
+        return { Part::lane, t->id, {}, {}, -1, y };
+    }
+    return {};
+}
+std::vector<int64> TimelineCanvas::targets (const std::set<String>& skip) const { const auto& p = s.project(); std::vector<int64> v { 0, s.audio.heard(), p.loopStart, p.loopEnd }; for (auto& m : p.markers) v.push_back (m.frame); for (auto& t : p.tracks) for (auto& c : t->clips) if (! skip.contains (c.id)) { v.push_back (c.start); v.push_back (c.end()); } return v; }
+int64 TimelineCanvas::snapped (double f, const std::vector<int64>& t) const
+{
+    if (! s.snap) return (int64) std::llround (f); double best = f, near = 8 * s.view.fpp; auto test = [&] (double q) { if (std::abs (q - f) < near) { near = std::abs (q - f); best = q; } }; for (auto q : t) test ((double) q);
+    const auto& p = s.project(); if (p.bpm > 0) { double beat = 60.0 * p.sampleRate / p.bpm; while (beat / s.view.fpp > 160) beat /= 2; while (beat / s.view.fpp < 14) beat *= 2; test ((double) p.beatOffset + std::round ((f - (double) p.beatOffset) / beat) * beat); } return (int64) std::llround (best);
+}
+
+/* ---------- painting ---------- */
+/** Seconds between ruler labels so that they sit about 90 pixels apart. */
+static double tickStep (double secPerPx) { const double want = secPerPx * 90; if (want > 40) { for (double v : { 60., 120., 300., 600., 1800., 3600. }) if (v >= want) return v; return 7200; } const double p = std::pow (10, std::floor (std::log10 (want))); for (double m : { 1., 2., 5., 10. }) if (m * p >= want) return m * p; return p * 10; }
+
+void TimelineCanvas::paintClip (Graphics& g, const Track& t, const Clip& c, int y, int h)
+{
+    const auto& v = s.view; const double a = x ((double) c.start), b = x ((double) c.end()); if (b < 0 || a > getWidth()) return; const bool sel = s.selected (c.id); const Colour tone (t.colour); const float l = (float) std::max (a, -4.0), r = (float) std::min (b, getWidth() + 4.0), Y = (float) y + 1, H = (float) h - 3; const Rectangle<float> box (l, Y, std::max (1.f, r - l), H); const float dimmed = t.mute ? 0.35f : 1.f;
+    juce::Graphics::ScopedSaveState state (g); g.reduceClipRegion (box.getSmallestIntegerContainer()); g.setColour (tone.withAlpha ((sel ? 0.3f : 0.18f) * dimmed)); g.fillRect (box); const float body = Y + 15; const bool stereo = c.source.channels == 2 && H > 74; const int lanes = stereo ? 2 : 1; const float bh = (H - 17) / (float) lanes; const auto peaks = s.peaks (c.source); g.setColour (tone.withAlpha (0.95f * dimmed));
+    if (! peaks) { g.setColour (tone.withAlpha (0.6f)); g.setFont (type (12)); g.drawText (present (c.source) ? "Drawing waveform..." : "Audio missing", box.reduced (8, 0).withTrimmedTop (14), Just::centredLeft); }
+    else for (int q = 0; q < lanes; ++q)
+    {
+        const float mid = body + bh * ((float) q + 0.5f), lim = bh / 2 - 1; const double amp = lim * dbToGain (c.gainDb); auto clipY = [&] (double val) { return mid - (float) juce::jlimit ((double) -lim, (double) lim, val * amp); }; juce::Path p;
+        if (v.fpp < 0.6)
+        {
+            const auto f = PcmFile::open (c.source); if (! f) break; const int64 f0 = std::max<int64> (0, (int64) (v.start - (double) c.start)), f1 = std::min (c.length - 1, (int64) (v.start + getWidth() * v.fpp - (double) c.start) + 1); std::vector<float> L, R; const int n = (int) std::max<int64> (0, f1 - f0 + 1); L.resize ((size_t) n); R.resize ((size_t) n); if (n) f->read (c.offset + f0, n, L.data(), R.data()); juce::RectangleList<float> dots;
+            for (int i = 0; i < n; ++i) { const float px = (float) x ((double) (c.start + f0 + i)), py = clipY ((q ? R : L)[(size_t) i] * fadeGain (c, f0 + i)); if (i) p.lineTo (px, py); else p.startNewSubPath (px, py); if (v.fpp < 0.16) dots.addWithoutMerging ({ px - 2, py - 2, 4, 4 }); } g.strokePath (p, juce::PathStrokeType (1.2f)); g.fillRectList (dots);
+        }
+        else
+        {
+            const auto clip = g.getClipBounds(); const int x0 = std::max ((int) l, clip.getX() - 1), x1 = std::min ((int) std::ceil (r), clip.getRight() + 1); if (x1 <= x0) continue; std::vector<Point<float>> under; under.reserve ((size_t) (x1 - x0)); const bool fades = c.fadeIn || c.fadeOut; bool first = true;
+            for (int px = x0; px < x1; ++px)
+            {
+                const double f = v.start + px * v.fpp - (double) c.start; if (f + v.fpp < 0 || f >= (double) c.length) continue; const double f0 = std::max (0.0, f), f2 = std::min ((double) c.length, f + v.fpp); auto [lo, hi] = peaks->range (std::min (q, peaks->channels - 1), (double) c.offset + f0, (double) c.offset + f2);
+                if (lanes == 1 && peaks->channels == 2) { const auto o = peaks->range (1, (double) c.offset + f0, (double) c.offset + f2); lo = std::min (lo, o.first); hi = std::max (hi, o.second); } const double e = fades ? fadeGain (c, (int64) f0) : 1; float yt = clipY (hi * e), yb = clipY (lo * e); if (yb - yt < 1) { yt -= 0.5f; yb += 0.5f; } if (first) p.startNewSubPath ((float) px, yt); else p.lineTo ((float) px, yt); first = false; under.push_back ({ (float) px, yb });
+            }
+            for (size_t i = under.size(); i-- > 0;) p.lineTo (under[i]); if (! first) { p.closeSubPath(); g.fillPath (p); }
+        }
+    }
+    if (! c.edits.empty()) if (auto m = s.project().media.find (c.mediaId); m != s.project().media.end()) { g.setColour (col::brass); for (auto& e : c.edits) { const double q = x (fromMedia (c, m->second.source.frames, (double) e.start)), w = x (fromMedia (c, m->second.source.frames, (double) e.end)); g.fillRect ((float) std::min (q, w), Y + H - 3, (float) std::max (2.0, std::abs (w - q)), 2.f); } }
+    for (int side = 0; side < 2; ++side)
+    {
+        const int64 len = side ? c.fadeOut : c.fadeIn; const double w = (double) len / v.fpp, edge = side ? b : a; const float dir = side ? -1.f : 1.f;
+        if (w > 1) { juce::Path p; p.startNewSubPath ((float) edge, Y + H); for (int i = 0; i <= 20; ++i) { const double u = i / 20.0; const auto f = side ? c.length - 1 - (int64) (u * (double) len) : (int64) (u * (double) len); p.lineTo ((float) (edge + dir * u * w), Y + H - (H - 1) * (float) fadeGain (c, std::clamp<int64> (f, 0, c.length - 1))); } g.setColour (Colour (0xffe6dfcf).withAlpha (0.75f)); g.strokePath (p, juce::PathStrokeType (1)); p.lineTo ((float) edge, Y); p.closeSubPath(); g.setColour (col::edge.withAlpha (0.4f)); g.fillPath (p); }
+    }
+    g.setColour (tone.withAlpha (0.55f * dimmed)); g.fillRect (box.withHeight (15)); g.setColour (Colour (0xfff3ecdc)); g.setFont (type (12, medium)); String label = c.name; if (c.reversed) label << ", reversed"; if (c.speed != 1) label << ", " << String (c.speed * 100, 1) << " %"; if (c.semitones != 0) label << ", " << (c.semitones > 0 ? "+" : "") << String (c.semitones, 2) << " st"; if (c.gainDb != 0) label << ", " << (c.gainDb > 0 ? "+" : "") << String (c.gainDb, 1) << " dB"; g.drawText (label, box.withHeight (15).withTrimmedLeft (sel ? 11.f : 6.f).withTrimmedRight (6), Just::centredLeft, true);
+    if (sel) { g.setColour (col::skin); g.fillRect ((float) (a + (double) c.fadeIn / v.fpp), Y, 7.f, 7.f); g.fillRect ((float) (b - (double) c.fadeOut / v.fpp) - 7, Y, 7.f, 7.f); g.setColour (col::brass); g.drawRect (Rectangle<float> ((float) a, Y, (float) (b - a), H), 1.5f); }
+    else { g.setColour (col::edge); g.fillRect ((float) a, Y, 1.f, H); g.fillRect ((float) b - 1, Y, 1.f, H); }
+}
+
+void TimelineCanvas::paintAutomation (Graphics& g, const Track& t, int lane, int y)
+{
+    const int h = t.height, w = getWidth(); const auto& pts = lanePoints (t, lane); const auto& v = s.view; g.setColour (col::well.withAlpha (0.6f)); g.fillRect (0, y, w, h); g.setColour (col::faint.withAlpha (0.5f)); g.fillRect (0.f, laneY (0, lane, y, h), (float) w, 1.f); juce::Path p; p.startNewSubPath (0, laneY (automation (pts, (int64) v.start), lane, y, h));
+    for (auto& q : pts) if (const double px = x ((double) q.frame); px >= 0 && px <= w) p.lineTo ((float) px, laneY (q.value, lane, y, h)); p.lineTo ((float) w, laneY (automation (pts, (int64) (v.start + w * v.fpp)), lane, y, h)); g.setColour (col::brass); g.strokePath (p, juce::PathStrokeType (1.6f)); g.setColour (col::skin); for (auto& q : pts) g.fillEllipse (Rectangle<float> (8, 8).withCentre ({ (float) x ((double) q.frame), laneY (q.value, lane, y, h) }));
+    if (pts.empty()) { g.setColour (col::dim); g.setFont (type (12)); g.drawText (lane == 2 ? "Click to add a pan point" : "Click to add a volume point", 10, y + h - 20, 300, 16, Just::centredLeft); }
+}
+
+void TimelineCanvas::paint (Graphics& g)
+{
+    const auto& p = s.project(); const auto& v = s.view; const int w = getWidth(), h = getHeight(); const double sr = p.sampleRate, end = v.start + w * v.fpp, step = tickStep (v.fpp / sr); g.fillAll (col::well);
+    if (p.bpm > 0) { double beat = 60 * sr / p.bpm; int every = p.beatsPerBar; while (beat / v.fpp < 14) { beat *= every; every = 4; } for (double k = std::ceil ((v.start - (double) p.beatOffset) / beat); (double) p.beatOffset + k * beat < end; ++k) { g.setColour (Colour (std::fmod (std::abs (k), (double) every) < 0.5 ? 0xff2b3338 : 0xff1f2529)); g.fillRect ((int) x ((double) p.beatOffset + k * beat), top, 1, h); } }
+    else { g.setColour (Colour (0xff20262a)); for (double t = std::ceil (v.start / sr / step) * step; t * sr < end; t += step) g.fillRect ((int) x (t * sr), top, 1, h); }
+    {
+        juce::Graphics::ScopedSaveState state (g); g.reduceClipRegion (0, top, w, h - top); int y = top - scroll;
+        for (auto& t : p.tracks)
+        {
+            if (y + t->height > top && y < h)
+            {
+                if (t->id == s.track) { g.setColour (juce::Colours::white.withAlpha (0.022f)); g.fillRect (0, y, w, t->height); } if (t->kind == Track::Kind::bus) { g.setColour (Colour (t->colour).withAlpha (0.06f)); g.fillRect (0, y, w, t->height); }
+                for (auto& c : t->clips) paintClip (g, *t, c, y, t->height); if (auto l = s.lanes.find (t->id); l != s.lanes.end()) paintAutomation (g, *t, l->second, y); g.setColour (col::edge); g.fillRect (0, y + t->height - 1, w, 1);
+            } y += t->height;
+        }
+    }
+    if (s.range) { const float a = (float) x ((double) s.range->start), b = (float) x ((double) s.range->end); g.setColour (col::skin.withAlpha (0.09f)); g.fillRect (a, (float) ruler, b - a, (float) h); g.setColour (col::skin.withAlpha (0.5f)); g.fillRect (a, (float) ruler, 1.f, (float) h); g.fillRect (b, (float) ruler, 1.f, (float) h); }
+    g.setColour (col::raised); g.fillRect (0, 0, w, ruler); g.setColour (col::base); g.fillRect (0, ruler, w, marks);
+    if (p.loopEnd > p.loopStart) { g.setColour (p.loop ? col::brass : Colour (0xff4d5559)); g.fillRect ((float) x ((double) p.loopStart), (float) ruler - 4, (float) ((double) (p.loopEnd - p.loopStart) / v.fpp), 4.f); }
+    g.setFont (type (12)); const int digits = step >= 1 ? 0 : std::min (5, (int) std::ceil (-std::log10 (step))); for (double t = std::ceil (v.start / sr / step) * step; t * sr < end; t += step) { const int px = (int) x (t * sr); g.setColour (col::faint); g.fillRect (px, 14, 1, 8); g.setColour (col::dim); g.drawText (timeText ((int64) std::llround (t * sr), sr, digits), px + 4, 3, 90, 16, Just::centredLeft); }
+    for (auto& m : p.markers)
+    {
+        const float px = (float) x ((double) m.frame); if (px < -200 || px > (float) w + 6) continue; if (m.kind == Marker::Kind::beat) { g.setColour (col::blue); g.fillRect (px, (float) ruler + 6, 1.f, (float) marks - 6); continue; }
+        g.setColour (m.kind == Marker::Kind::sync ? col::green : col::brass); g.fillRect (px, (float) ruler, 1.2f, (float) h); juce::Path f; f.addTriangle (px, (float) ruler + 2, px + 9, (float) ruler + 6.5f, px, (float) ruler + 11); g.fillPath (f); if (m.label.isNotEmpty()) g.drawText (m.label, (int) px + 12, ruler, 180, marks, Just::centredLeft, true);
+    }
+    g.setColour (col::edge); g.fillRect (0, top - 1, w, 1); if (dropping) { g.setColour (col::brass); g.drawRect (getLocalBounds(), 2); }
+}
+
+/* ---------- pointer ---------- */
+void TimelineCanvas::rangeDrag (const MouseEvent& e, std::function<void()> click)
+{
+    const auto t = targets ({}); const auto a = snapped (frameAt (e.x), t); drag = [this, t, a] (const MouseEvent& m, const String&) { const auto b = snapped (frameAt (m.x), t); s.setRange (Range { std::min (a, b), std::max (a, b) }); }; release = [click] (bool did) { if (! did) click(); };
+}
+
+void TimelineCanvas::mouseDown (const MouseEvent& e)
+{
+    moved = false; ++dragId; drag = nullptr; release = nullptr; rename.reset(); getParentComponent()->getParentComponent()->grabKeyboardFocus(); const auto h = hit (e.getPosition()); const double f = frameAt (e.x);
+    if (e.mods.isMiddleButtonDown()) { const auto v = s.view; const int y0 = scroll; drag = [this, v, y0] (const MouseEvent& m, const String&) { s.setView ({ v.start - m.getDistanceFromDragStartX() * v.fpp, v.fpp }); scroll = juce::jlimit (0, std::max (0, contentHeight() + 60 - (getHeight() - top)), y0 - m.getDistanceFromDragStartY()); if (onScroll) onScroll(); }; return; }
+    if (e.mods.isPopupMenu()) { if (h.clip.isNotEmpty() && ! s.selected (h.clip)) s.selectClips ({ h.clip }); if (h.track.isNotEmpty()) s.selectTrack (h.track); menuFor (h, f); return; }
+    auto clear = [this, f] { s.seek ((int64) f); s.selectClips ({}); s.setRange ({}); };
+    if (h.part == Part::ruler || h.part == Part::marks) { rangeDrag (e, [this, f] { s.seek ((int64) f); s.setRange ({}); }); return; }
+    if (h.part == Part::marker) { int64 from = 0; for (auto& m : s.project().markers) if (m.id == h.marker) from = m.frame; auto t = targets ({}); std::erase (t, from); drag = [this, t, from, id = h.marker] (const MouseEvent& m, const String& k) { const auto to = std::max<int64> (0, snapped ((double) from + m.getDistanceFromDragStartX() * s.view.fpp, t)); s.editMarker (id, [to] (Marker& q) { q.frame = to; }, k); }; release = [this, from] (bool did) { if (! did) s.seek (from); }; return; }
+    if (h.part == Part::nothing) { rangeDrag (e, clear); return; } s.selectTrack (h.track); if (h.part == Part::point) { pointDrag (h, e); return; } if (h.part == Part::lane) { rangeDrag (e, clear); return; }
+    if (s.splitTool) { s.split (snapped (f, targets ({})), h.clip); return; }
+    auto ids = s.clips; const bool many = e.mods.isShiftDown() || e.mods.isCtrlDown(); if (many) { if (s.selected (h.clip)) std::erase (ids, h.clip); else ids.push_back (h.clip); } else if (! s.selected (h.clip)) ids = { h.clip }; s.selectClips (ids); if (std::find (ids.begin(), ids.end(), h.clip) == ids.end()) return; if (h.part == Part::clip) clipDrag (h, e); else edgeDrag (h);
+}
+
+void TimelineCanvas::edgeDrag (const Hit& h)
+{
+    const auto was = *s.project().clip (h.clip).second; const auto t = targets ({ h.clip }); drag = [this, was, t, part = h.part] (const MouseEvent& m, const String& k)
+    {
+        const auto f = snapped (frameAt (m.x), t); s.editClip (was.id, [&] (Clip& c)
+        {
+            if (part == Part::fadeIn) c.fadeIn = std::clamp<int64> (f - c.start, 0, c.length - c.fadeOut); else if (part == Part::fadeOut) c.fadeOut = std::clamp<int64> (c.end() - f, 0, c.length - c.fadeIn);
+            else { c.start = was.start; c.offset = was.offset; c.length = was.length; c.fadeIn = was.fadeIn; c.fadeOut = was.fadeOut; Session::trim (c, part == Part::left ? std::min (f, was.end() - 32) : was.start, part == Part::right ? std::max (f, was.start + 32) : was.end()); }
+        }, k);
+    };
+}
+
+void TimelineCanvas::clipDrag (const Hit& h, const MouseEvent& e)
+{
+    struct State { ProjectPtr from; std::vector<String> ids; String lead; int64 start = 0; std::vector<int64> t; bool ready = false; }; auto st = std::make_shared<State>(); st->from = s.snapshot(); st->ids = s.clips; st->lead = h.clip; st->start = s.project().clip (h.clip).second->start; const bool many = e.mods.isShiftDown() || e.mods.isCtrlDown();
+    drag = [this, st] (const MouseEvent& m, const String& key)
+    {
+        if (! st->ready)
+        {
+            st->ready = true; if (m.mods.isAltDown()) { std::map<String, String> made; for (auto& i : st->ids) made[i] = newId(); s.edit ([&] (Project& p) { for (auto& [a, b] : made) if (auto [t, c] = p.editClip (a); c) { Clip n = *c; n.id = b; t->clips.push_back (n); } }, key); st->from = s.snapshot(); for (auto& i : st->ids) i = made[i]; st->lead = made[st->lead]; s.selectClips (st->ids); } st->t = targets ({ st->ids.begin(), st->ids.end() });
+        }
+        const auto& from = *st->from; int64 first = std::numeric_limits<int64>::max(), len = 0; int lo = 9999, hi = 0, home = 0; for (int i = 0; i < (int) from.tracks.size(); ++i) for (auto& c : from.tracks[(size_t) i]->clips) { if (std::find (st->ids.begin(), st->ids.end(), c.id) == st->ids.end()) continue; first = std::min (first, c.start); lo = std::min (lo, i); hi = std::max (hi, i); if (c.id == st->lead) { home = i; len = c.length; } }
+        const double want = (double) st->start + m.getDistanceFromDragStartX() * s.view.fpp; const auto a = snapped (want, st->t), b = snapped (want + (double) len, st->t) - len; const bool sa = std::abs ((double) a - want) > 0.6, sb = std::abs ((double) b - want) > 0.6; const auto to = sa && (! sb || std::abs ((double) a - want) <= std::abs ((double) b - want)) ? a : b; const auto d = std::max (-first, to - st->start);
+        int y = top - scroll, at = (int) from.tracks.size() - 1; for (int i = 0; i < (int) from.tracks.size(); ++i) { y += from.tracks[(size_t) i]->height; if (m.y < y) { at = i; break; } } int by = juce::jlimit (-lo, (int) from.tracks.size() - 1 - hi, at - home); for (int i = lo; i <= hi; ++i) if (from.tracks[(size_t) (i + by)]->kind != Track::Kind::audio) by = 0;
+        s.edit ([&] (Project& p) { p.tracks = from.tracks; std::vector<std::pair<int, Clip>> moving; for (int i = lo; i <= hi; ++i) { auto* t = p.edit (p.tracks[(size_t) i]->id); for (auto& c : t->clips) if (std::find (st->ids.begin(), st->ids.end(), c.id) != st->ids.end()) moving.emplace_back (i + by, c); std::erase_if (t->clips, [&] (auto& c) { return std::find (st->ids.begin(), st->ids.end(), c.id) != st->ids.end(); }); } for (auto& [i, c] : moving) { c.start += d; p.edit (p.tracks[(size_t) i]->id)->clips.push_back (c); } }, key);
+    }; release = [this, many, id = h.clip] (bool did) { if (! did && ! many) s.selectClips ({ id }); };
+}
+
+void TimelineCanvas::pointDrag (const Hit& h, const MouseEvent& e)
+{
+    const int lane = s.lanes[h.track], H = s.project().track (h.track)->height; const auto r = laneRange (lane); auto value = [=] (int y) { const double v = r.getEnd() - (double) (y - h.y - 7) / (H - 14) * r.getLength(), q = lane == 2 ? std::round (v * 100) / 100 : std::round (v * 10) / 10; return r.clipValue (std::abs (q) < r.getLength() / 60 ? 0 : q); }; auto frame = std::make_shared<int64> ((int64) frameAt (e.x));
+    auto sort = [] (std::vector<AutoPoint>& p) { std::sort (p.begin(), p.end(), [] (auto& a, auto& b) { return a.frame < b.frame; }); }; if (h.point >= 0) *frame = lanePoints (*s.project().track (h.track), lane)[(size_t) h.point].frame; else s.editTrack (h.track, [&] (Track& t) { auto& p = lanePoints (t, lane); p.push_back ({ *frame, value (e.y) }); sort (p); });
+    drag = [this, id = h.track, lane, value, frame, sort] (const MouseEvent& m, const String& k) { int64 to = (int64) frameAt (m.x); const auto& all = lanePoints (*s.project().track (id), lane); while (std::any_of (all.begin(), all.end(), [&] (auto& q) { return q.frame == to && to != *frame; })) ++to; s.editTrack (id, [&] (Track& t) { auto& p = lanePoints (t, lane); for (auto& q : p) if (q.frame == *frame) { q.frame = to; q.value = value (m.y); break; } sort (p); }, k); *frame = to; };
+}
+
+void TimelineCanvas::mouseDrag (const MouseEvent& e) { if (! drag) return; if (! moved && e.getDistanceFromDragStart() < 3) return; moved = true; const auto f = drag; f (e, "drag" + String (dragId) + "t"); }
+void TimelineCanvas::mouseUp (const MouseEvent&) { const auto r = std::exchange (release, nullptr); drag = nullptr; if (r) r (moved); }
+void TimelineCanvas::mouseExit (const MouseEvent&) { hoverX = -1; }
+void TimelineCanvas::mouseMove (const MouseEvent& e)
+{
+    const auto h = hit (e.getPosition()); using C = juce::MouseCursor; hoverX = e.x; setMouseCursor (h.part == Part::clip ? (s.splitTool ? C::IBeamCursor : C::NormalCursor) : h.part == Part::left || h.part == Part::right ? C::LeftRightResizeCursor : h.part == Part::fadeIn || h.part == Part::fadeOut || h.part == Part::marker ? C::PointingHandCursor : h.part == Part::point ? (h.point >= 0 ? C::DraggingHandCursor : C::CrosshairCursor) : C::NormalCursor);
+}
+void TimelineCanvas::mouseDoubleClick (const MouseEvent& e) { const auto h = hit (e.getPosition()); if (h.part == Part::marker) renameMarker (h.marker); else if (h.part == Part::marks) s.addMarker (Marker::Kind::section, (int64) frameAt (e.x)); else if (h.clip.isNotEmpty()) if (auto* c = s.project().clip (h.clip).second) s.setRange (Range { c->start, c->end() }); }
+void TimelineCanvas::mouseMagnify (const MouseEvent& e, float k) { s.zoom (1 / (double) k, e.x); }
+void TimelineCanvas::mouseWheelMove (const MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    if (e.mods.isCtrlDown()) s.zoom (std::exp (-w.deltaY * 1.1), e.x); else if (e.mods.isAltDown()) s.edit ([k = std::exp (w.deltaY * 0.6)] (Project& p) { std::vector<String> ids; for (auto& t : p.tracks) ids.push_back (t->id); for (auto& i : ids) { auto* t = p.edit (i); t->height = juce::jlimit (44, 400, juce::roundToInt (t->height * k)); } }, "heights");
+    else if (e.mods.isShiftDown() || std::abs (w.deltaX) > std::abs (w.deltaY)) s.setView ({ s.view.start - (std::abs (w.deltaX) > std::abs (w.deltaY) ? w.deltaX : w.deltaY) * 500 * s.view.fpp, s.view.fpp }); else { scroll = juce::jlimit (0, std::max (0, contentHeight() + 60 - (getHeight() - top)), scroll - juce::roundToInt (w.deltaY * 260)); if (onScroll) onScroll(); }
+}
+
+void TimelineCanvas::renameMarker (const String& id)
+{
+    String text; int64 f = 0; for (auto& m : s.project().markers) if (m.id == id) { text = m.label; f = m.frame; } rename = std::make_unique<juce::TextEditor>(); addAndMakeVisible (*rename); rename->setBounds (juce::jlimit (0, std::max (0, getWidth() - 170), (int) x ((double) f)), ruler, 170, marks); rename->setFont (type (12)); rename->setText (text, false); rename->selectAll(); rename->grabKeyboardFocus();
+    auto done = [this, id] { if (! rename) return; const auto t = rename->getText().trim(); juce::MessageManager::callAsync ([this, w = SafePointer<TimelineCanvas> (this)] { if (w) rename.reset(); }); s.editMarker (id, [t] (Marker& m) { m.label = t; if (m.kind == Marker::Kind::beat && t.isNotEmpty()) m.kind = Marker::Kind::section; }); }; rename->onReturnKey = done; rename->onFocusLost = done; rename->onEscapeKey = [this] { rename->onFocusLost = nullptr; juce::MessageManager::callAsync ([w = SafePointer<TimelineCanvas> (this)] { if (w) w->rename.reset(); }); };
+}
+
+void TimelineCanvas::menuFor (const Hit& h, double f)
+{
+    juce::PopupMenu m; const auto at = (int64) f; auto& S = s;
+    if (h.clip.isNotEmpty())
+    {
+        const auto c = *s.project().clip (h.clip).second; const auto id = c.id; item (m, "Split here", [&S, id, at] { S.split (at, id); }, true, "S"); item (m, "Duplicate", [&S] { S.duplicateClips(); }, true, "Ctrl+D"); item (m, "Copy", [&S] { S.copyClips(); }, true, "Ctrl+C"); item (m, "Crop to time selection", [&S] { S.cropToRange(); }, s.range.has_value()); item (m, "Delete", [&S] { S.deleteSelection(); }, true, "Del", false, true); m.addSeparator();
+        item (m, "Fade in to here", [&S, id, at] { S.editClip (id, [at] (Clip& x) { x.fadeIn = std::clamp<int64> (at - x.start, 0, x.length - x.fadeOut); }); }); item (m, "Fade out from here", [&S, id, at] { S.editClip (id, [at] (Clip& x) { x.fadeOut = std::clamp<int64> (x.end() - at, 0, x.length - x.fadeIn); }); }); item (m, "Clear fades", [&S, id] { S.editClip (id, [] (Clip& x) { x.fadeIn = x.fadeOut = 0; }); }, c.fadeIn || c.fadeOut); m.addSeparator();
+        item (m, "Reverse", [&S, id] { S.changeRecipe (id, [] (Recipe& r) { r.reversed = ! r.reversed; }); }, true, {}, c.reversed); item (m, "Match loudness to -18 LUFS", [&S, id] { S.matchLoudness (id, -18); }); item (m, "Align to another clip...", [&S, id] { S.openDialog ("align", id); }); item (m, "Find beats", [&S, id] { S.findBeats (id); }); item (m, "Separate into stems...", [&S, id = c.mediaId] { S.openDialog ("separate", id); }, s.project().media.contains (c.mediaId));
+    }
+    else if (h.part == Part::marker)
+    {
+        const auto id = h.marker; Marker::Kind now {}; for (auto& k : s.project().markers) if (k.id == id) now = k.kind; item (m, "Rename...", [this, id] { renameMarker (id); }); for (auto [k, l] : { std::pair { Marker::Kind::section, "Section" }, { Marker::Kind::sync, "Sync point" }, { Marker::Kind::beat, "Beat" } }) item (m, l, [&S, id, k = k] { S.editMarker (id, [k] (Marker& q) { q.kind = k; }); }, true, {}, now == k); m.addSeparator(); item (m, "Delete marker", [&S, id] { S.removeMarker (id); }, true, {}, false, true);
+        item (m, "Delete all beat markers", [&S] { S.edit ([] (Project& p) { std::erase_if (p.markers, [] (auto& q) { return q.kind == Marker::Kind::beat; }); }); }, true, {}, false, true);
+    }
+    else if (h.part == Part::point) { const int lane = s.lanes[h.track]; item (m, "Delete point", [&S, h, lane] { S.editTrack (h.track, [&] (Track& t) { auto& p = lanePoints (t, lane); p.erase (p.begin() + h.point); }); }, h.point >= 0, {}, false, true); item (m, "Clear this lane", [&S, h, lane] { S.editTrack (h.track, [&] (Track& t) { lanePoints (t, lane).clear(); }); }, true, {}, false, true); }
+    else
+    {
+        item (m, "Add section marker", [&S, at] { S.addMarker (Marker::Kind::section, at); }, true, "M"); item (m, "Add sync point", [&S, at] { S.addMarker (Marker::Kind::sync, at); }); item (m, "Paste at playhead", [&S] { S.pasteClips(); }, true, "Ctrl+V"); m.addSeparator(); item (m, "Loop time selection", [&S] { S.toggleLoop(); }, s.range.has_value(), "L"); item (m, "Clear audio in time selection", [&S] { S.clearRange(); }, s.range.has_value(), {}, false, true); item (m, "Zoom to time selection", [&S] { S.zoomToRange(); }, s.range.has_value(), "Z"); m.addSeparator(); item (m, "Add track", [&S] { S.addTrack(); }, true, "Ctrl+T"); item (m, "Add bus", [&S] { S.addTrack (Track::Kind::bus); }, true, "Ctrl+B");
+    }
+    showMenu (m);
+}
+
+void TimelineCanvas::filesDropped (const juce::StringArray& files, int px, int py) { dropping = false; const auto h = hit ({ std::max (0, px), std::max (top, py) }); s.importFiles (files, s.project().tracks.empty() ? 0 : snapped (frameAt (px), targets ({})), h.track); repaint(); }
+void TimelineCanvas::itemDropped (const SourceDetails& d) { dropping = false; const auto h = hit (d.localPosition.withY (std::max (top, d.localPosition.y))); s.place (d.description.toString().substring (6), snapped (frameAt (d.localPosition.x), targets ({})), h.track); repaint(); }
+
+/* ---------- track heads ---------- */
+TrackHead::TrackHead (Session& x, const String& i) : id (i), s (x)
+{
+    for (auto* c : std::initializer_list<juce::Component*> { &name, &mute, &solo, &arm, &lane, &more }) addAndMakeVisible (c); name.setEditable (false, false, true); name.setFont (type (13, medium)); name.setBorderSize ({ 0, 0, 0, 0 }); name.setInterceptsMouseClicks (false, true); name.onTextChange = [this] { const auto t = name.getText().trim(); if (t.isNotEmpty()) s.editTrack (id, [t] (Track& q) { q.name = t; }); else refresh(); };
+    mute.onColour = col::red; arm.onColour = col::red; mute.setTooltip ("Mute"); solo.setTooltip ("Solo"); arm.setTooltip ("Arm for recording"); lane.setTooltip ("Show volume, then pan automation"); mute.onClick = [this] { s.editTrack (id, [] (Track& t) { t.mute = ! t.mute; }); }; solo.onClick = [this] { s.editTrack (id, [] (Track& t) { t.solo = ! t.solo; }); }; arm.onClick = [this] { s.setArmed (id, ! arm.getToggleState()); };
+    lane.onClick = [this] { auto& l = s.lanes; if (! l.contains (id)) l[id] = 1; else if (l[id] == 1) l[id] = 2; else l.erase (id); refresh(); s.notify (viewChange); }; more.onClick = [this] { menu(); }; refresh();
+}
+void TrackHead::refresh()
+{
+    const auto* t = s.project().track (id); if (! t) return; if (! name.isBeingEdited()) name.setText (t->name, juce::dontSendNotification); name.setColour (juce::Label::textColourId, s.track == id ? col::skin : col::text); mute.on (t->mute); solo.on (t->solo); arm.on (t->armed); arm.setVisible (t->kind == Track::Kind::audio); const auto l = s.lanes.find (id); lane.on (l != s.lanes.end()); lane.setButtonText (l == s.lanes.end() ? "Auto" : l->second == 2 ? "Pan" : "Vol"); for (auto* b : { &mute, &solo, &arm }) b->setTitle (b->getTooltip() + " " + t->name); repaint();
+}
+void TrackHead::resized() { auto r = getLocalBounds().withTrimmedLeft (12).withTrimmedRight (6).withTrimmedTop (4); auto a = r.removeFromTop (20); more.setBounds (a.removeFromRight (22)); name.setBounds (a); r.removeFromTop (3); auto b = r.removeFromTop (20); for (auto* q : { &mute, &solo }) { q->setBounds (b.removeFromLeft (22)); b.removeFromLeft (4); } if (arm.isVisible()) { arm.setBounds (b.removeFromLeft (22)); b.removeFromLeft (4); } lane.setBounds (b.removeFromLeft (36)); }
+void TrackHead::paint (Graphics& g)
+{
+    const auto* t = s.project().track (id); if (! t) return; g.fillAll (s.track == id ? col::raised : col::base); g.setColour (Colour (t->colour)); g.fillRect (0, 0, 4, getHeight()); g.setColour (col::edge); g.fillRect (0, getHeight() - 1, getWidth(), 1); const Rectangle<float> m ((float) getWidth() - 62, 37, 54, 4); g.setColour (col::well); g.fillRect (m); const float k = juce::jlimit (0.f, 1.f, (level + 60) / 60); g.setColour (level > -1 ? col::red : level > -9 ? Colour (0xffc3b566) : col::green); g.fillRect (m.withWidth (54 * k));
+    if (getHeight() > 70) { String d = String (t->volumeDb, 1) + " dB"; if (t->pan != 0) d << ", " << juce::roundToInt (std::abs (t->pan) * 100) << (t->pan < 0 ? " L" : " R"); if (t->kind == Track::Kind::bus) d = "Bus, " + d; if (! t->effects.empty()) d << ", " << (int) t->effects.size() << (t->effects.size() == 1 ? " effect" : " effects"); if (auto* o = t->output.isEmpty() ? nullptr : s.project().track (t->output)) d << ", to " << o->name; g.setColour (col::dim); g.setFont (type (12)); g.drawText (d, 12, 50, getWidth() - 18, 16, Just::centredLeft, true); }
+}
+void TrackHead::showLevel() { float now = -90; if (auto* m = s.audio.engine().meter (id)) now = (float) gainToDb (std::max (m->rms[0].load(), m->rms[1].load())) + 3; now = std::max (now, level - 1.5f); if (std::abs (now - level) > 0.2f) { level = now; repaint (getWidth() - 64, 35, 60, 8); } }
+void TrackHead::mouseMove (const MouseEvent& e) { setMouseCursor (e.y > getHeight() - 6 ? juce::MouseCursor::UpDownResizeCursor : juce::MouseCursor::NormalCursor); }
+void TrackHead::mouseDown (const MouseEvent& e) { s.selectTrack (id); sizing = e.y > getHeight() - 6; startHeight = getHeight(); if (e.mods.isPopupMenu()) menu(); }
+void TrackHead::mouseDrag (const MouseEvent& e)
+{
+    if (sizing) { s.editTrack (id, [h = juce::jlimit (44, 400, startHeight + e.getDistanceFromDragStartY())] (Track& t) { t.height = h; }, "dragheight"); return; } const auto y = e.getEventRelativeTo (getParentComponent()).y; if (e.getDistanceFromDragStart() < 8) return; if (y < getY() - 6) s.moveTrack (id, -1); else if (y > getBottom() + 6) s.moveTrack (id, 1);
+}
+void TrackHead::menu()
+{
+    juce::PopupMenu m; auto& S = s; const auto i = id; const auto* t = s.project().track (id); if (! t) return; item (m, "Rename", [w = SafePointer<TrackHead> (this)] { if (w) w->name.showEditor(); }); item (m, "Duplicate", [&S, i] { S.duplicateTrack (i); }); item (m, "Move up", [&S, i] { S.moveTrack (i, -1); }); item (m, "Move down", [&S, i] { S.moveTrack (i, 1); }); m.addSeparator();
+    juce::PopupMenu out; item (out, "Master", [&S, i] { S.editTrack (i, [] (Track& q) { q.output.clear(); }); }, true, {}, t->output.isEmpty()); for (auto& b : s.project().tracks) if (b->kind == Track::Kind::bus && b->id != id) item (out, b->name, [&S, i, o = b->id] { S.editTrack (i, [o] (Track& q) { q.output = o; }); }, ! s.project().wouldLoop (id, b->id), {}, t->output == b->id); m.addSubMenu ("Output", out);
+    if (t->kind == Track::Kind::audio) { item (m, "Hear the input", [&S, i] { const bool on = ! S.project().track (i)->monitor; if (on && ! S.project().track (i)->armed) S.setArmed (i, true); S.editTrack (i, [on] (Track& q) { q.monitor = on; }); }, true, {}, t->monitor); } item (m, "Show spectrogram", [&S, i] { S.selectTrack (i); S.setSpectro ([] (SpectroSettings& q) { q.mode = SpectroSettings::track; }); }); item (m, "Export this track...", [&S, i] { S.openDialog ("export", "track:" + i); }); m.addSeparator(); item (m, "Delete", [&S, i] { S.removeTrack (i); }, true, {}, false, true); showMenu (m, isMouseOver (true) && ! more.isMouseOver() ? nullptr : &more);
+}
+
+/* ---------- the whole panel ---------- */
+Timeline::Empty::Empty (Session& s)
+{
+    for (auto* b : { &import, &open, &track }) addAndMakeVisible (b); import.onClick = [&s] { s.openDialog ("import", "place"); }; open.onClick = [&s] { s.openDialog ("open", {}); }; track.onClick = [&s] { s.addTrack(); }; setInterceptsMouseClicks (false, true);
+}
+void Timeline::Empty::paint (Graphics& g) { auto r = getLocalBounds().withSizeKeepingCentre (460, 130); g.setColour (col::skin); g.setFont (type (19, semibold)); g.drawText ("Drop your recordings here", r.removeFromTop (28), Just::centred); g.setColour (col::dim); g.setFont (type (13.5f)); g.drawFittedText ("Songs, takes, voice or video. Each file gets its own track, and Sangam takes the audio out of videos.", r.removeFromTop (42), Just::centred, 2); }
+void Timeline::Empty::resized() { auto r = getLocalBounds().withSizeKeepingCentre (460, 130).removeFromBottom (32); const int w = import.idealWidth() + open.idealWidth() + track.idealWidth() + 34; r = r.withSizeKeepingCentre (w, 28); for (auto* b : { &import, &open, &track }) { b->setBounds (r.removeFromLeft (b->idealWidth() + 6)); r.removeFromLeft (8); } }
+
+Timeline::Timeline (Session& x) : canvas (x), s (x), empty (x), frames (this, [this] { tick(); })
+{
+    addAndMakeVisible (heads); addAndMakeVisible (canvas); addAndMakeVisible (empty); addAndMakeVisible (playhead); addAndMakeVisible (across); addAndMakeVisible (addTrack); across.addListener (this); across.setAutoHide (false); canvas.onScroll = [this] { canvas.repaint(); layoutHeads(); };
+    addTrack.onClick = [this] { juce::PopupMenu m; item (m, "Audio track", [this] { s.addTrack(); }, true, "Ctrl+T"); item (m, "Bus", [this] { s.addTrack (Track::Kind::bus); }, true, "Ctrl+B"); showMenu (m, &addTrack); }; s.add (this); sessionChanged (everything);
+}
+Timeline::~Timeline() { s.remove (this); }
+void Timeline::paint (Graphics& g) { g.fillAll (col::base); g.setColour (col::raised); g.fillRect (0, 0, headWidth, TimelineCanvas::top); g.setColour (col::skin); g.setFont (type (13, semibold)); g.drawText ("Tracks", 12, 0, 120, TimelineCanvas::top, Just::centredLeft); g.setColour (col::edge); g.fillRect (0, TimelineCanvas::top - 1, headWidth, 1); }
+void Timeline::resized()
+{
+    auto r = getLocalBounds(); auto bar = r.removeFromBottom (11); bar.removeFromLeft (headWidth); across.setBounds (bar); auto left = r.removeFromLeft (headWidth); addTrack.setBounds (left.getRight() - 32, (TimelineCanvas::top - 24) / 2, 26, 24); heads.setBounds (left.withTrimmedTop (TimelineCanvas::top)); canvas.setBounds (r); playhead.setBounds (r); empty.setBounds (r.withTrimmedTop (TimelineCanvas::top)); layoutHeads();
+}
+void Timeline::layoutHeads()
+{
+    const auto& t = s.project().tracks; bool same = rows.size() == (int) t.size(); for (int i = 0; same && i < rows.size(); ++i) same = rows[i]->id == t[(size_t) i]->id;
+    if (! same) { juce::OwnedArray<TrackHead> next; for (auto& q : t) { TrackHead* keep = nullptr; for (int i = 0; i < rows.size(); ++i) if (rows[i]->id == q->id) { keep = rows.removeAndReturn (i); break; } next.add (keep ? keep : new TrackHead (s, q->id)); heads.addAndMakeVisible (next.getLast()); } rows.swapWith (next); }
+    canvas.scroll = juce::jlimit (0, std::max (0, canvas.contentHeight() + 60 - heads.getHeight()), canvas.scroll); int y = -canvas.scroll; for (int i = 0; i < rows.size(); ++i) { const int h = t[(size_t) i]->height; rows[i]->setBounds (0, y, headWidth, h); y += h; }
+}
+void Timeline::sessionChanged (int what)
+{
+    if (what & (projectChange | selectionChange)) { layoutHeads(); for (auto* r : rows) r->refresh(); empty.setVisible (s.project().tracks.empty()); } if (what & (projectChange | selectionChange | viewChange | toolChange)) canvas.repaint();
+    if (what & (projectChange | viewChange)) { const double w = canvas.getWidth() * s.view.fpp, end = std::max ({ (double) s.project().end() * 1.1, s.view.start + w, 1.0 }); across.setRangeLimits (0, end, juce::dontSendNotification); across.setCurrentRange (s.view.start, w, juce::dontSendNotification); }
+}
+void Timeline::scrollBarMoved (juce::ScrollBar*, double at) { s.setView ({ at, s.view.fpp }); }
+
+void Timeline::tick()
+{
+    const double f = (double) s.audio.heard(); if (s.playing() && s.follow && ! canvas.dragging()) if (const double px = canvas.x (f); px > canvas.getWidth() * 0.92 || px < 0) s.setView ({ f - canvas.getWidth() * 0.08 * s.view.fpp, s.view.fpp });
+    if (const float px = (float) canvas.x (f); std::abs (px - playhead.x) > 0.3f) { const int a = (int) playhead.x, b = (int) px; playhead.x = px; for (int q : { a, b }) if (q > -10 && q < getWidth() + 10) playhead.repaint (q - 8, 0, 17, playhead.getHeight()); } if (++meterTick % 2 == 0) for (auto* r : rows) r->showLevel();
+}
+void Timeline::Playhead::paint (Graphics& g) { g.setColour (Colour (0xfff3ecdc)); g.fillRect (std::round (x), 0.f, 1.f, (float) getHeight()); juce::Path p; p.addTriangle (x - 5, 0, x + 6, 0, x + 0.5f, 9); g.fillPath (p); }
+} // namespace sg
