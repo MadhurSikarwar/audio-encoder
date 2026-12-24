@@ -136,6 +136,7 @@ public:
     juce::Rectangle<int> getTooltipBounds (const juce::String&, juce::Point<int>, juce::Rectangle<int>) override;
     void drawLabel (juce::Graphics&, juce::Label&) override;
     juce::Font getTextButtonFont (juce::TextButton&, int) override { return type(); }
+    void drawLevelMeter (juce::Graphics&, int, int, float) override;
     void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool, bool) override;
 };
 
