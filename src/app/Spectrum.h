@@ -10,6 +10,8 @@ class LiveSpectrum
 public:
     void update (const Tap&, bool running); void reset() { std::fill (level.begin(), level.end(), -120.f); peak = level; }
     juce::Path trace (bool peaks, juce::Rectangle<float> area, double sr, double lo, double hi, double floorDb, bool closed) const;
+    /** Loudest level between two frequencies. */
+    float band (bool peaks, double sr, double from, double to) const;
     static void grid (juce::Graphics&, juce::Rectangle<float>, double lo, double hi);
 
 private:

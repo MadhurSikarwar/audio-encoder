@@ -4,11 +4,11 @@
 
 namespace yosegi
 {
-/** Peak bars with an RMS core, a held peak, and a clip light that stays on until clicked. */
+/** Peak and average level as inlay that lights up piece by piece, with a held peak and a clip light that stays on until clicked. */
 class LevelMeter : public juce::Component, public juce::SettableTooltipClient
 {
 public:
-    LevelMeter() { setTooltip ("Click to clear the clip light"); } void feed (Meter*, bool alive); void paint (juce::Graphics&) override; void mouseDown (const juce::MouseEvent&) override { clip = false; repaint(); }
+    LevelMeter() { setTooltip ("Click to clear the clip light"); } void feed (Meter*, bool alive); void paint (juce::Graphics&) override; void mouseDown (const juce::MouseEvent&) override { clip = false; repaint(); } juce::Colour wood = ui::col::skin;
 
 private:
     std::array<float, 2> peak { -90, -90 }, rms { -90, -90 }, hold { -90, -90 }; std::array<int, 2> age {}; bool clip = false;
@@ -31,7 +31,7 @@ public:
     explicit MasterView (Session&); void tick(); void paint (juce::Graphics&) override; void resized() override;
 
 private:
-    Session& s; LiveSpectrum spectrum; ui::Button reset { "Reset" }; juce::Rectangle<int> graph; int count = 0; std::array<String, 5> values;
+    Session& s; LiveSpectrum spectrum; ui::Button reset { "Reset" }; juce::Rectangle<int> graph, scale, figures; int count = 0; std::array<String, 5> values; struct Tri { juce::Path shape; int col, row; bool up; }; std::vector<Tri> tris; juce::Path field; int cols = 0, rows = 0;
 };
 
 class Mixer : public juce::Component, private Session::Listener
@@ -43,13 +43,23 @@ private:
     Session& s; juce::Viewport view; juce::Component row; juce::OwnedArray<Strip> strips; Strip master; MasterView info; juce::VBlankAttachment frames; int count = 0; void sessionChanged (int) override; void layout();
 };
 
+/** Six petals around the play sign. While playing they count the beats, or the seconds when no tempo is set. */
+class PlayButton : public ui::Button
+{
+public:
+    PlayButton() : ui::Button (ui::Icon::play, "Play or pause (Space)") {} void paintButton (juce::Graphics&, bool over, bool down) override; void setPetal (int p, int of) { if (p != petal || of != petals) { petal = p; petals = of; repaint(); } }
+
+private:
+    int petal = -1, petals = 6;
+};
+
 class Transport : public juce::Component, private Session::Listener
 {
 public:
     explicit Transport (Session&); ~Transport() override { s.remove (this); } void paint (juce::Graphics&) override; void resized() override;
 
 private:
-    Session& s; ui::Button start { ui::Icon::start, "Go to start (Home)", ui::Button::Style::normal }, playButton { ui::Icon::play, "Play or pause (Space)", ui::Button::Style::normal }, record { ui::Icon::record, "Record on armed tracks (R)", ui::Button::Style::normal }, loop { ui::Icon::loop, "Loop the time selection (L)", ui::Button::Style::normal }, click { ui::Icon::click, "Metronome (K)", ui::Button::Style::normal }, tap { "Tap", ui::Button::Style::quiet }, beatOne { "Set beat 1", ui::Button::Style::quiet };
+    Session& s; PlayButton playButton; ui::Button start { ui::Icon::start, "Go to start (Home)", ui::Button::Style::normal }, record { ui::Icon::record, "Record on armed tracks (R)", ui::Button::Style::normal }, loop { ui::Icon::loop, "Loop the time selection (L)", ui::Button::Style::normal }, click { ui::Icon::click, "Metronome (K)", ui::Button::Style::normal }, tap { "Tap", ui::Button::Style::quiet }, beatOne { "Set beat 1", ui::Button::Style::quiet };
     ui::Segments compare { { "Original", "Processed" }, "Compare" }; ui::NumberBox bpm, bar; juce::Rectangle<int> clock, barText, tempoText, info; String time, position; juce::VBlankAttachment frames; void sessionChanged (int) override; void tick();
 };
 } // namespace yosegi
