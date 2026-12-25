@@ -12,13 +12,13 @@ function Invoke-Step([string]$what, [string]$exe, [string[]]$with) {
     if ($LASTEXITCODE -ne 0) { "Failed: $what"; exit 1 }
 }
 function Install-Package([string]$what, [string]$id) {
-    if (-not (Test-Tool winget)) { "$what is missing, and so is winget, which would install it. Update 'App Installer' in the Microsoft Store, then try again."; exit 1 }
+    if (-not (Test-Tool winget)) { if ($Plan) { "$what is missing. winget would install it, but that is missing too."; return }; "$what is missing, and so is winget, which would install it. Update 'App Installer' in the Microsoft Store, then try again."; exit 1 }
     Invoke-Step "Installing $what" 'winget' @('install', '--id', $id, '--exact', '--silent', '--scope', 'user', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
 }
 
 if ($Part -ne 'separation') {
     $links = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\ffmpeg.exe'
-    if ((Test-Tool ffmpeg) -or (Test-Path $links)) { 'FFmpeg is ready' } else { Install-Package 'FFmpeg' 'Gyan.FFmpeg'; 'FFmpeg is ready' }
+    if ((Test-Tool ffmpeg) -or (Test-Path $links)) { 'FFmpeg is ready' } else { Install-Package 'FFmpeg' 'Gyan.FFmpeg'; if (-not $Plan) { 'FFmpeg is ready' } }
 }
 if ($Part -eq 'ffmpeg') { exit 0 }
 
