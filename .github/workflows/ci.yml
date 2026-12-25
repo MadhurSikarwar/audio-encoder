@@ -38,7 +38,9 @@ jobs:
           if ((Get-FileHash ffmpeg.zip -Algorithm SHA256).Hash -ne $env:FFMPEG_SHA256) { throw 'This is not the FFmpeg that was expected' }
           Expand-Archive ffmpeg.zip $env:RUNNER_TEMP; Remove-Item ffmpeg.zip; "$env:RUNNER_TEMP\$env:FFMPEG\bin" | Out-File $env:GITHUB_PATH -Append
       - name: Configure and build, with warnings as errors
-        run: scripts\ci-run.ps1 -Log build.log scripts\ci-build.cmd "-DYOSEGI_STRICT=ON" yosegi_tests yosegi_window_tests Yosegi
+        env:
+          CMAKE_OPTIONS: -DYOSEGI_STRICT=ON
+        run: scripts\ci-run.ps1 -Log build.log scripts\ci-build.cmd yosegi_tests yosegi_window_tests Yosegi
       - name: Engine
         run: |
           $exe = (Resolve-Path 'build\yosegi_tests_artefacts\Release\yosegi_tests.exe').Path; $here = $PWD.Path
@@ -69,8 +71,8 @@ jobs:
       - *ffmpeg
       - name: Build
         run: |
-          $how = @{ address = '-DYOSEGI_ASAN=ON'; undefined = '-DYOSEGI_UBSAN=ON -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl'; fuzz = '-DYOSEGI_FUZZ=ON' }['${{ matrix.kind }}']
-          scripts\ci-run.ps1 -Log build.log scripts\ci-build.cmd $how ('${{ matrix.kind }}' -eq 'fuzz' ? 'yosegi_fuzz' : 'yosegi_tests')
+          $env:CMAKE_OPTIONS = @{ address = '-DYOSEGI_ASAN=ON'; undefined = '-DYOSEGI_UBSAN=ON -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl'; fuzz = '-DYOSEGI_FUZZ=ON' }['${{ matrix.kind }}']
+          scripts\ci-run.ps1 -Log build.log scripts\ci-build.cmd ('${{ matrix.kind }}' -eq 'fuzz' ? 'yosegi_fuzz' : 'yosegi_tests')
       - name: Run
         env:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
@@ -108,7 +110,7 @@ jobs:
         shell: bash
         run: |
           for kind in thread address undefined; do
-            echo "== $kind"; if ! tests/race/build.sh "$PWD/juce" "/tmp/race-$kind" $kind 60 > $kind.log 2>&1; then grep -m 9 'error:\|SUMMARY\|runtime error\|ERROR: \|blocks,' $kind.log | cut -c1-400 | sed "s/^/::error title=$kind::/"; tail -5 $kind.log; exit 1; fi; grep 'blocks,' $kind.log
+            echo "== $kind"; if ! bash tests/race/build.sh "$PWD/juce" "/tmp/race-$kind" $kind 60 > $kind.log 2>&1; then grep -m 9 'error:\|SUMMARY\|runtime error\|ERROR: \|blocks,' $kind.log | cut -c1-400 | sed "s/^/::error title=$kind::/"; tail -4 $kind.log | cut -c1-400 | sed "s/^/::error title=$kind, the end::/"; exit 1; fi; grep 'blocks,' $kind.log
           done
 
   helper:
@@ -140,4 +142,6 @@ jobs:
         with:
           persist-credentials: false
       - name: The compiler's own analysis
-        run: scripts\ci-run.ps1 -Log analysis.log scripts\ci-build.cmd "-DYOSEGI_ANALYSE=ON -DYOSEGI_STRICT=ON" yosegi_core yosegi_app
+        env:
+          CMAKE_OPTIONS: -DYOSEGI_ANALYSE=ON -DYOSEGI_STRICT=ON
+        run: scripts\ci-run.ps1 -Log analysis.log scripts\ci-build.cmd yosegi_core yosegi_app
