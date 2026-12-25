@@ -1,5 +1,5 @@
 #include "Shell.h"
-#include "core/Separate.h"
+#include "core/Cache.h"
 #include <BinaryData.h>
 
 #if JUCE_WINDOWS

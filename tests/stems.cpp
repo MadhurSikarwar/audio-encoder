@@ -1,5 +1,7 @@
 #include "Helpers.h"
+#include "core/Cache.h"
 #include "core/Separate.h"
+#include "core/System.h"
 #include "core/Spectral.h"
 #include <atomic>
 #include <thread>
@@ -30,7 +32,7 @@ Source song (int seed, int channels = 2, int64 frames = 30000) { return makeSour
 TEST ("stems: they are kept with a list of what they are")
 {
     Fake py; const auto s = song (1); auto r = split (s); CHECK (! r.cached && r.device == "cpu" && r.stems.size() == 4 && py.runs() == 1); r = split (s); CHECK (r.cached && py.runs() == 1); const auto f = PcmFile::open (s), v = PcmFile::open (r.stems[0].source); CHECK (r.stems[0].name == "vocals"); CHECK_NEAR (v->data()[777], f->data()[777] * 0.4f, 1e-6);
-    const auto dir = File (r.stems[0].source.path).getParentDirectory(); const auto list = readJson (dir.getChildFile ("stems.json"), 1 << 20); CHECK (list["model"] == "htdemucs" && (int) list["rate"] == 48000 && (juce::int64) list["frames"] == s.frames && (int) list["channels"] == 2 && list["weights"] == "fake" && list["source"].toString() == contentHash (File (s.path), {}) && list["script"].toString().length() == 32 && list["stems"]["drums"].toString().length() == 32); CHECK (dir.getNumberOfChildFiles (File::findFiles) == 5 && py.folders().size() == 1);
+    const auto dir = File (r.stems[0].source.path).getParentDirectory(); const auto list = readJson (dir.getChildFile ("stems.json"), 1 << 20); CHECK (list["model"] == "htdemucs" && (int) list["rate"] == 48000 && (juce::int64) list["frames"] == s.frames && (int) list["channels"] == 2 && list["weights"] == "fake" && list["source"].toString() == fingerprint (File (s.path), {}) && list["script"].toString().length() == 64 && list["stems"]["drums"].toString().length() == 64); CHECK (dir.getNumberOfChildFiles (File::findFiles) == 5 && py.folders().size() == 1);
     // Anything that would sound different is another separation.
     CHECK (! split (s, "htdemucs_ft").cached && ! split (s, "htdemucs", 2).cached); { const auto other = song (2); CHECK (! split (other).cached); File (s.path).copyFileTo (File (other.path)); const auto again = split (other); CHECK (again.cached); } CHECK (py.runs() == 4); auto mono = s; mono.channels = 1; mono.frames *= 2; CHECK (! split (mono).cached && py.runs() == 5);
     CHECK (whyNot ([&] { split (s, "..\\..\\evil"); }).contains ("Unknown")); CHECK (whyNot ([&] { split ({ "C:\\nowhere.f32", 100, 2 }); }).contains ("missing")); CHECK (py.runs() == 5);
@@ -61,7 +63,6 @@ TEST ("stems: a project gets what belongs to its recording")
     { const auto old = stems().getChildFile (cacheKey (a.source.path) + "_htdemucs_1/drums.f32"); old.getParentDirectory().createDirectory(); File (drums.source.path).copyFileTo (old); auto m = drums; m.source.path = old.getFullPathName(); CHECK (stemFits (m, a, 48000) && ! stemFits (m, b, 48000)); }
     // Edited clips: another recording, another edit, and a file that is not what it should be.
     Recipe r; r.reversed = true; r.speed = 1.25; r.edits = { { "e", 1000, 9000, 200, 2000, -30, 1024, {}, false } }; const auto x = renderRecipe (a.source, 48000, r, {}); CHECK (renderRecipe (a.source, 48000, r, {}) == x && ! (renderRecipe (b.source, 48000, r, {}).first == x.first)); { auto q = r; q.edits[0].gainDb = -20; const auto y = renderRecipe (a.source, 48000, q, {}); CHECK (! (y.first == x.first) && y.second == x.second); }
-    const auto was = contentHash (File (x.first.path), {}); { juce::FileOutputStream o (File (x.first.path)); o.setPosition (400); o.truncate(); } CHECK (renderRecipe (a.source, 48000, r, {}) == x && contentHash (File (x.first.path), {}) == was);
 }
 TEST ("stems: the cache keeps to its size")
 {
@@ -84,4 +85,49 @@ TEST ("stems: temporary files belong to one run of the program")
     // What another run left, what one from before there were folders left, and what a run that is still going has.
     const auto dead = all.getChildFile ("run-dead/x.f32"), loose = all.getChildFile ("loose.f32"), own = mine.getChildFile ("own.f32"), notes = all.getChildFile ("run-other/live.f32"); for (auto& f : { dead, loose, own, notes }) f.create(); loose.setLastModificationTime (juce::Time::getCurrentTime() - juce::RelativeTime::days (2)); const auto young = all.getChildFile ("young.f32"); young.create();
     std::atomic<bool> held { false }, go { false }; std::thread other ([&] { juce::InterProcessLock l (Folders::runLock ("run-other")); l.enter (0); held = true; while (! go) juce::Thread::sleep (5); }); while (! held) juce::Thread::sleep (5); clearTemporary(); CHECK (! dead.getParentDirectory().exists() && ! loose.exists() && young.exists() && own.exists() && notes.exists()); go = true; other.join(); clearTemporary(); CHECK (! notes.getParentDirectory().exists() && own.exists()); young.deleteFile(); own.deleteFile();
+}
+/* ---------- edited clips and decoded recordings ---------- */
+namespace
+{
+File listOf (const File& f) { return f.withFileExtension ("json"); }
+/** Changes one byte in the middle, and leaves length and time as they were, as a bad disk would. */
+void flip (const File& f, bool sameTime = true) { const auto t = f.getLastModificationTime(); { juce::FileOutputStream o (f); o.setPosition (f.getSize() / 2 | 1); o.writeByte ('!'); } if (sameTime) f.setLastModificationTime (t); }
+Recipe slower() { Recipe r; r.speed = 1.25; r.edits = { { "e", 1000, 9000, 200, 2000, -30, 1024, {}, false } }; return r; }
+Media recorded (const char* name, int seed, int64 frames = 30000) { const auto wav = tempDir().getChildFile (name); runTool ({ toolPath ("ffmpeg"), "-v", "error", "-y", "-f", "f32le", "-ar", "48000", "-ac", "2", "-i", song (seed, 2, frames).path, "-c:a", "pcm_f32le", wav.getFullPathName() }, {}); return importMedia (wav, 48000, {}); }
+}
+TEST ("cache: checksums are the ones everybody else gets")
+{
+    CHECK (fingerprint (String()) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" && fingerprint (String ("abc")) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"); const auto f = tempDir().getChildFile ("abc.txt"); f.replaceWithText ("abc"); CHECK (fingerprint (f, {}) == fingerprint (String ("abc")));
+    const auto big = tempDir().getChildFile ("big.bin"); { juce::FileOutputStream o (big); std::vector<char> x (1 << 20, 'x'); for (int i = 0; i < 300; ++i) o.write (x.data(), x.size()); } const auto t = juce::Time::getMillisecondCounter(); fingerprint (big, {}); const auto ms = juce::Time::getMillisecondCounter() - t; fingerprint (big, {}); printf ("     300 MB in %u ms, and in %u ms the second time\n", ms, juce::Time::getMillisecondCounter() - t - ms); big.deleteFile();
+}
+TEST ("cache: an edited clip with a wrong bit is made again")
+{
+    Fake py; const auto a = song (21); const auto r = slower(); const auto x = renderRecipe (a, 48000, r, {}); const File f (x.first.path); const auto sha = fingerprint (f, {}); const auto time = [&] { return f.getLastModificationTime().toMilliseconds(); }; const auto made = time(); CHECK (listOf (f).existsAsFile()); juce::Thread::sleep (20); CHECK (renderRecipe (a, 48000, r, {}) == x && time() == made); // nothing was done twice
+    auto again = [&] (const char* what) { const auto y = renderRecipe (a, 48000, r, {}); that (y == x && fingerprint (f, {}) == sha && time() != made && lookAtCached (f, 2, {}).state == CachedSound::good, "made again", what, __LINE__); f.setLastModificationTime (juce::Time (made)); };
+    flip (f, false); again ("another byte, the same length"); { juce::FileOutputStream o (f); o.setPosition (400); o.truncate(); } again ("cut off"); f.deleteFile(); again ("only the list is there"); listOf (f).deleteFile(); again ("no list"); listOf (f).replaceWithText ("{\"version\":1,"); again ("half a list");
+    { const auto t = listOf (f).loadFileAsString(); listOf (f).replaceWithText (t.replace ("\"version\"", "\"version_\"")); again ("a list of another kind"); } { auto v = juce::JSON::parse (listOf (f)); v.getDynamicObject()->setProperty ("made", fingerprint (String ("something else"))); listOf (f).replaceWithText (juce::JSON::toString (v)); again ("a list for another recipe"); } { auto v = juce::JSON::parse (listOf (f)); v.getDynamicObject()->setProperty ("sha256", String::repeatedString ("0", 64)); listOf (f).replaceWithText (juce::JSON::toString (v)); again ("another checksum"); }
+    // What a program was still writing when it ended has no name yet, and stands in nobody's way.
+    f.getSiblingFile (f.getFileNameWithoutExtension() + ".abcdef.part").replaceWithText ("half"); CHECK (renderRecipe (a, 48000, r, {}) == x);
+    // The same place with another sound in it is another source.
+    const auto b = song (22); File (b.path).copyFileTo (File (a.path)); const auto y = renderRecipe (a, 48000, r, {}); CHECK (! (y.first == x.first) && ! (y.second == x.second)); auto q = r; q.edits[0].gainDb = -20; const auto z = renderRecipe (a, 48000, q, {}); CHECK (! (z.first == y.first) && z.second == y.second);
+}
+TEST ("cache: a decoded recording with a wrong bit is decoded again")
+{
+    const auto m = recorded ("worn.wav", 31); const File f (m.source.path); const auto sha = fingerprint (f, {}); CHECK (m.sha == fingerprint (File (m.originalPath), {}) && listOf (f).existsAsFile()); bool damaged = true; CHECK (decoded (m, 48000, {}, &damaged) && ! damaged); flip (f, false); CHECK (! decoded (m, 48000, {}, &damaged) && damaged); CHECK (importMedia (File (m.originalPath), 48000, {}).source == m.source && fingerprint (f, {}) == sha && decoded (m, 48000));
+    // One from before there were lists gets one, whether the recording is still there or not.
+    listOf (f).deleteFile(); CHECK (decoded (m, 48000).has_value()); CHECK ((bool) juce::JSON::parse (listOf (f))["legacy"]); auto old = m; old.sha.clear(); CHECK (decoded (old, 48000).has_value()); importMedia (File (m.originalPath), 48000, {}); CHECK (! (bool) juce::JSON::parse (listOf (f))["legacy"] && fingerprint (f, {}) == sha);
+    // Two recordings whose quick checksums are the same are still two.
+    auto other = m; other.sha = fingerprint (String ("another recording")); CHECK (! decoded (other, 48000, {}, &damaged) && damaged); const auto back = projectFrom (juce::JSON::parse (juce::JSON::toString (toVar ([&] { Project p; p.media[m.id] = m; return p; }())))); CHECK (back.media.at (m.id).sha == m.sha);
+}
+TEST ("cache: what is open is neither deleted nor replaced, and one makes it for all")
+{
+    Fake py; const auto clips = Folders::cache ("clips"); clips.deleteRecursively(); clips.createDirectory(); const auto a = song (23, 2, 48000 * 20); std::vector<std::thread> all; std::vector<Source> got (6); std::atomic<int> bad { 0 }; for (size_t i = 0; i < got.size(); ++i) all.emplace_back ([&, i] { try { got[i] = renderRecipe (a, 48000, slower(), {}).first; } catch (const std::exception&) { ++bad; } }); for (auto& t : all) t.join(); CHECK (bad == 0); for (auto& g : got) CHECK (g == got[0]); that (clips.getNumberOfChildFiles (File::findFiles) == 6, "three sounds with their lists", String (clips.getNumberOfChildFiles (File::findFiles)), __LINE__);
+    const File f (got[0].path); auto age = [&] { for (auto& x : clips.findChildFiles (File::findFiles, false)) x.setLastModificationTime (juce::Time::getCurrentTime() - juce::RelativeTime::days (3)); }; age(); { const auto open = PcmFile::open (got[0]); trimCache (0); CHECK (f.existsAsFile() && listOf (f).existsAsFile() && clips.getNumberOfChildFiles (File::findFiles) == 2); age(); flip (f, false); CHECK (f.getSize() > 0); float L[8], R[8]; open->read (0, 8, L, R); CHECK (! f.deleteFile()); }
+    renderRecipe (a, 48000, slower(), {}); age(); trimCache (0, { got[0].path }); CHECK (f.existsAsFile() && clips.getNumberOfChildFiles (File::findFiles) == 2); trimCache (0); CHECK (clips.getNumberOfChildFiles (File::findFiles) == 0);
+}
+TEST ("cache: stems with a wrong bit do not belong to a project any more")
+{
+    Fake py; const auto m = recorded ("mix.wav", 41); Media drums; drums.kind = Media::Kind::stem; drums.stem = "drums"; drums.model = "htdemucs"; for (auto& t : split (m.source).stems) if (t.name == "drums") drums.source = t.source; CHECK (stemFits (drums, m, 48000)); const File f (drums.source.path), list = f.getSiblingFile ("stems.json"); flip (f, false); CHECK (! stemFits (drums, m, 48000)); CHECK (! split (m.source).cached && stemFits (drums, m, 48000));
+    // A list with the quicker checksums of the version before still counts.
+    auto v = juce::JSON::parse (list); v.getDynamicObject()->setProperty ("version", 1); v["stems"].getDynamicObject()->setProperty ("drums", contentHash (f, {})); list.replaceWithText (juce::JSON::toString (v)); CHECK (stemFits (drums, m, 48000)); flip (f, false); CHECK (! stemFits (drums, m, 48000));
 }

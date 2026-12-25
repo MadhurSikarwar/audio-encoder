@@ -9,6 +9,9 @@ struct Cancelled : std::runtime_error { Cancelled() : std::runtime_error ("Cance
 /** Bytes that a source takes in its file, or nothing when its numbers make no sense. */
 std::optional<int64> pcmBytes (const Source&);
 
+/** Keeps a file of the cache from being deleted or replaced for as long as somebody has this. In Cache.cpp. */
+std::shared_ptr<void> keepInPlace (const juce::File&);
+
 /** A cached PCM file mapped into memory, so reading it is a copy and seeking costs nothing. */
 class PcmFile
 {
@@ -24,7 +27,8 @@ public:
     const int channels;
 
 private:
-    PcmFile (std::unique_ptr<juce::MemoryMappedFile> m, int64 f, int ch) : frames (f), channels (ch), map (std::move (m)), samples (static_cast<const float*> (map->getData())) {}
+    PcmFile (std::unique_ptr<juce::MemoryMappedFile> m, int64 f, int ch, std::shared_ptr<void> k) : frames (f), channels (ch), kept (std::move (k)), map (std::move (m)), samples (static_cast<const float*> (map->getData())) {}
+    std::shared_ptr<void> kept;
     std::unique_ptr<juce::MemoryMappedFile> map;
     const float* samples;
 };

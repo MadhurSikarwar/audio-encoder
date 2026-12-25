@@ -1,6 +1,7 @@
 #include "Spectral.h"
 #include "Dsp.h"
 #include "Stretch.h"
+#include "Cache.h"
 
 namespace yosegi
 {
@@ -144,12 +145,8 @@ void resample (const PcmFile& f, double step, int64 outFrames, const std::functi
     }
 }
 
-/** The key says everything that decides how the result sounds, beginning with the version of what makes it. A file of another length than the result must have is not that result. */
-static Source cached (const String& key, int channels, int64 frames, const std::function<void (const juce::File&)>& make)
-{
-    const auto f = Folders::cache ("clips").getChildFile (cacheKey (key) + ".f32"); const auto bytes = frames * 4 * channels; if (f.existsAsFile() && f.getSize() != bytes && ! f.deleteFile()) throw std::runtime_error ("An edited clip in the cache is damaged and in use"); if (! f.existsAsFile()) make (f);
-    if (f.getSize() != bytes) throw std::runtime_error ("The edited clip is incomplete"); f.setLastModificationTime (juce::Time::getCurrentTime()); return { f.getFullPathName(), frames, channels };
-}
+/** Stands for the sound of a source in the recipe for something that is made from it. */
+static String soundOf (const Source& s, const Job& job) { return fingerprint (juce::File (s.path), job) + "|" + String (s.frames) + "|" + String (s.channels); }
 static std::shared_ptr<const PcmFile> need (const Source& s) { auto f = PcmFile::open (s); if (! f) throw std::runtime_error ("The audio for this clip is missing"); return f; }
 
 static Source stretch (const Source& s, int rate, double speed, double semitones, bool keep, const Job& job)
@@ -157,7 +154,7 @@ static Source stretch (const Source& s, int rate, double speed, double semitones
     if (speed == 1 && semitones == 0) return s;
     if (speed < 0.25 || speed > 4 || std::abs (semitones) > 24) throw std::runtime_error ("Speed must be 25 to 400 % and pitch within 24 semitones");
     const auto want = std::max<int64> (1, (int64) std::llround ((double) s.frames / speed));
-    return cached ("speed2|" + s.path + "|" + String (rate) + "|" + String (speed, 8) + "|" + String (semitones, 5) + "|" + String ((int) keep), s.channels, want, [&] (const juce::File& f)
+    return cachedSound ("clips", "speed2|" + soundOf (s, job) + "|" + String (rate) + "|" + String (speed, 8) + "|" + String (semitones, 5) + "|" + String ((int) keep), s.channels, want, [&] (const juce::File& f)
     {
         PcmWriter w (f); if (! keep && semitones == 0) { resample (*need (s), speed, want, [&] (auto* x, int64 n) { w.write (x, n); }, job); w.finish(); return; }
         // Pitch is a change of speed that is then undone by stretching.
@@ -166,7 +163,7 @@ static Source stretch (const Source& s, int rate, double speed, double semitones
         const auto middle = f.getSiblingFile (f.getFileNameWithoutExtension() + "." + newId().substring (0, 6) + ".mid"); struct Clean { juce::File f; ~Clean() { f.deleteFile(); } } clean { middle }; const auto frames = (int64) std::ceil ((double) want * pitch) + 64;
         { PcmWriter t (middle); stretchTime (*input, tempo, rate, frames, scratch, [&] (auto* x, int64 n) { t.write (x, n); }, { [&] (double p, const String& m) { if (job.progress) job.progress (p * 0.85, m); }, job.cancelled }); t.finish(); }
         resample (*need ({ middle.getFullPathName(), frames, s.channels }), pitch, want, [&] (auto* x, int64 n) { w.write (x, n); }, { [&] (double p, const String& m) { if (job.progress) job.progress (0.85 + p * 0.15, m); }, job.cancelled }); w.finish();
-    });
+    }, job);
 }
 
 std::pair<Source, Source> renderRecipe (const Source& media, int rate, const Recipe& r, const Job& job)
@@ -174,8 +171,8 @@ std::pair<Source, Source> renderRecipe (const Source& media, int rate, const Rec
     Source base = media, wet = media; const int ch = media.channels;
     if (! r.edits.empty())
     {
-        String key = "edit1|" + media.path + "|" + String (rate); for (auto& e : r.edits) key << "|" << e.start << "," << e.end << "," << String (e.low, 3) << "," << String (e.high, 3) << "," << String (e.gainDb, 3) << "," << e.fftSize; for (size_t i = 0; i < r.edits.size(); ++i) if (const auto& e = r.edits[i]; e.heal || ! e.path.empty()) { key << "|shape" << (int) i << (e.heal ? "heal" : ""); for (auto& d : e.path) key << "|" << d.frame << "," << String (d.hz, 2) << "," << String (d.reach, 1) << "," << String (d.octaves, 4) << (d.begins ? "b" : ""); }
-        wet = cached (key, ch, media.frames, [&] (const juce::File& f)
+        String key = "edit1|" + soundOf (media, job) + "|" + String (rate); for (auto& e : r.edits) key << "|" << e.start << "," << e.end << "," << String (e.low, 3) << "," << String (e.high, 3) << "," << String (e.gainDb, 3) << "," << e.fftSize; for (size_t i = 0; i < r.edits.size(); ++i) if (const auto& e = r.edits[i]; e.heal || ! e.path.empty()) { key << "|shape" << (int) i << (e.heal ? "heal" : ""); for (auto& d : e.path) key << "|" << d.frame << "," << String (d.hz, 2) << "," << String (d.reach, 1) << "," << String (d.octaves, 4) << (d.begins ? "b" : ""); }
+        wet = cachedSound ("clips", key, ch, media.frames, [&] (const juce::File& f)
         {
             const auto src = need (media); const auto part = f.getSiblingFile (f.getFileNameWithoutExtension() + "." + newId().substring (0, 6) + ".part"); struct Clean { juce::File f; ~Clean() { f.deleteFile(); } } clean { part };
             if (! juce::File (media.path).copyFileTo (part) || part.getSize() < media.frames * 4 * ch) throw std::runtime_error ("The disk is full or cannot be written"); if (part.getSize() > media.frames * 4 * ch) { juce::FileOutputStream o (part); if (! o.openedOk() || ! o.setPosition (media.frames * 4 * ch) || o.truncate().failed()) throw std::runtime_error ("The disk cannot be written"); }
@@ -185,11 +182,11 @@ std::pair<Source, Source> renderRecipe (const Source& media, int rate, const Rec
                 for (size_t i = 0; i < r.edits.size(); ++i) { applyEdit (x, ch, media.frames, rate, r.edits[i], job.cancelled); job.update ((double) (i + 1) / (double) r.edits.size() * 0.6, "Editing the spectrum"); }
             }
             if (! part.moveFileTo (f) && ! f.existsAsFile()) throw std::runtime_error ("Could not save the edited clip");
-        });
+        }, job);
     }
     if (r.reversed)
     {
-        auto flip = [&] (const Source& s) { return cached ("rev1|" + s.path, ch, s.frames, [&] (const juce::File& f) { const auto src = need (s); PcmWriter w (f); std::vector<float> buf (1 << 16); size_t n = 0; for (int64 i = s.frames; --i >= 0;) { for (int c = 0; c < ch; ++c) buf[n++] = src->data()[i * ch + c]; if (n == buf.size()) { w.write (buf.data(), (int64) n); n = 0; job.check(); } } w.write (buf.data(), (int64) n); w.finish(); }); };
+        auto flip = [&] (const Source& s) { return cachedSound ("clips", "rev1|" + soundOf (s, job), ch, s.frames, [&] (const juce::File& f) { const auto src = need (s); PcmWriter w (f); std::vector<float> buf (1 << 16); size_t n = 0; for (int64 i = s.frames; --i >= 0;) { for (int c = 0; c < ch; ++c) buf[n++] = src->data()[i * ch + c]; if (n == buf.size()) { w.write (buf.data(), (int64) n); n = 0; job.check(); } } w.write (buf.data(), (int64) n); w.finish(); }, job); };
         const bool same = wet == base; base = flip (base); wet = same ? base : flip (wet);
     }
     const bool same = wet == base; const auto dry = stretch (base, rate, r.speed, r.semitones, r.keepPitch, job); return { same ? dry : stretch (wet, rate, r.speed, r.semitones, r.keepPitch, job), dry };

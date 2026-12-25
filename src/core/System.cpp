@@ -2,6 +2,7 @@
 #include <set>
 #include <windows.h>
 #include <aclapi.h>
+#include <bcrypt.h>
 
 namespace yosegi
 {
@@ -73,7 +74,13 @@ juce::uint32 readWhole (const juce::File& f, juce::MemoryBlock& to, juce::int64 
     for (juce::int64 at = 0; e == 0 && at < size.QuadPart;) { DWORD got = 0; if (! ReadFile (h, static_cast<char*> (to.getData()) + at, (DWORD) std::min<juce::int64> (size.QuadPart - at, 1 << 24), &got, nullptr)) e = std::max (1u, (juce::uint32) GetLastError()); else if (got == 0) { to.setSize ((size_t) at); break; } at += got; }
     CloseHandle (h); return e;
 }
-FileGuard::FileGuard (const juce::File& f) { auto* h = CreateFileW (f.getFullPathName().toWideCharPointer(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr); if (h == INVALID_HANDLE_VALUE) error = std::max (1u, (juce::uint32) GetLastError()); else handle = h; }
+static void sound (NTSTATUS s) { if (s < 0) throw std::runtime_error ("Windows cannot calculate a checksum"); }
+Sha256::Sha256() { BCRYPT_HASH_HANDLE h = nullptr; sound (BCryptCreateHash (BCRYPT_SHA256_ALG_HANDLE, &h, nullptr, 0, nullptr, 0, 0)); hash = h; }
+Sha256::~Sha256() { if (hash) BCryptDestroyHash (hash); }
+void Sha256::add (const void* d, size_t n) { auto* p = static_cast<UCHAR*> (const_cast<void*> (d)); while (n > 0) { const auto k = (ULONG) std::min<size_t> (n, 1 << 30); sound (BCryptHashData (hash, p, k, 0)); p += k; n -= k; } }
+juce::String Sha256::text() { std::array<UCHAR, 32> d {}; sound (BCryptFinishHash (hash, d.data(), (ULONG) d.size(), 0)); return juce::String::toHexString (d.data(), (int) d.size(), 0); }
+
+FileGuard::FileGuard (const juce::File& f, bool mayBeReplaced) { auto* h = CreateFileW (f.getFullPathName().toWideCharPointer(), GENERIC_READ, FILE_SHARE_READ | (mayBeReplaced ? FILE_SHARE_DELETE : 0u), nullptr, OPEN_EXISTING, 0, nullptr); if (h == INVALID_HANDLE_VALUE) error = std::max (1u, (juce::uint32) GetLastError()); else handle = h; }
 FileGuard::~FileGuard() { if (handle) CloseHandle (handle); }
 SaveLock::SaveLock (const juce::File& target, int ms)
 {

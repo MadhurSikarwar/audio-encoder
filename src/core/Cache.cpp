@@ -1,0 +1,68 @@
+#include "Cache.h"
+#include "System.h"
+
+namespace yosegi
+{
+using juce::File;
+[[noreturn]] static void fail (const String& m) { throw std::runtime_error (m.toStdString()); }
+
+String fingerprint (const String& text) { Sha256 h; h.add (text.toRawUTF8(), text.getNumBytesAsUTF8()); return h.text(); }
+String fingerprint (const File& f, const Job& job)
+{
+    struct Seen { int64 size, time; String sha; }; static juce::CriticalSection lock; static std::map<String, Seen> seen; const auto name = f.getFullPathName(); auto state = [&f] { return std::pair<int64, int64> (f.getSize(), f.getLastModificationTime().toMilliseconds()); }; const auto before = state();
+    { const juce::ScopedLock l (lock); if (const auto i = seen.find (name); i != seen.end() && i->second.size == before.first && i->second.time == before.second) return i->second.sha; }
+    juce::FileInputStream in (f); if (! in.openedOk()) fail ("Cannot open " + name); Sha256 h; std::vector<char> buf (1 << 21); for (;;) { const int n = in.read (buf.data(), (int) buf.size()); if (n <= 0) break; h.add (buf.data(), (size_t) n); job.check(); } const auto sha = h.text();
+    if (state() == before) { const juce::ScopedLock l (lock); if (seen.size() > 20000) seen.clear(); seen[name] = { before.first, before.second, sha }; } return sha;
+}
+
+static constexpr int listVersion = 1;
+static File listOf (const File& f) { return f.withFileExtension ("json"); }
+
+CachedSound lookAtCached (const File& f, int channels, const Job& job)
+{
+    CachedSound r; const auto bytes = f.getSize(); if (! f.existsAsFile()) return r; r.state = CachedSound::damaged; if (bytes <= 0 || bytes % (4 * channels) != 0) return r; r.frames = bytes / (4 * channels); const auto list = listOf (f); if (! list.existsAsFile()) { r.state = CachedSound::unlisted; return r; }
+    try
+    {
+        const auto v = readJson (list, 1 << 20); if ((int) v["version"] != listVersion || (int64) v["bytes"] != bytes || (int) v["channels"] != channels) return r; r.made = v["made"].toString(); r.legacy = v["legacy"]; if (v["sha256"].toString() != fingerprint (f, job)) return r;
+        r.state = CachedSound::good; list.setLastModificationTime (juce::Time::getCurrentTime()); /* it counts as used now */
+    }
+    catch (const Cancelled&) { throw; } catch (const std::exception&) {} return r;
+}
+void publishCached (const File& part, const File& to, int channels, const String& made, const String& about, const Job& job, bool legacy)
+{
+    auto* o = new juce::DynamicObject(); const var v (o); o->setProperty ("version", listVersion); o->setProperty ("sha256", fingerprint (part, job)); o->setProperty ("bytes", part.getSize()); o->setProperty ("channels", channels); o->setProperty ("made", made); o->setProperty ("about", about.substring (0, 400)); if (legacy) o->setProperty ("legacy", true);
+    // The sound comes first. If the program ends before the list is there, the old list does not fit the new sound, or there is none, and it is made again.
+    if (part != to) if (const auto e = moveOver (part, to)) fail (to.existsAsFile() ? "A sound in the cache is damaged and in use. Close the project that plays it, then try again" : "Could not write to " + to.getParentDirectory().getFullPathName() + ". " + fileProblem (e)); if (const auto w = writeSafely (listOf (to), juce::JSON::toString (v, true)); ! w) fail ("Could not write to " + to.getParentDirectory().getFullPathName() + ". " + w.problem);
+}
+
+Source cachedSound (const char* kind, const String& recipe, int channels, int64 frames, const std::function<void (const File&)>& make, const Job& job)
+{
+    const auto made = fingerprint (recipe); const auto f = Folders::cache (kind).getChildFile (made.substring (0, 40) + ".f32"); const Source r { f.getFullPathName(), frames, channels }; juce::InterProcessLock lock ("yosegi-cache-" + f.getFileNameWithoutExtension()); while (! lock.enter (100)) job.check();
+    if (const auto c = lookAtCached (f, channels, job); c.state == CachedSound::good && c.made == made && c.frames == frames) return r;
+    const auto part = f.getSiblingFile (f.getFileNameWithoutExtension() + "." + newId().substring (0, 6) + ".part"); struct Clean { File f; ~Clean() { f.deleteFile(); } } clean { part }; make (part); if (part.getSize() != frames * 4 * channels) fail ("The edited clip is incomplete"); publishCached (part, f, channels, made, recipe, job); return r;
+}
+
+/** Moves a folder out of the way before deleting it, so that nobody finds half of it. Leaves one alone that is in use. */
+bool dropFolder (const File& d) { const auto away = d.getSiblingFile (".old-" + newId()); return moveToNew (d, away) && away.deleteRecursively(); }
+
+void trimCache (int64 mostBytes, const std::set<String>& keep)
+{
+    struct Entry { File f; int64 bytes; juce::Time used; }; std::vector<Entry> all; int64 sum = 0; const auto now = juce::Time::getCurrentTime();
+    for (auto& d : Folders::cache ("stems").findChildFiles (File::findDirectories, false)) { if (d.getFileName().startsWithChar ('.')) continue; int64 n = 0; bool wanted = false; for (auto& f : d.findChildFiles (File::findFiles, false)) { n += f.getSize(); wanted |= keep.contains (f.getFullPathName()); } sum += n; const auto list = d.getChildFile ("stems.json"); if (! wanted) all.push_back ({ d, n, (list.existsAsFile() ? list : d).getLastModificationTime() }); }
+    const auto clips = Folders::cache ("clips"); for (auto& f : clips.findChildFiles (File::findFiles, false, "*.f32")) { const auto list = listOf (f); sum += f.getSize(); if (! keep.contains (f.getFullPathName())) all.push_back ({ f, f.getSize(), (list.existsAsFile() ? list : f).getLastModificationTime() }); }
+    std::sort (all.begin(), all.end(), [] (auto& a, auto& b) { return a.used < b.used; });
+    for (auto& e : all)
+    {
+        if (sum <= mostBytes) break; if (now - e.used < juce::RelativeTime::hours (12)) continue; if (e.f.isDirectory()) { if (dropFolder (e.f)) sum -= e.bytes; continue; }
+        // Whoever is making or looking at it right now keeps it, and so does whoever has it open.
+        juce::InterProcessLock lock ("yosegi-cache-" + e.f.getFileNameWithoutExtension()); if (lock.enter (0) && e.f.deleteFile()) { sum -= e.bytes; listOf (e.f).deleteFile(); }
+    }
+    for (auto* kind : { "clips", "pcm" }) for (auto& l : Folders::cache (kind).findChildFiles (File::findFiles, false, "*.json")) if (now - l.getLastModificationTime() > juce::RelativeTime::days (1) && ! l.withFileExtension ("f32").existsAsFile()) l.deleteFile();
+}
+
+std::shared_ptr<void> keepInPlace (const File& f)
+{
+    // Only what is kept for later. Temporary sounds are deleted by whoever made them, whether somebody still plays them or not.
+    const auto kind = f.getParentDirectory(), all = Folders::home().getChildFile ("cache"); if (kind != all.getChildFile ("pcm") && kind != all.getChildFile ("clips") && kind.getParentDirectory() != all.getChildFile ("stems")) return {}; auto g = std::make_shared<FileGuard> (f, false); return g->handle ? g : nullptr;
+}
+} // namespace yosegi

@@ -1,5 +1,6 @@
 #include "Session.h"
 #include "Look.h"
+#include "core/Cache.h"
 #include "core/System.h"
 
 namespace yosegi
@@ -67,7 +68,15 @@ void Session::timerCallback()
         if (writeSafely (f, juce::JSON::toString (v, true), {}, 1)) { autosaved = current; savedAt = juce::Time::getCurrentTime(); notify (saveChange); if (std::exchange (autosaveFails, false)) say ("Recovery copies are being written again"); }
         else if (! std::exchange (autosaveFails, true)) say ("The recovery copy could not be written, so save your project now. Check that there is room on the disk with " + f.getParentDirectory().getFullPathName() + ".", true);
     }
+    if (ticks % 36000 == 0) tidyCache(); // every half hour
     if (audio.recording() && audio.lostFrames() > 0 && ! std::exchange (toldLost, true)) say ("The disk cannot keep up, so parts of this recording are missing", true);
+}
+
+/** Whatever the project, or a step back or forward, may still play is not touched. */
+void Session::tidyCache()
+{
+    std::set<String> keep; auto look = [&keep] (const Project& p) { for (auto& [id, m] : p.media) keep.insert (m.source.path); for (auto& t : p.tracks) for (auto& c : t->clips) { keep.insert (c.source.path); keep.insert (c.dry.path); } }; look (*current); for (auto* v : { &past, &future }) for (auto& p : *v) look (*p); for (auto& c : clipboard.pieces) { keep.insert (c.clip.source.path); keep.insert (c.clip.dry.path); }
+    jobs.start ("Tidy the cache", [keep, most = (int64) (cacheGB * 1073741824.0)] (const Job&) { trimCache (most, keep); return 0; }, [] (int) {});
 }
 
 /* ---------- transport ---------- */

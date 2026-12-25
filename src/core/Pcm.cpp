@@ -10,10 +10,10 @@ std::shared_ptr<const PcmFile> PcmFile::open (const Source& s)
     const auto bytes = pcmBytes (s); if (! bytes) return nullptr; static juce::CriticalSection lock; static std::map<String, std::weak_ptr<const PcmFile>> cache; const auto key = String (s.channels) + "|" + s.path;
     const juce::ScopedLock sl (lock);
     if (auto p = cache[key].lock(); p && p->frames >= s.frames) return p;
-    const juce::File f (s.path); if (f.getSize() < *bytes) return nullptr;
+    const juce::File f (s.path); auto kept = keepInPlace (f); if (f.getSize() < *bytes) return nullptr;
     auto m = std::make_unique<juce::MemoryMappedFile> (f, juce::MemoryMappedFile::readOnly);
     if (m->getData() == nullptr || (int64) m->getSize() < *bytes || reinterpret_cast<std::uintptr_t> (m->getData()) % alignof (float) != 0) return nullptr;
-    std::shared_ptr<const PcmFile> p (new PcmFile (std::move (m), s.frames, s.channels)); cache[key] = p; return p;
+    std::shared_ptr<const PcmFile> p (new PcmFile (std::move (m), s.frames, s.channels, std::move (kept))); cache[key] = p; return p;
 }
 
 void PcmFile::read (int64 start, int n, float* L, float* R) const

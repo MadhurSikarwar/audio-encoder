@@ -70,8 +70,8 @@ Source decode (const juce::File&, const MediaInfo&, int rate, const juce::File& 
 String contentHash (const juce::File&, const Job&); String contentHash (const juce::MemoryBlock&);
 /** Decodes any audio or video file to cached PCM at the project rate; the same content is decoded only once. */
 Media importMedia (const juce::File&, int rate, const Job&);
-/** What importMedia made of the same content earlier, if it is still there. The name of the file says what it was made from, so what a project says about it is not needed. */
-std::optional<Source> decoded (const Media&, int rate);
+/** What importMedia made of the same content earlier, if it is still there. What a project says about it is not needed: its name, and the list beside it, say what it was made from, and whether it is still as it was made. `damaged` is set when it is there but not right. */
+std::optional<Source> decoded (const Media&, int rate, const Job& = {}, bool* damaged = nullptr);
 /** Copies the audio stream out of a file without decoding it. */
 juce::File extractOriginal (const juce::File& from, const juce::File& folder, const Job&);
 /** True when the cache file of a source is still there. */

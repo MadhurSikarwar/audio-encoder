@@ -55,16 +55,16 @@ void Session::open (const File& f)
 /** Rebuilds whatever the cache no longer holds, then shows the project. */
 void Session::restore (Project p, const File& f, bool unsaved, const String& was, const File& copy)
 {
-    keepOwnCache (p); if (! mayOpen (p.exporting.cover, f)) p.exporting.cover.clear(); struct Result { Project project; juce::StringArray missing; };
+    keepOwnCache (p); if (! mayOpen (p.exporting.cover, f)) p.exporting.cover.clear(); struct Result { Project project; juce::StringArray missing, worn; /* damaged, but all there is */ };
     jobs.start ("Open " + p.name, [p, f] (const Job& job)
     {
-        Result r { p, {} }; auto& q = r.project; int n = 0; for (int pass = 0; pass < 2; ++pass) for (auto& [id, m] : q.media)
+        Result r { p, {}, {} }; auto& q = r.project; int n = 0; for (int pass = 0; pass < 2; ++pass) for (auto& [id, m] : q.media)
         {
             if ((m.kind == Media::Kind::stem) != (pass == 1)) continue; job.update ((double) n++ / (double) (q.media.size() + 1), "Loading " + m.name);
             // That a file is there says nothing about what is in it. Its name does, or the list beside it.
-            if (pass == 0) { if (const auto d = decoded (m, q.sampleRate)) { m.source = *d; continue; } if (m.hash.isEmpty() && present (m.source)) continue; } else if (const auto o = q.media.find (m.parentId); o != q.media.end() && present (o->second.source) ? stemFits (m, o->second, q.sampleRate) : present (m.source)) continue;
-            try { if (pass == 0) { if (! reachable (m.originalPath, f).existsAsFile() && f != File()) for (auto& nextTo : { f.getParentDirectory(), f.getSiblingFile (f.getFileNameWithoutExtension() + " media") }) if (const auto x = nextTo.getChildFile (File (m.originalPath).getFileName()); x.existsAsFile()) { m.originalPath = x.getFullPathName(); break; } const auto x = importMedia (reachable (m.originalPath, f), q.sampleRate, job); if (x.hash != m.hash) r.missing.add (m.name + " (the file has changed)"); m.source = x.source; m.hash = x.hash; } else if (const auto o = q.media.find (m.parentId); o != q.media.end()) for (auto& s : yosegi::separate (o->second.source, q.sampleRate, m.model, Device::automatic, 1, job).stems) if (s.name == m.stem) m.source = s.source; }
-            catch (const Cancelled&) { throw; } catch (const std::exception&) { r.missing.add (m.name); }
+            bool damaged = false; if (pass == 0) { if (const auto d = decoded (m, q.sampleRate, job, &damaged)) { m.source = *d; continue; } if (m.hash.isEmpty() && present (m.source)) continue; } else if (const auto o = q.media.find (m.parentId); o != q.media.end() && present (o->second.source) ? stemFits (m, o->second, q.sampleRate, job) : present (m.source)) continue;
+            try { if (pass == 0) { if (! reachable (m.originalPath, f).existsAsFile() && f != File()) for (auto& nextTo : { f.getParentDirectory(), f.getSiblingFile (f.getFileNameWithoutExtension() + " media") }) if (const auto x = nextTo.getChildFile (File (m.originalPath).getFileName()); x.existsAsFile()) { m.originalPath = x.getFullPathName(); break; } const auto x = importMedia (reachable (m.originalPath, f), q.sampleRate, job); if (x.hash != m.hash) r.missing.add (m.name + " (the file has changed)"); m.source = x.source; m.hash = x.hash; m.sha = x.sha; } else if (const auto o = q.media.find (m.parentId); o != q.media.end()) for (auto& s : yosegi::separate (o->second.source, q.sampleRate, m.model, Device::automatic, 1, job).stems) if (s.name == m.stem) m.source = s.source; }
+            catch (const Cancelled&) { throw; } catch (const std::exception&) { if (damaged && present (m.source)) r.worn.add (m.name); else r.missing.add (m.name); }
         }
         std::vector<String> ids; for (auto& t : q.tracks) ids.push_back (t->id);
         for (auto& id : owners (q)) { const auto lostRoom = [] (const Effect& e) { return e.impulse.frames > 0 && ! present (e.impulse); }; if (const auto& fx = *q.effectsOf (id); std::none_of (fx.begin(), fx.end(), lostRoom)) continue; for (auto& e : *q.editEffects (id)) if (lostRoom (e)) { try { e.impulse = importMedia (reachable (e.impulsePath, f), q.sampleRate, job).source; } catch (const Cancelled&) { throw; } catch (const std::exception&) { r.missing.add (File (e.impulsePath).getFileName()); } } }
@@ -73,6 +73,7 @@ void Session::restore (Project p, const File& f, bool unsaved, const String& was
     }, [this, f, unsaved, before = current, was, copy] (const Result& r)
     {
         auto show = [this, f, unsaved, r, was, copy] { replace (r.project, f, unsaved); onDisk = was; recovered = copy; if (copy != File()) ownCopies.insert (copy.getFullPathName()); if (f != File()) remember (f); if (! r.missing.isEmpty()) { const bool gone = ! missing().empty(); say ((gone ? "Could not find: " : "Changed since last time: ") + r.missing.joinIntoString (", ") + (gone ? ". Those clips stay silent until you show where the files are." : ""), gone, gone ? "Search a folder..." : "", [this] { if (openDialog) openDialog ("search", {}); }); }
+            if (! r.worn.isEmpty()) say ("The copies of these recordings in the cache are damaged, and the recordings are not where they were: " + r.worn.joinIntoString (", ") + ". What is left of them is played.", true, "Search a folder...", [this] { if (openDialog) openDialog ("search", {}); });
             if (const auto far = strangePlaces (r.project, f); ! far.isEmpty() && ! r.missing.isEmpty()) askForPlaces (far, [this, f] { if (f != File()) open (f); }); tellMissingPlugins(); };
         if (current == before) show(); else safely (show); // the old project was changed while this one loaded
     });
@@ -108,7 +109,7 @@ void Session::relink (const std::map<String, File>& found, bool lookAround)
     jobs.start ("Load found files", [found, lookAround, p = *current] (const Job& job)
     {
         Result r; auto files = found; if (lookAround && ! found.empty()) for (auto& [id, m] : p.media) if (m.kind != Media::Kind::stem && ! present (m.source) && ! files.contains (id)) if (const auto f = found.begin()->second.getSiblingFile (File (m.originalPath).getFileName()); f.existsAsFile()) files[id] = f;
-        int n = 0; for (auto& [id, f] : files) { job.update ((double) n++ / (double) files.size(), f.getFileName()); auto m = p.media.at (id); const auto x = importMedia (f, p.sampleRate, job); if (m.hash.isNotEmpty() && x.hash != m.hash) r.changed.add (m.name); m.source = x.source; m.info = x.info; m.hash = x.hash; m.originalPath = f.getFullPathName(); r.media[id] = m; }
+        int n = 0; for (auto& [id, f] : files) { job.update ((double) n++ / (double) files.size(), f.getFileName()); auto m = p.media.at (id); const auto x = importMedia (f, p.sampleRate, job); if (m.hash.isNotEmpty() && x.hash != m.hash) r.changed.add (m.name); m.source = x.source; m.info = x.info; m.hash = x.hash; m.sha = x.sha; m.originalPath = f.getFullPathName(); r.media[id] = m; }
         for (auto& [id, m] : p.media) if (m.kind == Media::Kind::stem && ! present (m.source) && r.media.contains (m.parentId)) { auto stem = m; for (auto& s : yosegi::separate (r.media[m.parentId].source, p.sampleRate, m.model, Device::automatic, 1, job).stems) if (s.name == m.stem) stem.source = s.source; stem.originalPath = r.media[m.parentId].originalPath; r.media[id] = stem; }
         for (auto& t : p.tracks) for (auto& c : t->clips) if (const auto m = r.media.find (c.mediaId); m != r.media.end()) { const Recipe how { c.speed, c.semitones, c.keepPitch, c.reversed, c.edits }; const auto s = renderRecipe (m->second.source, p.sampleRate, how, job); r.clips[c.id] = { how, s.first, s.second }; }
         return r;

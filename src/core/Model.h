@@ -28,7 +28,7 @@ struct MediaInfo { String codec, container; int sampleRate = 0, channels = 0, bi
 struct Media
 {
     enum class Kind { audio, video, stem, recording };
-    String id, name, originalPath, hash;
+    String id, name, originalPath, hash, sha; /* the SHA-256 of the file, once it has been imported by a version that knows it */
     Kind kind = Kind::audio;
     Source source;
     MediaInfo info;

@@ -33,8 +33,17 @@ private:
     JUCE_DECLARE_NON_COPYABLE (Process)
 };
 
+/** SHA-256, with the instructions that the processor has for it. */
+class Sha256
+{
+public:
+    Sha256(); ~Sha256(); void add (const void*, size_t); /** 64 digits. Nothing can be added after that. */ juce::String text();
+
+private:
+    void* hash = nullptr; JUCE_DECLARE_NON_COPYABLE (Sha256)
+};
 /** Keeps a file as it is: others may read it, and it may be replaced or renamed, but nobody can write into it. */
-struct FileGuard { explicit FileGuard (const juce::File&); ~FileGuard(); void* handle = nullptr; juce::uint32 error = 0; JUCE_DECLARE_NON_COPYABLE (FileGuard) };
+struct FileGuard { explicit FileGuard (const juce::File&, bool mayBeReplaced = true /* or renamed, or deleted */); ~FileGuard(); void* handle = nullptr; juce::uint32 error = 0; JUCE_DECLARE_NON_COPYABLE (FileGuard) };
 /** Held by whoever is saving a file, among all programs and computers that ask for it. */
 struct SaveLock { SaveLock (const juce::File& target, int ms); ~SaveLock(); void* handle = nullptr; juce::uint32 error = 0; JUCE_DECLARE_NON_COPYABLE (SaveLock) };
 
