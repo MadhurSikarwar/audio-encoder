@@ -104,8 +104,16 @@ struct Engine::NodePlan
 };
 struct Engine::Plan { std::vector<NodePlan> nodes; int output = 0; TempoMap tempo; };
 
+bool pluginState (const String& s, juce::MemoryBlock& m)
+{
+    // The text begins with the number of bytes, and JUCE makes room for as many as it says.
+    const auto size = s.upToFirstOccurrenceOf (".", false, false); if (size.isEmpty() || size.length() > 9 || ! size.containsOnly ("0123456789")) return false; const auto n = (int64) size.getIntValue(), letters = (int64) s.getNumBytesAsUTF8() - size.length() - 1;
+    return n <= 64 << 20 && letters >= (n * 8 + 5) / 6 && letters <= (n * 8 + 5) / 6 + 4 && m.fromBase64Encoding (s) && (int64) m.getSize() == n;
+}
+
 Engine::Engine (double r, PluginFactory* f) : loudness (r), sr (r), factory (f) {}
 Engine::~Engine() { delete pending.exchange (nullptr); delete current; collect(); }
+void Engine::retryPlugins() { const juce::ScopedLock sl (prefetchLock); std::erase_if (slots, [] (auto& s) { return s.second->type == FxType::plugin && ! s.second->proc; }); }
 void Engine::collect() { for (auto& r : retired) delete r.exchange (nullptr); }
 
 std::shared_ptr<DelayLine> Engine::delayFor (const String& key, int length, std::map<String, std::shared_ptr<DelayLine>>& keep)

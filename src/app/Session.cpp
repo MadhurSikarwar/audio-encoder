@@ -335,7 +335,7 @@ void Session::separate (const SeparateOptions& o)
 }
 
 /* ---------- notes ---------- */
-void Session::findPlugins() { jobs.start ("Find plugins", [&p = plugins] (const Job& j) { return p.scan (j); }, [this] (int n) { say (n ? "Found " + String (n) + " plugins" : "No VST3 plugins were found in the standard folder"); }); }
+void Session::findPlugins() { jobs.start ("Find plugins", [&p = plugins] (const Job& j) { return p.scan (j); }, [this] (int n) { audio.engine().retryPlugins(); audio.sync (*current); say (n ? "Found " + String (n) + " plugins" : "No VST3 plugins were found in the standard folder"); tellMissingPlugins(); notify (projectChange); }); }
 void Session::addInstrument (Effect e)
 {
     const bool hosted = e.type == FxType::plugin; const auto fx = e.id; auto name = hosted ? e.pluginName : e.type == FxType::synth ? String (spec (e.type).params[0].options[(size_t) juce::roundToInt (e.get ("sound"))]) : String (spec (e.type).label); auto t = makeTrack (name, (int) current->tracks.size(), Track::Kind::instrument); t.effects.push_back (std::move (e)); edit ([&] (Project& p) { p.add (t); }); selectTrack (t.id); selectClips ({});

@@ -70,3 +70,8 @@ TEST ("untrusted: a project does not reach into the network or other folders by 
     allowPlace ("C:\\music\\a.wav"); allowPlace ("\\\\studio\\takes\\b.wav"); allowPlace ("\\\\STUDIO\\takes\\c.wav"); CHECK (mayOpen (m.originalPath, here) && strangePlaces (p, here).isEmpty() && ! mayOpen ("\\\\studio\\other\\a.wav", here)); CHECK (Folders::home().getChildFile ("places.txt").loadFileAsString().trim() == "studio\\takes"); Folders::home().getChildFile ("places.txt").deleteFile(); keepOwnCache (p); CHECK (p.media["m"].source.path.isEmpty() && p.media["m"].source.frames == 1000);
     const auto in = Folders::cache ("pcm").getChildFile ("x.f32"); CHECK (ownCache ({ in.getFullPathName(), 1, 1 }) && ! ownCache ({ "C:\\Windows\\win.ini", 1, 1 }) && ! ownCache ({ Folders::home().getChildFile ("cache\\..\\prefs.json").getFullPathName(), 1, 1 }) && ! ownCache ({ "\\\\evil\\share\\x.f32", 1, 1 }) && ! ownCache ({ "", 1, 1 }));
 }
+TEST ("untrusted: the settings of a plugin say how much room they need")
+{
+    juce::MemoryBlock m; for (int n : { 1, 2, 3, 4, 5, 6, 7, 100, 4096, 100001 }) { juce::MemoryBlock a; for (int i = 0; i < n; ++i) { const auto b = (juce::uint8) (i * 37 + 11); a.append (&b, 1); } CHECK (pluginState (a.toBase64Encoding(), m) && m == a); }
+    for (auto* bad : { "", ".", "abc", "2000000000.A", "-1.A", "5", "5.", "5.A", "99999999999999.AAAA", "3.!!!!!!!!!!!!!!!!!!!!", "1 .A" }) that (! pluginState (bad, m), "damaged settings", bad, __LINE__); CHECK (! pluginState (String ((64 << 20) + 1) + ".A", m));
+}

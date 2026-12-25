@@ -64,11 +64,15 @@ void Session::restore (Project p, const File& f, bool unsaved)
     }, [this, f, unsaved, was = current] (const Result& r)
     {
         auto show = [this, f, unsaved, r] { replace (r.project, f, unsaved); if (f != File()) remember (f); if (! r.missing.isEmpty()) { const bool gone = ! missing().empty(); say ((gone ? "Could not find: " : "Changed since last time: ") + r.missing.joinIntoString (", ") + (gone ? ". Those clips stay silent until you show where the files are." : ""), gone, gone ? "Search a folder..." : "", [this] { if (openDialog) openDialog ("search", {}); }); }
-            if (const auto far = strangePlaces (r.project, f); ! far.isEmpty() && ! r.missing.isEmpty()) askForPlaces (far, [this, f] { if (f != File()) open (f); }); };
+            if (const auto far = strangePlaces (r.project, f); ! far.isEmpty() && ! r.missing.isEmpty()) askForPlaces (far, [this, f] { if (f != File()) open (f); }); tellMissingPlugins(); };
         if (current == was) show(); else safely (show); // the old project was changed while this one loaded
     });
 }
 
+void Session::tellMissingPlugins()
+{
+    const auto off = plugins.missing (*current, audio.engine()); if (off.isEmpty()) return; say (off.size() == 1 ? plugins.lastError + ". It is left out, and its settings are kept." : "These plugins are left out, because they are not on this computer or could not be started: " + off.joinIntoString (", ") + ". Their settings are kept.", true, "Find plugins", [this] { findPlugins(); });
+}
 /** Another computer learns who you are as soon as it is asked for a file, so a project alone is no reason to ask it. */
 void Session::askForPlaces (const juce::StringArray& far, std::function<void()> then) { say ("This project uses files on " + far.joinIntoString (", ") + ". Yosegi looks there only when you allow it.", true, "Allow", [far, then] { for (auto& p : far) allowPlace (p); then(); }); }
 

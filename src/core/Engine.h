@@ -5,10 +5,14 @@
 
 namespace yosegi
 {
+/** Reads the settings of a plugin from a project. False when they are damaged or take more than 64 MB, before any room is made for them. */
+bool pluginState (const String& base64, juce::MemoryBlock&);
+
 /** Creates hosted plugins. Called on the message thread only. */
 struct PluginFactory
 {
     virtual ~PluginFactory() = default;
+    /** Null when it cannot be made. The effect then lets the sound through as it is. */
     virtual std::unique_ptr<Processor> create (const Effect&, double sr) = 0;
 };
 
@@ -44,6 +48,8 @@ public:
     /** Renders this strip instead of the master, even if it is muted. Set before setProject. */
     void setTarget (const String& id) { target = id; }
     void setProject (const Project&);
+    /** Lets the next setProject try again to make the plugins that could not be made. */
+    void retryPlugins();
     /** Delay in samples between timeline position and output. */
     int latency() const { return totalLatency; }
 
