@@ -36,7 +36,8 @@ void Audio::setKeyboardTrack (const String& id, bool listens) { keyboardTrack = 
 void Audio::note (int pitch, int velocity) { auto m = velocity > 0 ? juce::MidiMessage::noteOn (1, pitch, (juce::uint8) velocity) : juce::MidiMessage::noteOff (1, pitch); m.setTimeStamp (juce::Time::getMillisecondCounterHiRes() * 0.001); keys.addMessageToQueue (m); }
 Audio::Performance Audio::takePerformance() { Performance p; { const juce::ScopedLock sl (devices.getAudioCallbackLock()); p = performance; performance.messages.clear(); } return p; }
 
-void Audio::preview (const Source& s) { auto f = PcmFile::open (s); if (! f) return; play->stop(); const juce::ScopedLock sl (devices.getAudioCallbackLock()); previewFile = f; previewPos = 0; previewOn = true; }
+void Audio::preview (const Source& s, int64 from, int64 to) { auto f = PcmFile::open (s); if (! f) return; play->stop(); const juce::ScopedLock sl (devices.getAudioCallbackLock()); previewFile = f; previewEnd = to < 0 ? f->frames : std::min (to, f->frames); previewPos = previewFrom = std::clamp<int64> (from, 0, previewEnd); previewOn = true; }
+void Audio::forgetPreview() { const juce::ScopedLock sl (devices.getAudioCallbackLock()); previewOn = false; previewFile.reset(); }
 
 bool Audio::startRecording (const Project& p, const juce::File& folder)
 {
@@ -113,7 +114,7 @@ void Audio::render (float* L, float* R, int n, Engine::Input in)
     else referenceMix.cur = 0;
     if (mono) for (int i = 0; i < n; ++i) L[i] = R[i] = (L[i] + R[i]) * 0.5f;
     stereo.add (L, R, n, projectRate);
-    if (previewOn && previewFile) { float a[256], b[256]; for (int i = 0; i < n; i += 256) { const int m = std::min (256, n - i); previewFile->read (previewPos, m, a, b); for (int k = 0; k < m; ++k) { L[i + k] += a[k]; R[i + k] += b[k]; } previewPos += m; } if (previewPos >= previewFile->frames) previewOn = false; }
+    if (previewOn && previewFile) { float a[256], b[256]; for (int i = 0; i < n; i += 256) { const int m = std::min (256, n - i); const int64 now = previewPos; previewFile->read (now, m, a, b); for (int k = 0; k < m; ++k) { /* a stretch begins and ends softly, so that it adds no clicks of its own */ float g = 1; if (previewFrom > 0) g = std::min (g, (float) (now + k - previewFrom) / 240); if (previewEnd < previewFile->frames) g = std::min (g, std::max (0.f, (float) (previewEnd - now - k) / 240)); L[i + k] += a[k] * g; R[i + k] += b[k] * g; } previewPos = now + m; } if (previewPos >= previewEnd) previewOn = false; }
     if (metronome && rolling && ! tempo->empty())
     {
         // Clicks fall on the lines of the grid that start in this block, or in the few milliseconds before it.

@@ -60,7 +60,7 @@ public:
     /** What was played during the last recording, by timeline position. */
     struct Performance { std::vector<TimedMessage> messages; int64 start = 0, end = 0; }; Performance takePerformance();
 
-    void preview (const Source&); void stopPreview() { previewOn = false; } bool previewing() const { return previewOn; }
+    /** Plays a recording on its own, or a stretch of it. */ void preview (const Source&, int64 from = 0, int64 to = -1); void stopPreview() { previewOn = false; } /** Lets go of the file as well, so that it can be deleted. */ void forgetPreview(); bool previewing() const { return previewOn; } int64 previewFrame() const { return previewPos; }
     std::atomic<bool> metronome { false }, mono { false };
     /** Plays this in place of the mix, at the same timeline position, while `on`. */
     void setReference (const Source*, double gainDb, bool on); StereoMeter stereo; Tap referenceTap;
@@ -77,7 +77,7 @@ private:
     struct Writer { Take take; int input; bool stereo; std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> out; Tape tape; };
     Plugins& plugins; std::unique_ptr<Engine> eng; std::unique_ptr<Player> play; std::mutex prefetchLock; double projectRate = 48000; std::atomic<double> deviceRate { 48000 }; juce::TimeSliceThread disk { "Yosegi recording" };
     std::vector<Writer> writers; std::atomic<bool> rec { false }; std::atomic<int64> recStart { 0 }; std::atomic<bool> recKnown { false }; std::atomic<int64> dropped { 0 }; std::array<std::atomic<float>, 32> inputPeaks {};
-    std::shared_ptr<const PcmFile> previewFile, reference; std::atomic<double> referenceGain { 1 }; std::atomic<bool> referenceOn { false }; Smooth referenceMix { 0 }; std::atomic<bool> previewOn { false }; int64 previewPos = 0; std::shared_ptr<const TempoMap> tempo = std::make_shared<TempoMap>(); /* swapped under the callback lock */ double clickPhase = 1, clickHz = 1000; std::atomic<int64> counting { 0 }; std::atomic<double> countBeat { 24000 }; std::atomic<int> countBar { 4 }; void click (float* L, float* R);
+    std::shared_ptr<const PcmFile> previewFile, reference; std::atomic<double> referenceGain { 1 }; std::atomic<bool> referenceOn { false }; Smooth referenceMix { 0 }; std::atomic<bool> previewOn { false }; std::atomic<int64> previewPos { 0 }; int64 previewFrom = 0, previewEnd = 0; std::shared_ptr<const TempoMap> tempo = std::make_shared<TempoMap>(); /* swapped under the callback lock */ double clickPhase = 1, clickHz = 1000; std::atomic<int64> counting { 0 }; std::atomic<double> countBeat { 24000 }; std::atomic<int> countBar { 4 }; void click (float* L, float* R);
     juce::MidiMessageCollector keys; juce::MidiBuffer arriving; std::array<MidiMessage, 256> live {}; int liveCount = 0; Performance performance; std::atomic<bool> recNotes { false }; String keyboardTrack; bool anyMonitor = false, keyboardListens = false; void updateMonitoring() { play->monitoring = anyMonitor || keyboardListens; }
     juce::WindowedSincInterpolator resample[2]; std::vector<float> feed[2]; int fed = 0;
     std::array<juce::WindowedSincInterpolator, 32> bring; juce::AudioBuffer<float> mic, heardMic; int held = -1; const float* const* hearInput (const float* const* in, int channels, int n, int want); // the input at the rate of the project, for monitoring
