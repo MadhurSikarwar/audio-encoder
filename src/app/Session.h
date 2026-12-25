@@ -17,8 +17,8 @@ enum Change : int { projectChange = 1, selectionChange = 2, viewChange = 4, spec
 
 struct View { double start = 0, fpp = 1200; };
 struct Range { int64 start = 0, end = 0; };
-struct Region { int64 start = 0, end = 0; double low = 0, high = 0; };
-struct SpectroSettings { enum Mode { clip, track, master, live } mode = clip; int fft = 2048, overlap = 4; Window window = Window::hann; bool log = true; double min = -90, max = -10, low = 30, high = 20000; int channel = 0; };
+struct Region { int64 start = 0, end = 0; double low = 0, high = 0; std::vector<Dab> path; /* painted with the brush, in frames of the timeline. Empty for a box */ void paint (const Dab&); };
+struct SpectroSettings { enum Mode { clip, track, master, live } mode = clip; int fft = 2048, overlap = 4; Window window = Window::hann; bool log = true; double min = -90, max = -10, low = 30, high = 20000; int channel = 0; bool brush = false; /* paints a region instead of drawing a box */ double size = 14; /* radius of the brush in pixels */ };
 struct Notice { int id; String text; bool error; String action; std::function<void()> run; juce::uint32 until; };
 
 struct ExportScope { enum Kind { mix, range, tracks, media } kind = mix; std::vector<String> ids; };
@@ -78,7 +78,7 @@ public:
 
     /* ---------- clips ---------- */
     void editClip (const String& id, const std::function<void (Clip&)>&, const String& key = {}); void split (int64 frame, const String& only = {}); void deleteSelection(); void clearRange(); void rippleDelete(); /** Edits of the selected stretch of sound. */ void fadeSelected (bool in); void volumeSelected (double db, const String& key = {}); void normaliseSelected (double peakDb); void reverseSelected(); void isolateSelected(); void pasteClips (bool makeRoom); void insertSilence(); void nudge (int64 frames); void cropToRange(); void useTake (const String& clipId, int index); void stepTake (int by); void keepTake (const String& clipId); void duplicateClips(); void copyClips(); static void trim (Clip&, int64 from, int64 to);
-    void changeRecipe (const String& clipId, const std::function<void (Recipe&)>&, bool keepEnd = false); void applyRegion (double gainDb); void matchLoudness (const String& clipId, double lufs); void findBeats (const String& clipId, bool follow = false); void align (const String& clipId, const String& referenceId); void separate (const SeparateOptions&);
+    void changeRecipe (const String& clipId, const std::function<void (Recipe&)>&, bool keepEnd = false); void applyRegion (double gainDb, bool heal = false); void matchLoudness (const String& clipId, double lufs); void findBeats (const String& clipId, bool follow = false); void align (const String& clipId, const String& referenceId); void separate (const SeparateOptions&);
 
     /* ---------- notes ---------- */
     void findPlugins(); /** A new track with an instrument. */ void addInstrument (Effect); /** An empty clip of four bars, or as much as fits. */ void addMidiClip (const String& trackId, int64 at); void importMidi (const juce::File&); void exportMidi (const juce::File&);

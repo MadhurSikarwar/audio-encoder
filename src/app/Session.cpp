@@ -269,14 +269,18 @@ void Session::changeRecipe (const String& id, const std::function<void (Recipe&)
         });
     }, Jobs::light, [this, id, r] (const String& e) { if (auto w = wanted.find (id); w != wanted.end() && w->second == r) wanted.erase (w); if (e.isNotEmpty()) say (e, true); });
 }
-void Session::applyRegion (double gain)
+void Region::paint (const Dab& d)
+{
+    const auto a = d.frame - (int64) d.reach, b = d.frame + (int64) d.reach; const double lo = d.hz * std::exp2 (-d.octaves), hi = d.hz * std::exp2 (d.octaves); if (path.empty()) *this = { a, b, lo, hi, {} }; else { start = std::min (start, a); end = std::max (end, b); low = std::min (low, lo); high = std::max (high, hi); } path.push_back (d);
+}
+void Session::applyRegion (double gain, bool heal)
 {
     if (! region) return; const auto r = *region; std::vector<const Clip*> hit; if (spectro.mode == SpectroSettings::clip) { if (auto* c = selectedClip()) hit = { c }; } else if (auto* t = selectedTrack()) for (auto& c : t->clips) hit.push_back (&c); std::erase_if (hit, [&] (auto* c) { return c->start >= r.end || c->end() <= r.start; });
     if (hit.empty()) { say ("The region does not cover any audio"); return; } std::vector<Clip> copy; for (auto* c : hit) copy.push_back (*c);
     for (auto& c : copy)
     {
         const auto m = current->media.find (c.mediaId); if (m == current->media.end()) continue; const auto n = m->second.source.frames; const double a = toMedia (c, n, (double) std::max (r.start, c.start)), b = toMedia (c, n, (double) std::min (r.end, c.end())), k = pitchFactor (c);
-        changeRecipe (c.id, [&] (Recipe& x) { x.edits.push_back ({ newId(), (int64) std::min (a, b), (int64) std::max (a, b), r.low / k, r.high / k, gain, juce::jlimit (512, 8192, spectro.fft) }); });
+        changeRecipe (c.id, [&] (Recipe& x) { x.edits.push_back ({ newId(), (int64) std::min (a, b), (int64) std::max (a, b), r.low / k, r.high / k, heal ? 0 : gain, juce::jlimit (512, 8192, spectro.fft), {}, heal }); for (auto d : r.path) { d.frame = (int64) toMedia (c, n, (double) d.frame); d.hz /= k; d.reach *= c.speed; x.edits.back().path.push_back (d); } });
     }
     setRegion ({});
 }
