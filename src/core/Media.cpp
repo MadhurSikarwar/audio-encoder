@@ -10,6 +10,15 @@ juce::File Folders::home()
     static const auto f = [] { const auto env = juce::SystemStats::getEnvironmentVariable ("YOSEGI_HOME", {}); auto d = env.isNotEmpty() ? juce::File (env) : juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile (".yosegi"); d.createDirectory(); return d; }(); return f;
 }
 
+bool writeSafely (const juce::File& target, const String& text, const juce::File& backup, int tries)
+{
+    const auto part = target.getSiblingFile (target.getFileName() + ".part"); part.deleteFile(); const auto size = text.getNumBytesAsUTF8();
+    { juce::FileOutputStream o (part); bool ok = o.openedOk() && o.write (text.toRawUTF8(), size); o.flush(); if (! ok || o.getStatus().failed()) { part.deleteFile(); return false; } }
+    if (part.getSize() != (int64) size) { part.deleteFile(); return false; } if (backup != juce::File() && target.existsAsFile()) target.copyFileTo (backup);
+    // Virus scanners and cloud folders can hold a file for a moment.
+    for (int i = 0; i < tries; ++i) { if (i > 0) juce::Thread::sleep (100); if (part.replaceFileIn (target)) return true; } part.deleteFile(); return false;
+}
+
 String toolPath (const String& name)
 {
     const auto exe = name + (juce::SystemStats::getOperatingSystemType() & juce::SystemStats::Windows ? ".exe" : ""), beside = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getSiblingFile (exe).getFullPathName();

@@ -18,6 +18,9 @@ struct Folders
     static juce::File cache (const char* kind) { auto f = home().getChildFile ("cache").getChildFile (kind); f.createDirectory(); return f; }
 };
 
+/** Writes a file so that the old one stays whole until the new one is complete and on the disk. The version before can be kept in `backup`. */
+bool writeSafely (const juce::File& target, const String& text, const juce::File& backup = {}, int tries = 5);
+
 /** Finds ffmpeg or ffprobe next to the app, then on PATH. */
 String toolPath (const String& name);
 /** Runs a program without a window and returns its output. Throws with the program's own message on failure. */
