@@ -1,5 +1,5 @@
 """Splits a song into stems with Demucs. Yosegi starts this as a background program; there is no server and no network use
-besides the first download of a model.
+besides the first download of a model, which comes from huggingface.co.
 
 Usage: separate.py INPUT.f32 CHANNELS RATE MODEL DEVICE PASSES OUT_FOLDER
 Prints progress as lines of @{json}. Audio is interleaved float32.
@@ -14,6 +14,9 @@ import json
 import os
 import shutil
 import sys
+import time
+import urllib.request
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
@@ -21,19 +24,20 @@ import numpy as np
 CHUNK = min(1 << 24, max(1 << 12, int(os.environ.get("YOSEGI_CHUNK_FRAMES") or 1 << 18)))
 RATE = 44100
 STEMS = ["drums", "bass", "other", "vocals"]
-# The models are pickles, which can run programs when they are opened. So only these are, to the last bit.
+# Where the models come from: the revision, and which part of a song each file is for. A file is used only if it is this one to the last bit.
+HUB = "https://huggingface.co/adefossez/{0}/resolve/{1}/{2}.safetensors"
 MODELS = {
-    "htdemucs": (STEMS, ["955717e8"]),
-    "htdemucs_ft": (STEMS, ["f7e0c4bc", "d12395a8", "92cfc3b6", "04573f0d"]),
-    "htdemucs_6s": (STEMS + ["guitar", "piano"], ["5c90dfd2"]),
+    "htdemucs": (STEMS, "HTDemucs", "cbc8a9b1a87023b7fd74e7b3412e6321c0eab003", ["955717e8"]),
+    "htdemucs_ft": (STEMS, "HTDemucs-ft", "d74ac89c3a1e874fc78f152555cf4d8533f06cd4", ["f7e0c4bc", "d12395a8", "92cfc3b6", "04573f0d"]),
+    "htdemucs_6s": (STEMS + ["guitar", "piano"], "HTDemucs-6s", "3c5ee475be622df764938de97e4281a7b07ffa58", ["5c90dfd2"]),
 }
 WEIGHTS = {
-    "04573f0d": "f3cf25b222c4eed7cd49dd8b2c9597d50c18bd154090f7b919cfa5f93cf22c49",
-    "5c90dfd2": "34c22ccb381c6f9fdbf324f04e1e2fe21aaaf293f5ded163a162697ff9a02ddd",
-    "92cfc3b6": "ef3bcb9c8b40d14ae5d51b6db2587339cc12c6b77c0be151ce6d69002e087bf2",
-    "955717e8": "8726e21a993978c7ba086d3872e7608d7d5bfca646ca4aca459ffda844faa8b4",
-    "d12395a8": "e57c48e6b0e38af4f7118d7bd08c49f0a0c0edf7d09143bdd902ea0d237303e6",
-    "f7e0c4bc": "ba3fe64ae8ef66ac9a4857222ce48efbdc5eb3ad375cb79dd13debee5aaa4066",
+    "955717e8": "d9fa14133cfcc034a6758923bb3a8ca9f8dfd0b582134643bbf83f72c17576dd",
+    "f7e0c4bc": "2c85ab3c62dd6edd8e0b965e38b16fd1cdde357cc25de6b6bc9ce7c83f60925f",
+    "d12395a8": "5b01a97567ae9a3178a6236fb520251045c03eb8834bc8c24a4eec11d6c8fb56",
+    "92cfc3b6": "a241863551f30d01c42bd7b97da40839922ead3acb0f1fcab25682f55b4eeb59",
+    "04573f0d": "68854b0d7c2b3274723b5761f6fd9f5aec5f1bcd3f0de7c1669546fdb7871b7c",
+    "5c90dfd2": "d2a1745f0744721f6b8ca5bf469b67c651ea5ed1b52998cab033b2158609d411",
 }
 
 
@@ -53,6 +57,73 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def model_folder() -> Path:
+    """In the folder that the app keeps everything in."""
+    d = Path(os.environ.get("YOSEGI_HOME") or Path.home() / ".yosegi") / "models"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def fetch(url: str, to: Path, digest: str, tell=lambda done, size: None) -> None:
+    """Downloads a file, going on where an earlier try was broken off. It gets its name only if it is the right one."""
+    part = to.with_suffix(".part")
+    for attempt in range(5):
+        have = part.stat().st_size if part.exists() else 0
+        try:
+            q = urllib.request.Request(url, headers={"User-Agent": "model-download", "Range": f"bytes={have}-"})
+            with urllib.request.urlopen(q, timeout=60) as r, open(part, "ab" if r.status == 206 else "wb") as f:
+                at = have if r.status == 206 else 0
+                size = at + int(r.headers.get("Content-Length") or 0)
+                if size > 1 << 30:
+                    raise SystemExit("The model is larger than it can be")
+                while block := r.read(1 << 18):
+                    f.write(block)
+                    at += len(block)
+                    tell(at, size)
+                if at < size:  # a connection that breaks looks like an end
+                    raise ConnectionError("the connection broke off")
+        except (OSError, TimeoutError) as e:
+            if getattr(e, "code", 0) == 416 or attempt == 4:  # there is nothing left to get, or no answer
+                if getattr(e, "code", 0) != 416:
+                    raise SystemExit(f"The model could not be downloaded ({getattr(e, 'reason', e)}). Check the connection, then try again") from None
+            else:
+                time.sleep(1 + attempt)
+                continue
+        if sha256(part) == digest:
+            os.replace(part, to)
+            return
+        part.unlink()  # somebody changed it on the way, or two halves of different files
+    raise SystemExit("What was downloaded is not the model that was expected")
+
+
+def read_tensors(path: Path) -> tuple[dict, dict]:
+    """Reads a safetensors file: the length of a header, the header as JSON, and numbers. Nothing in it can run."""
+    kinds = {"F64": "<f8", "F32": "<f4", "F16": "<f2", "I64": "<i8", "I32": "<i4", "BOOL": "?"}
+    with open(path, "rb") as f:
+        n = int.from_bytes(f.read(8), "little")
+        if not 2 <= n <= 1 << 26:
+            raise ValueError("no header")
+        header = json.loads(f.read(n))
+    about = header.pop("__metadata__", {})
+    size = path.stat().st_size - 8 - n
+    out = {}
+    for name, t in header.items():
+        a, b = t["data_offsets"]
+        kind = np.dtype(kinds[t["dtype"]])
+        count = int(np.prod(t["shape"], dtype=np.int64))
+        if not 0 <= a <= b <= size or b - a != count * kind.itemsize:
+            raise ValueError("a part of it lies outside")
+        out[name] = np.fromfile(path, dtype=kind, count=count, offset=8 + n + a).reshape(t["shape"])
+    return out, about
+
+
+def arguments(v):
+    """What a model is made with. Fractions have no place in JSON, so they are written as two numbers."""
+    if isinstance(v, dict):
+        return Fraction(v["numerator"], v["denominator"]) if v.get("_type") == "fraction" else {k: arguments(x) for k, x in v.items()}
+    return [arguments(x) for x in v] if isinstance(v, list) else v
+
+
 class Demucs:
     """The network. Everything that knows about PyTorch is in here."""
 
@@ -61,33 +132,35 @@ class Demucs:
 
         self.torch = torch
         self.model = model
-        folder = Path(torch.hub.get_dir()) / "checkpoints"
-        for f in self.files(folder):
-            if f.exists():
-                self.check(f)
+        self.names, repo, revision, files = MODELS[model]
+        self.files = []
+        for k, sig in enumerate(files):
+            f = model_folder() / f"{sig}.safetensors"
+            if not f.exists() or sha256(f) != WEIGHTS[sig]:
+                f.unlink(missing_ok=True)
+                what = "Downloading the model" + (f", part {k + 1} of {len(files)}" if len(files) > 1 else "")
+                fetch(HUB.format(repo, revision, sig), f, WEIGHTS[sig], lambda a, b, what=what: say(progress=0.02, message=f"{what} ({a >> 20} of {b >> 20} MB)"))
+            self.files.append(f)
         self.load()
-        for f in self.files(folder):
-            self.check(f)
-        self.fingerprint = hashlib.sha256("".join(WEIGHTS[s] for s in MODELS[model][1]).encode()).hexdigest()
-
-    def files(self, folder: Path):
-        return [folder / f"{s}-{WEIGHTS[s][:8]}.th" for s in MODELS[self.model][1]]
-
-    @staticmethod
-    def check(f: Path) -> None:
-        if sha256(f) != WEIGHTS[f.name[:8]]:
-            raise SystemExit(f"The downloaded model is damaged. Delete {f} and try again")
+        self.fingerprint = hashlib.sha256("".join(WEIGHTS[s] for s in files).encode()).hexdigest()
 
     def load(self) -> None:
-        from demucs.pretrained import get_model
+        from demucs.htdemucs import HTDemucs
 
-        bag = get_model(self.model)
-        self.parts = list(getattr(bag, "models", [bag]))
-        self.names = list(bag.sources)
-        w = np.array(getattr(bag, "weights", None) or [[1.0] * len(self.names)] * len(self.parts), dtype=np.float64)
-        self.weights = w / w.sum(0, keepdims=True)
+        self.parts = []
+        for f in self.files:
+            tensors, about = read_tensors(f)
+            if about.get("klass") != "demucs.htdemucs.HTDemucs":
+                raise SystemExit("This is another kind of model")
+            m = HTDemucs(*arguments(json.loads(about["args"])), **arguments(json.loads(about["kwargs"])))
+            m.load_state_dict({k: self.torch.from_numpy(v) for k, v in tensors.items()})
+            if list(m.sources) != self.names or m.samplerate != RATE:
+                raise SystemExit("This model makes other stems")
+            self.parts.append(m.float().eval())
+        # Where there are several, each was trained for one stem.
+        self.weights = np.eye(len(self.names)) if len(self.parts) > 1 else np.ones((1, len(self.names)))
         # The transformer expects exactly its training length.
-        self.segment = int(round(float(self.parts[0].segment) * bag.samplerate))
+        self.segment = int(round(float(self.parts[0].segment) * RATE))
 
     def usable(self) -> bool:
         return self.torch.cuda.is_available()

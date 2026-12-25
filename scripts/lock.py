@@ -3,33 +3,40 @@ of everything that Yosegi is made of and uses (docs/sbom.cdx.json, CycloneDX).
 
 Usage: python scripts/lock.py [--check]
 Reads only the listings of pypi.org and download.pytorch.org. To move to other versions, change PACKAGES, run this, install
-with helper/setup.ps1, and separate a song. With --check nothing is written, and the lists are compared with known problems
-from osv.dev.
+with helper/setup.ps1, and separate a song. With --check nothing is written. The versions are compared
+with the known problems on osv.dev, and it ends with 1 if there are any.
 """
 import json
 import re
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
 PYTHONS = ("cp311", "cp312", "cp313")
-TORCH = {"torch": "2.6.0", "torchaudio": "2.6.0"}
-INDEX = {"cpu": "https://download.pytorch.org/whl/cpu", "cu124": "https://download.pytorch.org/whl/cu124"}
+TORCH = {"torch": "2.14.1"}
+INDEX = {"cpu": "https://download.pytorch.org/whl/cpu", "cu126": "https://download.pytorch.org/whl/cu126"}
+# Demucs itself asks for more, to read and write files, to show progress and to download models. The helper does that on its own, so they are left out.
 PACKAGES = {
-    "antlr4-python3-runtime": "4.9.3", "cloudpickle": "3.1.2", "colorama": "0.4.6", "demucs": "4.0.1", "dora-search": "0.1.12",
-    "einops": "0.8.2", "filelock": "3.29.0", "fsspec": "2026.4.0", "jinja2": "3.1.6", "julius": "0.2.8", "lameenc": "1.8.2",
-    "markupsafe": "3.0.3", "mpmath": "1.3.0", "networkx": "3.3", "numpy": "2.4.2", "omegaconf": "2.3.1", "openunmix": "1.3.0",
-    "packaging": "26.0", "pyyaml": "6.0.3", "retrying": "1.4.2", "setuptools": "81.0.0", "soxr": "1.1.0", "submitit": "1.5.4",
-    "sympy": "1.13.1", "tqdm": "4.67.3", "treetable": "0.2.6", "typing-extensions": "4.15.0", "wheel": "0.46.3",
+    "demucs": "4.1.0", "einops": "0.8.2", "julius": "0.2.8", "numpy": "2.4.2", "soxr": "1.2.0",
+    "filelock": "4.7.0", "fsspec": "2026.9.0", "jinja2": "3.1.6", "markupsafe": "3.0.4", "mpmath": "1.3.0", "networkx": "3.6.1", "setuptools": "84.2.1",
+    "sympy": "1.14.0", "typing-extensions": "4.16.0",
 }
-FIRST = ("setuptools", "wheel", "packaging")  # what builds the few packages that come as source
+EXPLAINED: set[str] = set()  # advisories that do not matter here. Each has its reason in docs/HARDENING.md
 HELPER = Path(__file__).resolve().parents[1] / "helper"
 
 
 def get(url: str, data: bytes | None = None) -> str:
     q = urllib.request.Request(url, data=data, headers={"User-Agent": "lock-script", "Content-Type": "application/json"})
-    with urllib.request.urlopen(q, timeout=60) as r:
-        return r.read().decode()
+    for attempt in range(6):
+        try:
+            with urllib.request.urlopen(q, timeout=60) as r:
+                return r.read().decode()
+        except OSError as e:
+            if getattr(e, "code", 500) < 500 or attempt == 5:
+                raise
+            time.sleep(1 + attempt)
+    raise AssertionError
 
 
 def fits(name: str) -> bool:
@@ -45,10 +52,10 @@ def fits(name: str) -> bool:
 
 
 def from_pypi(name: str, version: str) -> list[str]:
-    files = json.loads(get(f"https://pypi.org/pypi/{name}/{version}/json"))["urls"]
-    good = [f for f in files if fits(f["filename"])] or [f for f in files if f["packagetype"] == "sdist"]
+    """Wheels only. A package that comes as source would run its own program while it is installed."""
+    good = [f for f in json.loads(get(f"https://pypi.org/pypi/{name}/{version}/json"))["urls"] if fits(f["filename"]) and not f.get("yanked")]
     if not good:
-        raise SystemExit(f"No file of {name} {version} fits")
+        raise SystemExit(f"No wheel of {name} {version} fits")
     return sorted(f["digests"]["sha256"] for f in good)
 
 
@@ -93,16 +100,17 @@ def main() -> None:
         for name, version in {**PACKAGES, **TORCH}.items():
             r = json.loads(get("https://api.osv.dev/v1/query", json.dumps({"version": version, "package": {"name": name, "ecosystem": "PyPI"}}).encode()))
             for v in r.get("vulns", []):
+                if v["id"] in EXPLAINED:
+                    continue
                 bad += 1
                 fixed = sorted({e["fixed"] for a in v.get("affected", []) for g in a.get("ranges", []) for e in g.get("events", []) if "fixed" in e})
                 print(f"{name} {version}: {v['id']} {', '.join(v.get('aliases', []))} {v.get('summary', '')} (fixed in {', '.join(fixed) or 'none'})")
-        print(f"{bad} known problems")
-        return
+        print(f"{bad} known problems that docs/HARDENING.md does not explain")
+        raise SystemExit(1 if bad else 0)
     head = "# Made by scripts/lock.py. Every file is checked against its SHA-256 before it is installed.\n"
     digests = {n: from_pypi(n, v) for n, v in PACKAGES.items()}
     pypi = {n: entry(n, v, digests[n]) for n, v in PACKAGES.items()}
-    (HELPER / "requirements-build.txt").write_text(head + "".join(pypi[n] for n in FIRST), newline="\n")
-    (HELPER / "requirements.txt").write_text(head + "".join(t for n, t in pypi.items() if n not in FIRST), newline="\n")
+    (HELPER / "requirements.txt").write_text(head + "".join(pypi.values()), newline="\n")
     for kind in INDEX:
         text = ""
         for n, v in TORCH.items():
