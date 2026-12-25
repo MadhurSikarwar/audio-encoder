@@ -4,7 +4,7 @@ namespace yosegi
 {
 String newId() { return juce::Uuid().toString().substring (0, 16); }
 
-Project::Project() { Track m; m.id = "master"; m.name = "Master"; m.kind = Track::Kind::master; master = std::make_shared<const Track> (std::move (m)); }
+Project::Project() { Track m; m.id = "master"; m.name = "Master"; m.kind = Track::Kind::master; master = std::make_shared<Track> (std::move (m)); }
 
 int Project::indexOf (const String& trackId) const { for (size_t i = 0; i < tracks.size(); ++i) if (tracks[i]->id == trackId) return (int) i; return -1; }
 

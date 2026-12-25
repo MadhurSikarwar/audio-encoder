@@ -153,7 +153,7 @@ Project projectFrom (const var& v)
     Project p; p.id = v["id"].toString(); p.name = v["name"].toString(); p.sampleRate = juce::jlimit (8000, 384000, (int) num (v, "sampleRate", 48000));
     if (auto* a = v["media"].getArray()) for (auto& m : *a) { auto x = media (m); p.media[x.id] = x; }
     if (auto* a = v["tracks"].getArray()) for (auto& t : *a) p.add (track (t));
-    { auto m = track (v["master"]); m.id = "master"; m.name = "Master"; m.kind = Track::Kind::master; p.master = std::make_shared<const Track> (std::move (m)); }
+    { auto m = track (v["master"]); m.id = "master"; m.name = "Master"; m.kind = Track::Kind::master; p.master = std::make_shared<Track> (std::move (m)); }
     // Routing must stay a tree toward the master, whatever the file says.
     for (auto id : [&] { std::vector<String> ids; for (auto& t : p.tracks) ids.push_back (t->id); return ids; }())
     {
