@@ -47,6 +47,11 @@ void changeVolume (Project&, const Selection&, double db, int sampleRate);
 /** Highest level in a selection as it is played, before track effects. */
 double peakOf (const Project&, const Selection&);
 
+/** Keeps only these stretches of a clip, given in timeline frames. Returns the pieces. */
+std::vector<String> keepOnly (Project&, const String& clipId, const std::vector<std::pair<int64, int64>>&);
+/** Splits a clip at several places. Returns the pieces. */
+std::vector<String> splitAt (Project&, const String& clipId, std::vector<int64>);
+
 /** Pieces of clips, with starts counted from the beginning of what was copied. */
 struct Copied { struct Piece { String track; Clip clip; }; std::vector<Piece> pieces; int64 length = 0; bool empty() const { return pieces.empty(); } };
 Copied copySelection (const Project&, const Selection&);

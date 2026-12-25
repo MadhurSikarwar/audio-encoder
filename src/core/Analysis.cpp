@@ -1,6 +1,7 @@
 #include "Analysis.h"
 #include "Dsp.h"
 #include "Spectral.h"
+#include <array>
 #include <numeric>
 
 namespace yosegi
@@ -75,5 +76,41 @@ Beats findBeats (const Span& s, int rate, const Job& job)
     double floor = 0; for (double v : local) floor += v; floor = floor / n * 0.5; while (f.size() > 2 && local[(size_t) (f.front() / hop)] < floor) f.erase (f.begin()); while (f.size() > 2 && local[(size_t) (f.back() / hop)] < floor) f.pop_back();
     // A line through all beats is steadier than one lag of the autocorrelation.
     Beats out; const auto m = (double) f.size(); double sx = 0, sy = 0, sxy = 0, sxx = 0; for (size_t i = 0; i < f.size(); ++i) { sx += (double) i; sy += f[i]; sxy += (double) i * f[i]; sxx += (double) (i * i); out.frames.push_back (s.start + (int64) f[i]); } const double slope = m > 4 ? (m * sxy - sx * sy) / (m * sxx - sx * sx) : period * hop; out.bpm = std::round (6000.0 * rate / slope) / 100; return out;
+}
+
+SoundMap mapSound (const Span& s, int rate, const Job& job)
+{
+    const auto f = PcmFile::open (s.source); if (! f) throw std::runtime_error ("The audio for this clip is missing"); SoundMap m; m.rate = rate; m.frames = s.end - s.start; m.hop = std::max (1, rate / 500); job.update (0.05, "Listening");
+    std::vector<float> l ((size_t) m.hop), r (l); for (int64 a = 0; a < m.frames; a += m.hop) { const int n = (int) std::min<int64> (m.hop, m.frames - a); f->read (s.start + a, n, l.data(), r.data()); float top = 0; for (int i = 0; i < n; ++i) top = std::max ({ top, std::abs (l[(size_t) i]), std::abs (r[(size_t) i]) }); m.level.push_back ((float) std::max (-120.0, gainToDb (top))); } job.check();
+    // Strokes: moments where many bands get louder at once. The place found this way is a few milliseconds rough.
+    const auto x = mono (s); const int hop = std::max (16, juce::nextPowerOfTwo (rate / 400)), N = hop * 8; const auto e = onsets (x, rate, N, hop); job.update (0.8, "Finding strokes"); const int n = (int) e.size(), wide = std::max (1, (int) (0.025 * rate / hop)); const int ms = std::max (1, rate / 1000);
+    // Energy of the sound, of its first difference and of its second, summed up. A low note that is still ringing hardly shows in the last, where the attack of a stroke stands out. A soft low stroke under a high tone shows best in the first.
+    std::array<std::vector<double>, 3> sum; for (auto& q : sum) q.resize (x.size() + 1); for (size_t i = 0; i < x.size(); ++i) { const double x1 = i > 0 ? x[i - 1] : 0, x2 = i > 1 ? x[i - 2] : 0, d[] { x[i], x[i] - x1, x[i] - 2 * x1 + x2 }; for (size_t k = 0; k < 3; ++k) sum[k][i + 1] = sum[k][i] + d[k] * d[k]; }
+    auto within = [&] (size_t k, int64 from, int64 to) { const auto top = (int64) x.size(); return sum[k][(size_t) std::clamp<int64> (to, 0, top)] - sum[k][(size_t) std::clamp<int64> (from, 0, top)]; };
+    for (int i = 0; i < n; ++i)
+    {
+        const double v = e[(size_t) i]; if (v < 0.25) continue; bool top = true; for (int k = std::max (0, i - wide); k <= std::min (n - 1, i + wide) && top; ++k) top = e[(size_t) k] < v || (e[(size_t) k] == v && k >= i); if (! top) continue;
+        // The exact beginning: where the three milliseconds that follow outweigh the three before by the most.
+        const int64 mid = (int64) i * hop, lo = mid - 25 * ms, hi = mid + 25 * ms; if (mid < N || mid > m.frames - N) continue; /* the ends of the recording look like events themselves */ const int step = std::max (1, ms / 8); int64 at = mid; double best = 0; for (size_t k = 0; k < 3; ++k)
+        {
+            double most = 0; for (int64 a = lo; a <= hi; a += step) most = std::max (most, within (k, a, a + 3 * ms)); if (most < 1e-14) continue;
+            for (int64 a = lo; a <= hi; a += step) if (const double jump = (within (k, a, a + 3 * ms) + most * 0.003) / (within (k, a - 3 * ms, a) + most * 0.003); jump > best) { best = jump; at = a; }
+        } if (best <= 0) continue; at = std::clamp<int64> (at - ms / 4, 0, m.frames - 1);
+        if (! m.strokes.empty() && at - m.strokes.back().frame < 8 * ms) { if ((float) v > m.strokes.back().strength) m.strokes.back() = { at, (float) v }; } else m.strokes.push_back ({ at, (float) v });
+    } return m;
+}
+
+std::vector<Stretch> soundIn (const SoundMap& m, double db, double gap, double before, double after)
+{
+    std::vector<Stretch> r; const auto n = (int64) m.level.size(); bool open = false; int64 from = 0;
+    // Sound has to reach the threshold to count, and lasts until it has fallen 6 dB below it.
+    for (int64 i = 0; i <= n; ++i) { const float v = i < n ? m.level[(size_t) i] : -200.f; if (! open && v >= db) { open = true; from = i; } else if (open && v < db - 6) { open = false; r.push_back ({ from * m.hop, std::min (m.frames, i * m.hop) }); } }
+    std::vector<Stretch> out; const auto bridge = (int64) (gap * m.rate), a = (int64) (before * m.rate), b = (int64) (after * m.rate); std::vector<Stretch> joined; for (auto& q : r) if (! joined.empty() && q.first - joined.back().second < bridge) joined.back().second = q.second; else joined.push_back (q);
+    for (auto& q : joined) { const Stretch w { std::max<int64> (0, q.first - a), std::min (m.frames, q.second + b) }; if (! out.empty() && w.first <= out.back().second) out.back().second = std::max (out.back().second, w.second); else out.push_back (w); } return out;
+}
+
+std::vector<int64> strokesIn (const SoundMap& m, double sensitivity, double shortest)
+{
+    const double least = 14 * std::pow (0.02, juce::jlimit (0.0, 100.0, sensitivity) / 100); const auto apart = (int64) (shortest * m.rate); std::vector<SoundMap::Stroke> kept; for (auto& s : m.strokes) { if (s.strength < least) continue; if (! kept.empty() && s.frame - kept.back().frame < apart) { if (s.strength > kept.back().strength * 2) kept.back() = s; continue; } kept.push_back (s); } std::vector<int64> r; for (auto& s : kept) r.push_back (s.frame); return r;
 }
 } // namespace yosegi

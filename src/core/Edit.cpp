@@ -185,6 +185,16 @@ void changeVolume (Project& p, const Selection& s, double db, int sr)
     }
 }
 
+std::vector<String> splitAt (Project& p, const String& id, std::vector<int64> at)
+{
+    auto [t, c] = p.editClip (id); if (! c) return {}; std::sort (at.begin(), at.end(), std::greater<>()); std::vector<Clip> more; std::vector<String> ids { id }; Clip rest = *c; for (auto f : at) if (auto r = splitClip (rest, f)) { ids.insert (ids.begin() + 1, r->id); more.push_back (*r); } *c = rest; t->clips.insert (t->clips.end(), more.begin(), more.end()); return ids;
+}
+std::vector<String> keepOnly (Project& p, const String& id, const std::vector<std::pair<int64, int64>>& keep)
+{
+    std::vector<int64> at; for (auto& k : keep) { at.push_back (k.first); at.push_back (k.second); } std::vector<String> left; auto* t = p.edit (p.clip (id).first ? p.clip (id).first->id : String()); if (! t) return left; const auto pieces = splitAt (p, id, at); t = p.edit (p.clip (pieces[0]).first->id);
+    std::erase_if (t->clips, [&] (auto& c) { if (std::find (pieces.begin(), pieces.end(), c.id) == pieces.end()) return false; const auto mid = c.start + c.length / 2; const bool in = std::any_of (keep.begin(), keep.end(), [&] (auto& k) { return mid >= k.first && mid < k.second; }); if (in) left.push_back (c.id); return ! in; }); return left;
+}
+
 double peakOf (const Project& p, const Selection& s)
 {
     double top = 0; std::vector<float> l (4096), r (4096);
