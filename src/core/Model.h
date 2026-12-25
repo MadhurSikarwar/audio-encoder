@@ -19,7 +19,7 @@ struct Source
     bool operator== (const Source&) const = default;
 };
 
-struct MediaInfo { String codec, container; int sampleRate = 0, channels = 0, bitDepth = 0, bitRate = 0; double duration = 0; };
+struct MediaInfo { String codec, container; int sampleRate = 0, channels = 0, bitDepth = 0, bitRate = 0; double duration = 0; String layout; /* what FFmpeg calls the arrangement of the channels, only known while a file is looked at */ };
 
 struct Media
 {

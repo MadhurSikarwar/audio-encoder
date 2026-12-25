@@ -73,7 +73,7 @@ Probe probe (const juce::File& f)
     const auto d = juce::JSON::parse (text.fromFirstOccurrenceOf ("{", true, false)); const auto& fmt = d["format"]; Probe p; const var* a = nullptr;
     if (auto* st = d["streams"].getArray()) for (auto& s : *st) { if (s["codec_type"] == "audio" && a == nullptr) a = &s; if (s["codec_type"] != "video") continue; if ((int) s["disposition"]["attached_pic"] == 0) p.video = true; else if (p.cover < 0 || s["tags"]["comment"].toString().startsWithIgnoreCase ("Cover (front)")) p.cover = (int) s["index"]; }
     if (a == nullptr) fail (f.getFileName() + " has no audio stream");
-    const auto& s = *a; auto& i = p.info; const auto sf = s["sample_fmt"].toString(); i.codec = s["codec_name"].toString(); i.container = fmt["format_name"].toString(); i.sampleRate = s["sample_rate"].toString().getIntValue(); i.channels = (int) s["channels"];
+    const auto& s = *a; auto& i = p.info; const auto sf = s["sample_fmt"].toString(); i.codec = s["codec_name"].toString(); i.container = fmt["format_name"].toString(); i.sampleRate = s["sample_rate"].toString().getIntValue(); i.channels = (int) s["channels"]; i.layout = s["channel_layout"].toString();
     i.bitDepth = s["bits_per_raw_sample"].toString().getIntValue(); if (! i.bitDepth) i.bitDepth = s["bits_per_sample"].toString().getIntValue(); i.bitRate = s["bit_rate"].toString().getIntValue(); if (! i.bitRate && ! p.video) i.bitRate = fmt["bit_rate"].toString().getIntValue();
     i.duration = s["duration"].toString().getDoubleValue(); if (i.duration <= 0) i.duration = fmt["duration"].toString().getDoubleValue(); if (i.sampleRate <= 0 || i.channels <= 0) fail (f.getFileName() + " has an unreadable audio stream"); if (i.container.contains ("ogg")) readTags (p.tags, s["tags"]); /* Ogg keeps its tags with the sound */ readTags (p.tags, fmt["tags"]); return p;
 }
@@ -91,10 +91,24 @@ static String contentHash (const juce::File& f, const Job& job)
     return String::toHexString ((int64) a).paddedLeft ('0', 16) + String::toHexString ((int64) (b ^ (juce::uint64) f.getSize())).paddedLeft ('0', 16);
 }
 
-Source decode (const juce::File& f, const MediaInfo& info, int rate, const juce::File& to, const Job& job)
+juce::StringArray placesOf (const MediaInfo& i)
+{
+    static const std::map<String, const char*> known { { "2.1", "FL+FR+LFE" }, { "3.0", "FL+FR+FC" }, { "3.0(back)", "FL+FR+BC" }, { "4.0", "FL+FR+FC+BC" }, { "quad", "FL+FR+BL+BR" }, { "quad(side)", "FL+FR+SL+SR" }, { "3.1", "FL+FR+FC+LFE" }, { "5.0", "FL+FR+FC+BL+BR" }, { "5.0(side)", "FL+FR+FC+SL+SR" }, { "4.1", "FL+FR+FC+LFE+BC" }, { "5.1", "FL+FR+FC+LFE+BL+BR" }, { "5.1(side)", "FL+FR+FC+LFE+SL+SR" }, { "6.0", "FL+FR+FC+BC+SL+SR" }, { "6.0(front)", "FL+FR+FLC+FRC+SL+SR" }, { "hexagonal", "FL+FR+FC+BL+BR+BC" }, { "6.1", "FL+FR+FC+LFE+BC+SL+SR" }, { "6.1(back)", "FL+FR+FC+LFE+BL+BR+BC" }, { "6.1(front)", "FL+FR+LFE+FLC+FRC+SL+SR" }, { "7.0", "FL+FR+FC+BL+BR+SL+SR" }, { "7.0(front)", "FL+FR+FC+FLC+FRC+SL+SR" }, { "7.1", "FL+FR+FC+LFE+BL+BR+SL+SR" }, { "7.1(wide)", "FL+FR+FC+LFE+BL+BR+FLC+FRC" }, { "7.1(wide-side)", "FL+FR+FC+LFE+FLC+FRC+SL+SR" }, { "octagonal", "FL+FR+FC+BL+BR+BC+SL+SR" }, { "3.1.2", "FL+FR+FC+LFE+TFL+TFR" }, { "5.1.2", "FL+FR+FC+LFE+SL+SR+TFL+TFR" }, { "5.1.2(back)", "FL+FR+FC+LFE+BL+BR+TFL+TFR" }, { "5.1.4", "FL+FR+FC+LFE+SL+SR+TFL+TFR+TBL+TBR" }, { "7.1.2", "FL+FR+FC+LFE+BL+BR+SL+SR+TFL+TFR" }, { "7.1.4", "FL+FR+FC+LFE+BL+BR+SL+SR+TFL+TFR+TBL+TBR" }, { "7.2.3", "FL+FR+FC+LFE+BL+BR+SL+SR+TFL+TFR+TBC+LFE2" }, { "9.1.4", "FL+FR+FC+LFE+BL+BR+FLC+FRC+SL+SR+TFL+TFR+TBL+TBR" }, { "9.1.6", "FL+FR+FC+LFE+BL+BR+FLC+FRC+SL+SR+TFL+TFR+TBL+TBR+TSL+TSR" } };
+    static const char* usual[] { "2.1", "4.0", "5.0", "5.1", "6.1", "7.1" }; auto name = i.layout; if ((name.isEmpty() || name == "unknown" || name.endsWith (" channels")) && i.channels >= 3 && i.channels <= 8) name = usual[i.channels - 3]; const auto it = known.find (name);
+    const auto r = juce::StringArray::fromTokens (it != known.end() ? String (it->second) : name.contains ("(") ? name.fromFirstOccurrenceOf ("(", false, false).upToFirstOccurrenceOf (")", false, false) : name, "+", {}); return r.size() == i.channels ? r : juce::StringArray();
+}
+
+/** A filter that makes stereo of any arrangement without leaving a speaker out. */
+static String foldOf (const MediaInfo& i)
+{
+    const auto at = placesOf (i); if (at.isEmpty()) fail ("Nobody knows where the " + String (i.channels) + " channels of this file belong, so they cannot be made stereo. Choose WAV, which keeps them as they are."); juce::StringArray l, r;
+    for (int k = 0; k < at.size(); ++k) { const auto& s = at[k]; const bool left = s.endsWith ("L") || s == "FLC", right = s.endsWith ("R") || s == "FRC"; const auto part = String (s == "FL" || s == "FR" || s == "FLC" || s == "FRC" ? "1" : left || right || s == "FC" || s.startsWith ("LFE") ? "0.7071" : "0.5") + "*c" + String (k); if (! right) l.add (part); if (! left) r.add (part); } return "pan=stereo|FL=" + l.joinIntoString ("+") + "|FR=" + r.joinIntoString ("+");
+}
+
+Source decode (const juce::File& f, const MediaInfo& info, int rate, const juce::File& to, const Job& job, bool everyone)
 {
     const int ch = std::min (2, info.channels); juce::StringArray a { toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y", "-progress", "pipe:1", "-stats_period", "0.2", "-i", f.getFullPathName(), "-map", "0:a:0", "-vn", "-ac", String (ch) };
-    if (info.sampleRate != rate) a.addArray ({ "-af", "aresample=" + String (rate) + ":resampler=soxr:precision=28" }); a.addArray ({ "-f", "f32le", "-c:a", "pcm_f32le", to.getFullPathName() });
+    juce::StringArray filter; if (everyone && info.channels > 2) filter.add (foldOf (info)); if (info.sampleRate != rate) filter.add ("aresample=" + String (rate) + ":resampler=soxr:precision=28"); if (! filter.isEmpty()) a.addArray ({ "-af", filter.joinIntoString (",") }); a.addArray ({ "-f", "f32le", "-c:a", "pcm_f32le", to.getFullPathName() });
     runTool (a, job, [&] (const String& l) { if (l.startsWith ("out_time_us=") && info.duration > 0) job.update (l.substring (12).getDoubleValue() / 1e6 / info.duration); });
     if (to.getSize() < 4 * ch) fail (f.getFileName() + " contains no audio"); return { to.getFullPathName(), to.getSize() / (4 * ch), ch };
 }

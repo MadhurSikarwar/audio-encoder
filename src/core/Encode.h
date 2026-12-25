@@ -22,7 +22,7 @@ void putInPlace (const juce::File& part, const juce::File& target, bool replace)
 Encoded encode (const Source&, int rate, const ExportSettings&, const juce::File& target, const Job&, bool replace = false);
 /** Copies the sound of a file as it is, with the tags and cover from the settings. */
 Encoded copySound (const juce::File& from, const MediaInfo&, const ExportSettings&, const juce::File& target, const Job&, bool replace = false);
-/** Encodes a file with more than two channels straight from that file, because everything else here works on stereo. */
+/** Encodes a file with more than two channels straight from that file, because everything else here works on stereo. Every channel keeps its place. A format without that place is refused, and one that knows only larger arrangements gets silent channels in addition. */
 Encoded encodeSurround (const juce::File& from, const MediaInfo&, const ExportSettings&, const juce::File& target, const Job&, bool replace = false);
 /** Turns a picture into a JPEG of at most 1600 pixels. One that already is such a JPEG is copied. */
 void coverJpeg (const juce::File& picture, const juce::File& jpg, const Job&);

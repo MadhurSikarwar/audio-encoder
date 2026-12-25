@@ -39,8 +39,10 @@ bool isMediaFile (const juce::File&);
 /** What a file holds. Tags leave out what only describes the old file, such as the program that made it. `cover` is the number of the stream with the front cover, or -1. */
 struct Probe { MediaInfo info; bool video = false; std::map<String, String> tags; int cover = -1; };
 Probe probe (const juce::File&);
-/** Decodes the sound of a file to raw floats, folding more than two channels into two. */
-Source decode (const juce::File&, const MediaInfo&, int rate, const juce::File& to, const Job&);
+/** Where each channel stands, in FFmpeg's names. Files that do not say get the usual arrangement for their number of channels. Empty for one that is not known here. */
+juce::StringArray placesOf (const MediaInfo&);
+/** Decodes the sound of a file to raw floats, folding more than two channels into two. The usual fold leaves out the low and the height speakers. With `everyone`, each speaker is heard on its own side or on both. */
+Source decode (const juce::File&, const MediaInfo&, int rate, const juce::File& to, const Job&, bool everyone = false);
 
 /** Decodes any audio or video file to cached PCM at the project rate; the same content is decoded only once. */
 Media importMedia (const juce::File&, int rate, const Job&);

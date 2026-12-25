@@ -111,11 +111,20 @@ Encoded encode (const Source& src, int rate, const ExportSettings& s, const juce
 }
 Encoded copySound (const juce::File& from, const MediaInfo& info, const ExportSettings& s, const juce::File& out, const Job& job, bool replace) { checkTarget (s, out, replace); Temps temp; return pack ({ "-i", from.getFullPathName() }, { "-c:a", "copy" }, s, std::max (0.01, info.duration), out, temp, job, 0, replace); }
 
+/** Puts each channel where it belongs in the smallest arrangement the format knows, without mixing any. Side and rear speakers stand in for each other where only one kind exists. Empty when there is no room for all. */
+static String placed (const String& kind, const juce::StringArray& from)
+{
+    using List = std::vector<std::pair<const char*, const char*>>; static const List opus { { "3.0", "FL+FR+FC" }, { "quad", "FL+FR+BL+BR" }, { "5.0", "FL+FR+FC+BL+BR" }, { "5.1", "FL+FR+FC+LFE+BL+BR" }, { "6.1", "FL+FR+FC+LFE+BC+SL+SR" }, { "7.1", "FL+FR+FC+LFE+BL+BR+SL+SR" } }, aac { { "3.0", "FL+FR+FC" }, { "4.0", "FL+FR+FC+BC" }, { "5.0", "FL+FR+FC+BL+BR" }, { "5.1", "FL+FR+FC+LFE+BL+BR" }, { "6.1", "FL+FR+FC+LFE+BC+SL+SR" }, { "7.1(wide)", "FL+FR+FC+LFE+BL+BR+FLC+FRC" }, { "7.1", "FL+FR+FC+LFE+BL+BR+SL+SR" } };
+    if (from.isEmpty()) return {}; for (auto& [name, places] : kind == "opus" ? opus : aac)
+    {
+        const auto to = juce::StringArray::fromTokens (places, "+", {}); String f ("pan=" + String (name)); bool fits = true; for (int i = 0; i < from.size() && fits; ++i) { auto at = from[i]; if (! to.contains (at) && at.length() == 2) { const auto twin = (at[0] == 'S' ? "B" : at[0] == 'B' ? "S" : "?") + at.substring (1); if (! from.contains (twin)) at = twin; } fits = to.contains (at); f << "|" << at << "=c" << i; } if (fits) return f;
+    } return {};
+}
+
 Encoded encodeSurround (const juce::File& from, const MediaInfo& info, const ExportSettings& s, const juce::File& out, const Job& job, bool replace)
 {
-    // Opus and AAC know the usual layouts only, and films often use a twin of them with other names for the rear channels.
-    checkTarget (s, out, replace); Temps temp; juce::StringArray f; const bool fewer = ! format (s.format).lossy && s.bitDepth < 32 && s.dither; if (s.sampleRate != info.sampleRate || fewer) f.add ("aresample=" + String (s.sampleRate) + (s.sampleRate != info.sampleRate ? ":resampler=soxr:precision=28" : "") + (fewer ? String (s.bitDepth == 16 ? ":osf=s16" : ":osf=s32:output_sample_bits=24") + ":dither_method=triangular" : String())); if (s.format == "opus") f.add ("aformat=channel_layouts=3.0|quad|5.0|5.1|6.1|7.1"); else if (s.format == "aac") f.add ("aformat=channel_layouts=3.0|4.0|5.0|5.1|6.1|7.1");
-    juce::StringArray codec; if (! f.isEmpty()) codec.addArray ({ "-af", f.joinIntoString (",") }); codec.addArray (codecArgs (s)); return pack ({ "-i", from.getFullPathName() }, codec, s, std::max (0.01, info.duration), out, temp, job, 0, replace);
+    checkTarget (s, out, replace); Temps temp; juce::StringArray f; const bool fewer = ! format (s.format).lossy && s.bitDepth < 32 && s.dither; if (s.sampleRate != info.sampleRate || fewer) f.add ("aresample=" + String (s.sampleRate) + (s.sampleRate != info.sampleRate ? ":resampler=soxr:precision=28" : "") + (fewer ? String (s.bitDepth == 16 ? ":osf=s16" : ":osf=s32:output_sample_bits=24") + ":dither_method=triangular" : String())); const bool lossy = format (s.format).lossy; const auto p = lossy ? placed (s.format, placesOf (info)) : String(); if (lossy ? p.isEmpty() : s.format == "flac" && info.channels > 8) throw std::runtime_error ((String (format (s.format).label) + " has no place for some channels of this file (" + (info.layout.isEmpty() ? String (info.channels) + " channels" : info.layout) + "). Choose " + (info.channels > 8 ? "WAV" : "FLAC or WAV") + ", or Stereo as the channels.").toStdString()); if (lossy) f.add (p);
+    juce::StringArray codec; if (! f.isEmpty()) codec.addArray ({ "-af", f.joinIntoString (",") }); codec.addArray (codecArgs (s)); if (s.format == "opus") codec.addArray ({ "-mapping_family", "1" }); /* the encoder leaves the channels in the wrong order unless it is told that they stand for speakers */ return pack ({ "-i", from.getFullPathName() }, codec, s, std::max (0.01, info.duration), out, temp, job, 0, replace);
 }
 
 /** The loudness of more than two channels, from FFmpeg's meter. It knows what the rear channels weigh, and ours is made for stereo. */

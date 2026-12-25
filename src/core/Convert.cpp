@@ -6,7 +6,7 @@ namespace yosegi
 [[noreturn]] static void fail (const String& m) { throw std::runtime_error (m.toStdString()); }
 
 /** True when more than two channels go along as they are. MP3 has no more than two, and the limiter that sets the loudness works on a pair. */
-static bool surround (const ConvertSettings& c, const MediaInfo& i) { return i.channels > 2 && i.channels <= 8 && ! c.sound.channels && ! c.sound.normalise && c.sound.format != "mp3"; }
+static bool surround (const ConvertSettings& c, const MediaInfo& i) { return i.channels > 2 && ! c.sound.channels && ! c.sound.normalise && c.sound.format != "mp3"; }
 
 ExportSettings settingsFor (const ConvertSettings& c, const MediaInfo& i)
 {
@@ -69,7 +69,7 @@ static Encoded encodeInto (double limit, double secs, ExportSettings s, const st
     }
 }
 
-Converted convert (const juce::File& from, const ConvertSettings& c, const juce::File& to, bool replace, const Job& job)
+Converted convert (const juce::File& from, const ConvertSettings& c, const juce::File& to, bool replace, const Job& job, const std::atomic<bool>* spare)
 {
     if (! from.existsAsFile()) fail ("File not found: " + from.getFullPathName()); if (from == to || (to.exists() && from.getFileIdentifier() == to.getFileIdentifier())) fail ("A file cannot be converted into itself");
     if (to.exists() && ! replace) fail (to.getFileName() + " is already there"); job.update (0, "Reading"); auto p = probe (from); if (p.info.bitRate <= 0 && ((p.info.codec == c.sound.format && format (c.sound.format).lossy) || surround (c, p.info))) measureSound (from, p.info, job); auto s = settingsFor (c, p.info); Converted r; Temps temp;
@@ -91,13 +91,13 @@ Converted convert (const juce::File& from, const ConvertSettings& c, const juce:
         if (! surround (c, p.info))
         {
             // Each file is decoded at its own rate, so the rate is converted at most once. The result is not kept in the cache, which would fill up with every file that was ever converted.
-            src = decode (from, p.info, rate, temp (".f32"), job.part (0.05, s.normalise ? 0.2 : 0.35, "Decoding")); if (s.normalise) src = level (src, rate, s, temp, job.part (0.2, 0.5, "Setting the loudness"));
+            src = decode (from, p.info, rate, temp (".f32"), job.part (0.05, s.normalise ? 0.2 : 0.35, "Decoding"), true); if (s.normalise) src = level (src, rate, s, temp, job.part (0.2, 0.5, "Setting the loudness"));
             secs = (double) src.frames / rate; show = job.part (s.normalise ? 0.5 : 0.35, 0.9); make = [&] (const ExportSettings& x) { return encode (src, rate, x, part, show, true); };
         }
-        e = limit > 0 ? encodeInto (limit, secs, s, make) : make (s); if (! c.sound.channels && p.info.channels > e.info.channels) r.note = (r.note.isEmpty() ? String() : r.note + ". ") + String (p.info.channels) + " channels were folded into " + String (e.info.channels);
+        e = limit > 0 ? encodeInto (limit, secs, s, make) : make (s); if (const int was = p.info.channels, is = e.info.channels; ! c.sound.channels && was != is && was > 2) r.note = (r.note.isEmpty() ? String() : r.note + ". ") + String (was) + (was > is ? " channels were folded into " + String (is) : " channels are stored as " + String (is) + ", and the added ones are silent");
     }
     try { r.loudness = measureFile (part, job.part (0.9, 1, "Checking")); } catch (const Cancelled&) { throw; } catch (const std::exception&) {} // the file is good, only its loudness stays unknown
-    job.check(); putInPlace (part, to, replace);
+    job.check(); putInPlace (part, to, replace && ! (spare && *spare));
     r.file = to; r.bytes = e.bytes; r.clipped = e.clipped; r.info = e.info; return r;
 }
 } // namespace yosegi

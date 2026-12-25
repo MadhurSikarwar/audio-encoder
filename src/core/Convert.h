@@ -7,7 +7,7 @@ namespace yosegi
 struct ConvertSettings
 {
     enum Keep { keep, change, drop };
-    ExportSettings sound;            // 0 as the rate, depth or channels stands for those of the file, up to 8 channels where the format holds them
+    ExportSettings sound;            // 0 as the rate, depth or channels stands for those of the file
     Keep tags = keep, cover = keep;  // changed ones come from `sound`, and tags that are empty there stay as they were
     bool copy = true;                // leaves the sound untouched where nothing about it would change
     double megabytes = 0;            // the most a compressed file may take, or 0
@@ -21,6 +21,6 @@ std::optional<int> bitrateFor (const ExportSettings&, double seconds, double byt
 
 /** A finished file and what it measures when it is read back. */
 struct Converted { juce::File file; int64 bytes = 0, clipped = 0; MediaInfo info; std::optional<LoudnessReport> loudness; bool copied = false; String note; };
-/** Converts one file. The target appears only when it is complete, and an existing file is replaced only if `replace` says so. */
-Converted convert (const juce::File& from, const ConvertSettings&, const juce::File& to, bool replace, const Job&);
+/** Converts one file. The target appears only when it is complete, and an existing file is replaced only if `replace` says so. `spare` takes that back while the work goes on. */
+Converted convert (const juce::File& from, const ConvertSettings&, const juce::File& to, bool replace, const Job&, const std::atomic<bool>* spare = nullptr);
 } // namespace yosegi
