@@ -2,7 +2,7 @@
 # Usage: installer.ps1 folder-with-the-built-programs
 param([Parameter(Mandatory)][string]$Built)
 $ErrorActionPreference = 'Stop'; if (-not $env:CI) { throw 'This installs and removes Yosegi for real. It only runs in CI.' }
-$root = Split-Path $PSScriptRoot; $work = Join-Path $env:TEMP ('yosegi-install-' + [guid]::NewGuid().ToString('N').Substring(0, 8)); New-Item -ItemType Directory $work | Out-Null; $script:bad = 0
+$root = Split-Path $PSScriptRoot; $work = Join-Path $(if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }) ('yosegi-install-' + [guid]::NewGuid().ToString('N').Substring(0, 8)); New-Item -ItemType Directory $work | Out-Null; $script:bad = 0
 function Check([string]$what, [bool]$ok, $info = '') { if ($ok) { "ok   $what" } else { $script:bad++; "FAIL $what  [$info]" } }
 function Run([string]$exe, [string]$with) { $p = Start-Process $exe $with -PassThru -Wait; $p.ExitCode }
 function Tree([string]$d) { if (Test-Path $d) { (Get-ChildItem $d -Recurse -File -Force | ForEach-Object { $_.FullName.Substring($d.Length + 1) + ' ' + (Get-FileHash $_.FullName).Hash } | Sort-Object) -join "`n" } }

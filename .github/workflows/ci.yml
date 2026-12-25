@@ -46,6 +46,11 @@ jobs:
           $exe = (Resolve-Path 'build\yosegi_tests_artefacts\Release\yosegi_tests.exe').Path; $here = $PWD.Path
           $bad = 1..4 | ForEach-Object -ThrottleLimit 4 -Parallel { Set-Location $using:here; $text = & scripts\ci-run.ps1 -Log "engine-$_.log" $using:exe "$_/4"; $code = $LASTEXITCODE; foreach ($l in $text) { [Console]::Out.WriteLine($l) }; if ($code) { $_ } }
           if ($bad) { exit 1 }
+      - name: A disk that is full
+        run: |
+          # A real one, of 40 MB. Only here, because making it takes administrator rights.
+          $disk = "$env:RUNNER_TEMP\small.vhdx"; "create vdisk file=`"$disk`" maximum=48 type=fixed","attach vdisk","create partition primary","format fs=ntfs quick label=small","assign letter=S" | Set-Content part.txt -Encoding ascii; diskpart /s part.txt | Out-Host; if (-not (Test-Path S:\)) { throw 'There is no small disk' }
+          $env:YOSEGI_SMALL_DISK = 'S:\'; scripts\ci-run.ps1 -Log disk.log build\yosegi_tests_artefacts\Release\yosegi_tests.exe "hard: a disk"; $code = $LASTEXITCODE; if (Select-String 'not tried' disk.log) { throw 'It was not tried' }; exit $code
       - name: Speed, with nothing beside it
         run: scripts\ci-run.ps1 -Log speed.log build\yosegi_tests_artefacts\Release\yosegi_tests.exe speed
       - name: Window

@@ -2,8 +2,9 @@
 
 Usage: python scripts/compare_stems.py make OUTPUT.f32 [SECONDS]      a synthetic recording: 48 kHz, stereo, 32-bit floats
        python scripts/compare_stems.py compare FOLDER_A FOLDER_B [MIX.f32]
+       python scripts/compare_stems.py against SOURCE.f32 FOLDER       what processing did to a recording
 Needs numpy. The comparison says how far the stems are apart, how much quieter than the stem that is, how well strokes stand where they were,
-and with the recording how well the stems add up to it. It ends with 1 if a difference could be heard.
+and with the recording how well the stems add up to it. "sides" is how much wider or narrower the stereo image got, in dB. It ends with 1 if a difference could be heard.
 """
 import sys
 from pathlib import Path
@@ -66,35 +67,67 @@ def edges(x: np.ndarray) -> np.ndarray:
     return np.maximum(0, np.diff(m))
 
 
+def line(name: str, x: np.ndarray, y: np.ndarray) -> float:
+    """One line about how y differs from x. Returns how far below x the difference lies."""
+    d = rms(x - y)
+    m = min(len(x), 1 << 22)
+    s = [np.abs(np.fft.rfft(v[:m].mean(1))) ** 2 for v in (x, y)]
+    hz = np.fft.rfftfreq(m, 1 / SR)
+    band = [10 * np.log10((s[1][k].sum() + 1e-20) / (s[0][k].sum() + 1e-20)) for k in (hz < 120, (hz > 8000) & (hz < 16000))]
+    ea, eb = edges(x.mean(1)), edges(y.mean(1))
+    same = float(np.dot(ea, eb) / (np.linalg.norm(ea) * np.linalg.norm(eb) + 1e-20))
+    side = db(rms(y[:, 0] - y[:, 1])) - db(rms(x[:, 0] - x[:, 1]))
+    print(f"{name:18} {db(rms(x)):7.1f} {db(d):11.1f} {db(d) - db(rms(x)):9.1f} {db(np.abs(x - y).max()):13.1f} {lag(x.mean(1), y.mean(1)):5d} {same:8.5f} {band[0]:+13.4f} {band[1]:+12.4f} {side:+7.3f}")
+    return db(d) - db(rms(x))
+
+
+HEAD = f"{'':18} {'level':>7} {'difference':>11} {'below it':>9} {'worst sample':>13} {'late':>5} {'strokes':>8} {'below 120 Hz':>13} {'8 to 16 kHz':>12} {'sides':>7}"
+
+
+def load(f: Path) -> np.ndarray:
+    return np.fromfile(f, "<f4").reshape(-1, 2)
+
+
 def compare(a: Path, b: Path, mix: Path | None) -> int:
-    worst = -200.0
-    total = 0
-    print(f"{'stem':8} {'level':>7} {'difference':>11} {'below it':>9} {'worst sample':>13} {'late':>5} {'strokes':>8} {'below 120 Hz':>13} {'above 8 kHz':>12}")
+    worst, total = -200.0, 0.0
+    print(HEAD)
     for f in sorted(a.glob("*.f32")):
-        x, y = (np.fromfile(p / f.name, "<f4").reshape(-1, 2) for p in (a, b))
+        x, y = load(f), load(b / f.name)
         if x.shape != y.shape:
             print(f"{f.stem}: {x.shape} and {y.shape}")
             return 1
-        total = total + y.astype(np.float64)
-        d = rms(x - y)
-        m = min(len(x), 1 << 22)
-        s = [np.abs(np.fft.rfft(v[:m].mean(1))) ** 2 for v in (x, y)]
-        hz = np.fft.rfftfreq(m, 1 / SR)
-        band = [10 * np.log10((s[1][k].sum() + 1e-20) / (s[0][k].sum() + 1e-20)) for k in (hz < 120, hz > 8000)]
-        ea, eb = edges(x.mean(1)), edges(y.mean(1))
-        same = float(np.dot(ea, eb) / (np.linalg.norm(ea) * np.linalg.norm(eb) + 1e-20))
+        by = line(f.stem, x, y)
+        if mix:
+            total = total + y.astype(np.float64)
         if db(rms(x)) > -60:
-            worst = max(worst, db(d) - db(rms(x)))
-        print(f"{f.stem:8} {db(rms(x)):7.1f} {db(d):11.1f} {db(d) - db(rms(x)):9.1f} {db(np.abs(x - y).max()):13.1f} {lag(x.mean(1), y.mean(1)):5d} {same:8.5f} {band[0]:+13.4f} {band[1]:+12.4f}")
+            worst = max(worst, by)
     if mix:
-        z = np.fromfile(mix, "<f4").reshape(-1, 2)
+        z = load(mix)
         print(f"together they miss the recording by {db(rms(total - z)) - db(rms(z)):.1f} dB")
-    print(f"the largest difference lies {worst:.1f} dB below its stem")
+    print(f"the largest difference lies {worst:.1f} dB below its sound")
     return int(worst > -60)
+
+
+def against(source: Path, folder: Path) -> int:
+    """How each file differs from what it was made from, at the same loudness and with the same beginning."""
+    z = load(source)
+    print(HEAD)
+    for f in sorted(folder.glob("*.f32")):
+        y = load(f)
+        n = min(len(y), len(z))
+        if abs(len(y) - len(z)) > SR // 5:
+            continue  # it is meant to have another length
+        k = lag(z[:n].mean(1), y[:n].mean(1))
+        x, y = z[max(0, -k) : n - max(0, k)], y[max(0, k) : n - max(0, -k)]
+        gain = float((x * y).sum() / (y * y).sum())
+        line(f.stem + (f" ({k:+d})" if k else ""), x, y * gain)
+    return 0
 
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["make"]:
         recording(int(sys.argv[3]) if len(sys.argv) > 3 else 60).tofile(sys.argv[2])
+    elif sys.argv[1] == "against":
+        sys.exit(against(Path(sys.argv[2]), Path(sys.argv[3])))
     else:
         sys.exit(compare(Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]) if len(sys.argv) > 4 else None))

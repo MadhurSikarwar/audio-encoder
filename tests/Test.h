@@ -30,7 +30,7 @@ inline int runAll (const juce::String& filter)
     int run = 0, bad = 0, at = 0; const int parts = filter.containsOnly ("0123456789/") ? filter.fromFirstOccurrenceOf ("/", false, false).getIntValue() : 0, part = filter.getIntValue();
     for (auto& c : cases())
     {
-        if (! filter.containsIgnoreCase ("stress") && juce::String (c.name).startsWith ("stress")) continue; // takes long, so it has to be asked for
+        if (const juce::String n (c.name); (n.startsWith ("stress") || n.startsWith ("bench")) && ! filter.startsWithIgnoreCase (n.upToFirstOccurrenceOf (":", false, false))) continue; // takes long, so it has to be asked for
         if (parts > 0 && juce::String (c.name).startsWith ("speed")) continue; // measures time, so nothing may run beside it: "speed" runs these alone
         if (parts > 0 ? at++ % parts != part - 1 : ! juce::String (c.name).containsIgnoreCase (filter)) continue;
         const int before = failures; const auto t = std::chrono::steady_clock::now(); ++run;
