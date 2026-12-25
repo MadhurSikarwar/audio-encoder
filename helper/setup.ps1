@@ -22,27 +22,48 @@ if ($Part -ne 'separation') {
 }
 if ($Part -eq 'ffmpeg') { exit 0 }
 
-# Separation runs Demucs in a Python environment of its own, so it cannot disturb other programs.
-$data = if ($env:YOSEGI_HOME) { $env:YOSEGI_HOME } else { Join-Path $env:USERPROFILE '.yosegi' }
-$folder = Join-Path $data 'python'; $python = Join-Path $folder 'Scripts\python.exe'
+# Separation runs Demucs in a Python environment of its own, so it cannot disturb other programs. The app looks for it in the same order.
 $check = 'import torch, soxr, numpy, demucs.pretrained; print(torch.cuda.is_available())'
-if (Test-Path $python) { $gpu = & $python -c $check 2>$null }
+function Test-Python([string]$exe) { if (Test-Path $exe) { & $exe -I -c $check 2>$null } }
+if ($env:YOSEGI_PYTHON) {
+    $gpu = Test-Python $env:YOSEGI_PYTHON
+    if ($gpu) { 'Separation is ready, in the Python that YOSEGI_PYTHON names'; exit 0 }
+    "YOSEGI_PYTHON names $($env:YOSEGI_PYTHON), which cannot run Demucs. Yosegi does not change a Python of your own. Remove the variable, then try again."; exit 1
+}
+$data = if ($env:YOSEGI_HOME) { $env:YOSEGI_HOME } else { Join-Path $env:USERPROFILE '.yosegi' }
+$folder = Join-Path $data 'python'; $gpu = Test-Python (Join-Path $folder 'Scripts\python.exe')
 if ($gpu) { "Separation is ready, graphics card $(if ("$gpu" -eq 'True') { 'in use' } else { 'not used' })"; exit 0 }
 
+$mutex = New-Object Threading.Mutex($false, 'yosegi-setup'); try { $free = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $free = $true }
+if (-not $free) { 'Separation is already being set up'; exit 1 }
+
 function Find-Python {
-    foreach ($v in '3.12', '3.11', '3.13', '3.10') { if (Test-Tool py) { $p = & py "-$v" -c 'import sys; print(sys.executable)' 2>$null; if ($LASTEXITCODE -eq 0 -and $p) { return "$p".Trim() } } }
+    foreach ($v in '3.12', '3.13', '3.11') { if (Test-Tool py) { $p = & py "-$v" -I -c 'import sys; print(sys.executable)' 2>$null; if ($LASTEXITCODE -eq 0 -and $p) { return "$p".Trim() } } }
     $p = Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe'; if (Test-Path $p) { return $p }
 }
 $base = Find-Python
 if (-not $base) { Install-Package 'Python 3.12' 'Python.Python.3.12'; $base = Find-Python; if (-not $base) { if ($Plan) { $base = 'python' } else { 'Python was installed but cannot be found yet. Restart Yosegi and try again.'; exit 1 } } }
-if (-not (Test-Path $python)) { Invoke-Step 'Preparing Python' $base @('-m', 'venv', $folder) }
 
 $nvidia = -not $Cpu -and [bool](Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object Name -match 'NVIDIA')
-$index = if ($nvidia) { 'https://download.pytorch.org/whl/cu124' } else { 'https://download.pytorch.org/whl/cpu' }
+$kind = if ($nvidia) { 'cu124' } else { 'cpu' }; $index = "https://download.pytorch.org/whl/$kind"; $room = if ($nvidia) { 9 } else { 3 }
+$drive = Get-PSDrive -Name (Split-Path $data -Qualifier).TrimEnd(':') -ErrorAction SilentlyContinue
+if ($drive -and $drive.Free -lt $room * 1GB) { "There is not enough room on drive $($drive.Name). Separation needs about $room GB."; exit 1 }
+
+# Everything is put together beside its place and moved there once it works. An attempt that was interrupted goes on from where it was, and never stands in for one that is ready.
+$new = "$folder.new"; $python = Join-Path $new 'Scripts\python.exe'
+if (-not $Plan -and (Test-Path $new)) { $ok = $null; if (Test-Path $python) { $ok = & $python -I -c 'import pip; print(1)' 2>$null }; if (-not $ok) { Remove-Item $new -Recurse -Force } }
+if (-not (Test-Path $python)) { Invoke-Step 'Preparing Python' $base @('-I', '-m', 'venv', $new) }
 "This downloads about $(if ($nvidia) { '3 GB' } else { '400 MB' })."
-Invoke-Step 'Updating the installer' $python @('-m', 'pip', 'install', '--disable-pip-version-check', '--upgrade', 'pip')
-Invoke-Step 'Downloading PyTorch' $python @('-m', 'pip', 'install', '--disable-pip-version-check', '--progress-bar', 'off', 'torch==2.6.0', 'torchaudio==2.6.0', '--index-url', $index)
-Invoke-Step 'Downloading Demucs' $python @('-m', 'pip', 'install', '--disable-pip-version-check', '--progress-bar', 'off', 'demucs==4.0.1', 'soxr', 'numpy')
+# The lists name every package with its version and the SHA-256 of its files. pip refuses a file that is any other, and looks for nothing that is not in them.
+$pip = '-m', 'pip', 'install', '--disable-pip-version-check', '--progress-bar', 'off', '--no-input', '--require-hashes', '--no-deps'
+Invoke-Step 'Preparing the installer' $python ($pip + @('--only-binary', ':all:', '-r', (Join-Path $PSScriptRoot 'requirements-build.txt')))
+Invoke-Step 'Downloading PyTorch' $python ($pip + @('--only-binary', ':all:', '--index-url', $index, '-r', (Join-Path $PSScriptRoot "requirements-$kind.txt")))
+Invoke-Step 'Downloading Demucs' $python ($pip + @('--no-build-isolation', '-r', (Join-Path $PSScriptRoot 'requirements.txt')))
 if ($Plan) { exit 0 }
-$gpu = & $python -c $check 2>$null
-if ($gpu) { 'Separation is ready. The first run downloads the model.' } else { 'Separation could not be set up'; exit 1 }
+$gpu = Test-Python $python
+if (-not $gpu) { 'Separation could not be set up'; exit 1 }
+$old = "$folder.old"; if (Test-Path $old) { Remove-Item $old -Recurse -Force -ErrorAction SilentlyContinue }
+try { if (Test-Path $folder) { Rename-Item $folder $old -ErrorAction Stop }; Rename-Item $new $folder -ErrorAction Stop }
+catch { if (-not (Test-Path $folder) -and (Test-Path $old)) { Rename-Item $old $folder }; "Separation could not be put in its place: $($_.Exception.Message)"; exit 1 }
+if (Test-Path $old) { Remove-Item $old -Recurse -Force -ErrorAction SilentlyContinue }
+'Separation is ready. The first run downloads the model.'
