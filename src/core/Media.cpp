@@ -54,6 +54,26 @@ String runTool (const juce::StringArray& args, const Job& job, const std::functi
 static const juce::StringArray audioExt { ".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg", ".opus", ".aif", ".aiff", ".wma" }, videoExt { ".mp4", ".mov", ".mkv", ".avi", ".webm" };
 bool isMediaFile (const juce::File& f) { const auto e = f.getFileExtension().toLowerCase(); return f.existsAsFile() && (audioExt.contains (e) || videoExt.contains (e)); }
 bool present (const Source& s) { const auto n = pcmBytes (s); return n && juce::File (s.path).getSize() >= *n; }
+bool ownCache (const Source& s) { return juce::File::isAbsolutePath (s.path) && ! s.path.contains ("..") && juce::File (s.path).isAChildOf (Folders::home().getChildFile ("cache")); }
+static juce::File placesFile() { return Folders::home().getChildFile ("places.txt"); }
+/** Server and folder of a network path, or nothing for a local one. */
+static String shareOf (const String& path) { const auto p = path.replaceCharacter ('/', '\\').toLowerCase(); if (! p.startsWith ("\\\\") || p.startsWith ("\\\\?\\") || p.startsWith ("\\\\.\\")) return {}; const auto a = juce::StringArray::fromTokens (p.substring (2), "\\", {}); return a.size() > 1 && a[0].isNotEmpty() ? a[0] + "\\" + a[1] : String(); }
+bool mayOpen (const String& path, const juce::File& project) { if (path.length() < 3) return false; if (path[1] == ':') return path[2] == '\\' || path[2] == '/'; const auto share = shareOf (path); return share.isNotEmpty() && (share == shareOf (project.getFullPathName()) || juce::StringArray::fromLines (placesFile().loadFileAsString()).contains (share)); }
+juce::File reachable (const String& path, const juce::File& project) { return mayOpen (path, project) ? juce::File (path) : juce::File(); }
+void allowPlace (const String& path) { const auto share = shareOf (path); if (share.isEmpty()) return; auto all = juce::StringArray::fromLines (placesFile().loadFileAsString()); all.removeEmptyStrings(); if (all.contains (share)) return; all.add (share); writeSafely (placesFile(), all.joinIntoString ("\n") + "\n"); }
+/** Everything in a project that names a file of the cache. */
+template <typename F> static void sourcesOf (Project& p, F f) { for (auto& [id, m] : p.media) f (m.source); std::vector<String> ids { "master" }; for (auto& t : p.tracks) ids.push_back (t->id); for (auto& id : ids) { auto* t = p.edit (id); for (auto& e : t->effects) f (e.impulse); for (auto& c : t->clips) { f (c.source); f (c.dry); for (auto& e : c.effects) f (e.impulse); } } }
+void keepOwnCache (Project& p) { sourcesOf (p, [] (Source& s) { if (! ownCache (s)) s.path.clear(); }); }
+juce::StringArray strangePlaces (const Project& p, const juce::File& project)
+{
+    juce::StringArray r; auto look = [&] (const String& path) { if (const auto s = shareOf (path); s.isNotEmpty() && ! mayOpen (path, project)) r.addIfNotAlreadyThere ("\\\\" + s); }; auto rooms = [&] (const std::vector<Effect>& fx) { for (auto& e : fx) look (e.impulsePath); };
+    for (auto& [id, m] : p.media) if (m.kind != Media::Kind::stem) look (m.originalPath); if (p.master) rooms (p.master->effects); for (auto& t : p.tracks) { rooms (t->effects); for (auto& c : t->clips) rooms (c.effects); } look (p.exporting.cover); return r;
+}
+var readJson (const juce::File& f, int64 most)
+{
+    if (! f.existsAsFile()) fail ("File not found: " + f.getFullPathName()); if (f.getSize() > most) fail (f.getFileName() + " is too large to be a file of this kind"); var v; if (const auto r = juce::JSON::parse (f.loadFileAsString(), v); r.failed()) fail (f.getFileName() + " is damaged (" + r.getErrorMessage() + ")"); return v;
+}
+juce::File recoveryFile (const juce::File& folder, const String& id) { return folder.getChildFile ((safeName (id) ? id : cacheKey (id)) + ".json"); }
 String cacheKey (const String& s)
 {
     juce::uint64 a = 0xcbf29ce484222325ull, b = 0x9e3779b97f4a7c15ull; for (auto p = s.toUTF8(); ! p.isEmpty();) { const auto c = (juce::uint64) p.getAndAdvance(); a = (a ^ c) * 0x100000001b3ull; b = (b + c) * 0xff51afd7ed558ccdull; b ^= b >> 32; }

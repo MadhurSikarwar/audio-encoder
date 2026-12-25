@@ -10,6 +10,8 @@ using juce::String;
 using juce::var;
 
 String newId();
+/** True for a name that can stand in a path, or between the colons of a curve's target, without meaning anything there. */
+bool safeName (const String&);
 /** The longest recording and the last position that are worked with, about a year at 192 kHz. Sums and products with these never leave the range of a number. */
 constexpr int64 maxFrames = 1LL << 42; constexpr int maxChannels = 64;
 
@@ -187,7 +189,7 @@ struct Project
     /** The effects of a track, a bus, the master or a clip. Null when there is no such thing. */
     const std::vector<Effect>* effectsOf (const String& owner) const; std::vector<Effect>* editEffects (const String& owner);
     /** True when routing `from` into `to` would feed a bus back into itself. */
-    bool wouldLoop (const String& from, const String& to, int depth = 0) const;
+    bool wouldLoop (const String& from, const String& to) const;
 };
 using ProjectPtr = std::shared_ptr<const Project>;
 

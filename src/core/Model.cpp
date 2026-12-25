@@ -3,6 +3,11 @@
 namespace yosegi
 {
 String newId() { return juce::Uuid().toString().substring (0, 16); }
+bool safeName (const String& s)
+{
+    static const juce::StringArray devices { "con", "prn", "aux", "nul" }; const auto low = s.toLowerCase(); if (devices.contains (low) || (low.length() == 4 && (low.startsWith ("com") || low.startsWith ("lpt")))) return false; // Windows keeps these for itself
+    return s.isNotEmpty() && s.length() <= 64 && s.containsOnly ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_");
+}
 
 Project::Project() { Track m; m.id = "master"; m.name = "Master"; m.kind = Track::Kind::master; master = std::make_shared<Track> (std::move (m)); }
 
@@ -45,12 +50,15 @@ std::pair<Track*, Clip*> Project::editClip (const String& clipId)
 const std::vector<Effect>* Project::effectsOf (const String& id) const { if (const auto* t = track (id)) return &t->effects; const auto* c = clip (id).second; return c ? &c->effects : nullptr; }
 std::vector<Effect>* Project::editEffects (const String& id) { if (auto* t = edit (id)) return &t->effects; auto* c = editClip (id).second; return c ? &c->effects : nullptr; }
 
-bool Project::wouldLoop (const String& from, const String& to, int depth) const
+bool Project::wouldLoop (const String& from, const String& to) const
 {
-    if (from == to || depth > (int) tracks.size()) return true;
-    auto* t = track (to); if (t == nullptr || t->kind == Track::Kind::master) return false;
-    if (t->output.isNotEmpty() && wouldLoop (from, t->output, depth + 1)) return true;
-    for (auto& s : t->sends) if (wouldLoop (from, s.bus, depth + 1)) return true;
+    // Each bus is looked at once. Following every way through many buses that feed each other would never end.
+    std::set<String> seen; std::vector<String> next { to };
+    while (! next.empty())
+    {
+        const auto id = next.back(); next.pop_back(); if (id == from) return true; if (! seen.insert (id).second) continue; auto* t = track (id); if (t == nullptr || t->kind == Track::Kind::master) continue;
+        if (t->output.isNotEmpty()) next.push_back (t->output); for (auto& s : t->sends) next.push_back (s.bus);
+    }
     return false;
 }
 

@@ -142,7 +142,7 @@ void Session::importFiles (const juce::StringArray& paths, std::optional<int64> 
     juce::Array<File> files; int skipped = 0; for (auto& p : paths) { const File f (p); if (f.hasFileExtension ("mid;midi")) { importMidi (f); if (paths.size() == 1) return; continue; } if (f.hasFileExtension ("yosegi")) { safely ([this, f] { open (f); }); return; } if (isMediaFile (f)) files.add (f); else ++skipped; } if (skipped) say (String (skipped) + (skipped == 1 ? " file is" : " files are") + " not a supported audio or video format", true); if (files.isEmpty()) return;
     auto start = [this, at, trackId, id = current->id] (const File& f, int rate, bool first)
     {
-        jobs.start ("Import " + f.getFileName(), [f, rate] (const Job& j) { return importMedia (f, rate, j); }, [this, at, first, trackId, id] (const Media& m)
+        allowPlace (f.getFullPathName()); jobs.start ("Import " + f.getFileName(), [f, rate] (const Job& j) { return importMedia (f, rate, j); }, [this, at, first, trackId, id] (const Media& m)
         {
             if (current->id != id) return; String made, owner; edit ([&] (Project& p)
             {
@@ -167,7 +167,7 @@ void Session::removeMedia (const String& id)
 {
     edit ([&] (Project& p) { std::set<String> gone { id }; for (auto& [k, m] : p.media) if (m.parentId == id) gone.insert (k); for (auto& g : gone) { p.media.erase (g); if (p.reference == g) p.reference.clear(); } std::vector<String> ids; for (auto& t : p.tracks) if (std::any_of (t->clips.begin(), t->clips.end(), [&] (auto& c) { return gone.contains (c.mediaId); })) ids.push_back (t->id); for (auto& t : ids) std::erase_if (p.edit (t)->clips, [&] (auto& c) { return gone.contains (c.mediaId); }); for (auto& t : trackIds (p)) if (std::any_of (p.track (t)->clips.begin(), p.track (t)->clips.end(), [&] (auto& c) { return std::any_of (c.takes.begin(), c.takes.end(), [&] (auto& k) { return gone.contains (k.mediaId); }); })) for (auto& c : p.edit (t)->clips) { int at = c.take; for (int i = (int) c.takes.size(); --i >= 0;) if (gone.contains (c.takes[(size_t) i].mediaId)) { c.takes.erase (c.takes.begin() + i); if (i < at) --at; } c.take = std::max (0, at); if (c.takes.size() < 2) { c.takes.clear(); c.take = 0; } } });
 }
-void Session::extract (const String& id, const File& folder) { const auto it = current->media.find (id); if (it == current->media.end()) return; jobs.start ("Copy original audio", [f = File (it->second.originalPath), folder] (const Job& j) { return extractOriginal (f, folder, j); }, [this] (const File& f) { say ("Copied the audio without re-encoding", false, "Show in folder", [f] { f.revealToUser(); }); }); }
+void Session::extract (const String& id, const File& folder) { const auto it = current->media.find (id); if (it == current->media.end()) return; if (const auto far = strangePlaces (*current, file); ! far.isEmpty() && reachable (it->second.originalPath, file) == File()) { askForPlaces (far, [this, id, folder] { extract (id, folder); }); return; } jobs.start ("Copy original audio", [f = File (it->second.originalPath), folder] (const Job& j) { return extractOriginal (f, folder, j); }, [this] (const File& f) { say ("Copied the audio without re-encoding", false, "Show in folder", [f] { f.revealToUser(); }); }); }
 
 /* ---------- tracks ---------- */
 void Session::addTrack (Track::Kind k) { int n = 1; for (auto& t : current->tracks) n += t->kind == k; auto t = makeTrack ((k == Track::Kind::bus ? "Bus " : k == Track::Kind::instrument ? "Instrument " : "Track ") + String (n), (int) current->tracks.size(), k); if (k == Track::Kind::instrument) t.effects.push_back (makeEffect (FxType::synth)); edit ([&] (Project& p) { p.add (t); }); selectTrack (t.id); selectClips ({}); }
@@ -481,7 +481,7 @@ void Session::learnNoise (const String& trackId, const String& fxId)
 
 void Session::loadRoom (const String& trackId, const String& fxId, const File& f)
 {
-    jobs.start ("Load " + f.getFileName(), [f, rate = current->sampleRate] (const Job& j) { return importMedia (f, rate, j); }, [this, trackId, fxId, f] (const Media& m) { editEffect (trackId, fxId, [&] (Effect& e) { e.impulse = m.source; e.impulsePath = f.getFullPathName(); if (e.type == FxType::room) e.set ("room", 8); }); say ("Loaded " + m.name); });
+    allowPlace (f.getFullPathName()); jobs.start ("Load " + f.getFileName(), [f, rate = current->sampleRate] (const Job& j) { return importMedia (f, rate, j); }, [this, trackId, fxId, f] (const Media& m) { editEffect (trackId, fxId, [&] (Effect& e) { e.impulse = m.source; e.impulsePath = f.getFullPathName(); if (e.type == FxType::room) e.set ("room", 8); }); say ("Loaded " + m.name); });
 }
 
 /* ---------- automation ---------- */

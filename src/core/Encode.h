@@ -8,6 +8,8 @@ struct FormatSpec { const char* key; const char* label; const char* ext; std::ve
 const std::vector<FormatSpec>& formats();
 const FormatSpec& format (const String& key);
 int maxBitrate (const ExportSettings&);
+/** True for a size like 1920x1080 that a video can have. */
+bool validVideoSize (const String&);
 /** Changes settings a format cannot store to the nearest it can. */
 ExportSettings fitted (ExportSettings, int projectRate);
 /** Bytes, or nothing when the encoder decides and no honest figure exists. */

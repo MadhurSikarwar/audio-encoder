@@ -52,6 +52,22 @@ Media importMedia (const juce::File&, int rate, const Job&);
 juce::File extractOriginal (const juce::File& from, const juce::File& folder, const Job&);
 /** True when the cache file of a source is still there. */
 bool present (const Source&);
+/** True for a source in the cache of this installation. A project may name any file, but only these are played without a look at the recording they came from. */
+bool ownCache (const Source&);
+/** Whether a project may open this path by itself. Another computer on the network is only asked when the project itself lies there, since asking already tells it who you are. */
+bool mayOpen (const String& path, const juce::File& project);
+/** The file at a path from a project, or none when the project may not open it by itself. */
+juce::File reachable (const String& path, const juce::File& project);
+/** Remembers that somebody chose a file or folder here, so that projects may use its place on the network from now on. */
+void allowPlace (const String& path);
+/** The places on the network that a project names and nobody has allowed yet. */
+juce::StringArray strangePlaces (const Project&, const juce::File& project);
+/** Forgets sounds that a project claims to have in the cache of another installation, or anywhere else. They are made again from the recordings. */
+void keepOwnCache (Project&);
+/** Reads a JSON file of ours. Throws when it is damaged, or larger than such a file can be. */
+var readJson (const juce::File&, int64 mostBytes);
+/** Where the recovery copy of a project belongs. Whatever its id says, that is directly in this folder. */
+juce::File recoveryFile (const juce::File& folder, const String& projectId);
 /** Stable name for a cache entry built from its inputs. */
 String cacheKey (const String& inputs);
 } // namespace yosegi

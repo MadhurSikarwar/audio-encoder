@@ -13,6 +13,8 @@ const std::vector<FormatSpec>& formats()
 const FormatSpec& format (const String& k) { for (auto& f : formats()) if (k == f.key) return f; return formats().front(); }
 int maxBitrate (const ExportSettings& s) { return s.format == "mp3" ? 320 : 256 * (s.channels > 0 ? s.channels : 2); }
 
+bool validVideoSize (const String& s) { const auto w = s.upToFirstOccurrenceOf ("x", false, false), h = s.fromFirstOccurrenceOf ("x", false, false); auto ok = [] (const String& v) { return v.isNotEmpty() && v.length() <= 4 && v.containsOnly ("0123456789") && v.getIntValue() >= 16 && v.getIntValue() % 2 == 0; }; return ok (w) && ok (h); }
+
 ExportSettings fitted (ExportSettings s, int rate)
 {
     const auto& f = format (s.format); s.format = f.key; auto has = [] (auto& v, int x) { return std::find (v.begin(), v.end(), x) != v.end(); };

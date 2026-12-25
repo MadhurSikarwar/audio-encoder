@@ -27,16 +27,19 @@ bool Session::save (const File& target)
 {
     auto f = target.withFileExtension ("yosegi"); Project p = withPluginState(); if (p.name == "Untitled" || file == File()) p.name = f.getFileNameWithoutExtension(); auto v = toVar (p);
     // Relative paths let a project folder be moved or copied to another computer.
-    if (auto* a = v["media"].getArray()) for (auto& m : *a) if (const File o (m["originalPath"].toString()); o.existsAsFile() && o.getFullPathName().substring (0, 2) == f.getFullPathName().substring (0, 2)) m.getDynamicObject()->setProperty ("relativePath", o.getRelativePathFrom (f.getParentDirectory()));
+    if (auto* a = v["media"].getArray()) for (auto& m : *a) if (const auto o = reachable (m["originalPath"].toString(), f); o.existsAsFile() && o.getFullPathName().substring (0, 2) == f.getFullPathName().substring (0, 2)) m.getDynamicObject()->setProperty ("relativePath", o.getRelativePathFrom (f.getParentDirectory()));
     if (! writeSafely (f, juce::JSON::toString (v), f.getSiblingFile (f.getFileName() + ".bak"))) { say ("Could not save to " + f.getFullPathName() + ". What was saved there before is unchanged.", true); return false; }
     current = std::make_shared<const Project> (std::move (p)); saved = current; file = f; savedAt = juce::Time::getCurrentTime(); lastKey.clear(); clearAutosave(); remember (f); notify (projectChange | saveChange); return true;
 }
+
+/** Far more than the notes, curves and plugin settings of any song take. */
+static constexpr int64 mostBytes = 1LL << 29;
 
 void Session::open (const File& f)
 {
     try
     {
-        auto v = juce::JSON::parse (f.loadFileAsString()); if (auto* a = v["media"].getArray()) for (auto& m : *a) if (! File::isAbsolutePath (m["originalPath"].toString()) || ! File (m["originalPath"].toString()).existsAsFile()) if (const auto r = m["relativePath"].toString(); r.isNotEmpty()) if (const auto x = f.getParentDirectory().getChildFile (r); x.existsAsFile()) m.getDynamicObject()->setProperty ("originalPath", x.getFullPathName());
+        auto v = readJson (f, mostBytes); if (auto* a = v["media"].getArray()) for (auto& m : *a) if (auto* o = m.getDynamicObject(); o && ! reachable (m["originalPath"].toString(), f).existsAsFile()) if (const auto r = m["relativePath"].toString(); r.isNotEmpty()) if (const auto x = reachable (f.getParentDirectory().getChildFile (r).getFullPathName(), f); x.existsAsFile()) o->setProperty ("originalPath", x.getFullPathName());
         restore (projectFrom (v), f, false);
     }
     catch (const std::exception& e) { say (f.existsAsFile() ? f.getFileName() + ": " + e.what() : "File not found: " + f.getFullPathName(), true); }
@@ -45,25 +48,29 @@ void Session::open (const File& f)
 /** Rebuilds whatever the cache no longer holds, then shows the project. */
 void Session::restore (Project p, const File& f, bool unsaved)
 {
-    struct Result { Project project; juce::StringArray missing; };
+    keepOwnCache (p); if (! mayOpen (p.exporting.cover, f)) p.exporting.cover.clear(); struct Result { Project project; juce::StringArray missing; };
     jobs.start ("Open " + p.name, [p, f] (const Job& job)
     {
         Result r { p, {} }; auto& q = r.project; int n = 0; for (int pass = 0; pass < 2; ++pass) for (auto& [id, m] : q.media)
         {
             if ((m.kind == Media::Kind::stem) != (pass == 1)) continue; job.update ((double) n++ / (double) (q.media.size() + 1), "Loading " + m.name); if (present (m.source)) continue;
-            try { if (pass == 0) { if (! File (m.originalPath).existsAsFile() && f != File()) for (auto& nextTo : { f.getParentDirectory(), f.getSiblingFile (f.getFileNameWithoutExtension() + " media") }) if (const auto x = nextTo.getChildFile (File (m.originalPath).getFileName()); x.existsAsFile()) { m.originalPath = x.getFullPathName(); break; } const auto x = importMedia (File (m.originalPath), q.sampleRate, job); if (x.hash != m.hash) r.missing.add (m.name + " (the file has changed)"); m.source = x.source; m.hash = x.hash; } else if (const auto o = q.media.find (m.parentId); o != q.media.end()) for (auto& s : yosegi::separate (o->second.source, q.sampleRate, m.model, Device::automatic, 1, job).stems) if (s.name == m.stem) m.source = s.source; }
+            try { if (pass == 0) { if (! reachable (m.originalPath, f).existsAsFile() && f != File()) for (auto& nextTo : { f.getParentDirectory(), f.getSiblingFile (f.getFileNameWithoutExtension() + " media") }) if (const auto x = nextTo.getChildFile (File (m.originalPath).getFileName()); x.existsAsFile()) { m.originalPath = x.getFullPathName(); break; } const auto x = importMedia (reachable (m.originalPath, f), q.sampleRate, job); if (x.hash != m.hash) r.missing.add (m.name + " (the file has changed)"); m.source = x.source; m.hash = x.hash; } else if (const auto o = q.media.find (m.parentId); o != q.media.end()) for (auto& s : yosegi::separate (o->second.source, q.sampleRate, m.model, Device::automatic, 1, job).stems) if (s.name == m.stem) m.source = s.source; }
             catch (const Cancelled&) { throw; } catch (const std::exception&) { r.missing.add (m.name); }
         }
         std::vector<String> ids; for (auto& t : q.tracks) ids.push_back (t->id);
-        for (auto& id : owners (q)) { const auto lostRoom = [] (const Effect& e) { return e.impulse.frames > 0 && ! present (e.impulse); }; if (const auto& fx = *q.effectsOf (id); std::none_of (fx.begin(), fx.end(), lostRoom)) continue; for (auto& e : *q.editEffects (id)) if (lostRoom (e)) { try { e.impulse = importMedia (File (e.impulsePath), q.sampleRate, job).source; } catch (const Cancelled&) { throw; } catch (const std::exception&) { r.missing.add (File (e.impulsePath).getFileName()); } } }
+        for (auto& id : owners (q)) { const auto lostRoom = [] (const Effect& e) { return e.impulse.frames > 0 && ! present (e.impulse); }; if (const auto& fx = *q.effectsOf (id); std::none_of (fx.begin(), fx.end(), lostRoom)) continue; for (auto& e : *q.editEffects (id)) if (lostRoom (e)) { try { e.impulse = importMedia (reachable (e.impulsePath, f), q.sampleRate, job).source; } catch (const Cancelled&) { throw; } catch (const std::exception&) { r.missing.add (File (e.impulsePath).getFileName()); } } }
         for (auto& id : ids) for (auto& c : q.edit (id)->clips) if (const auto m = q.media.find (c.mediaId); m != q.media.end()) { if (present (c.source) && present (c.dry)) continue; try { const auto s = renderRecipe (m->second.source, q.sampleRate, { c.speed, c.semitones, c.keepPitch, c.reversed, c.edits }, job); c.source = s.first; c.dry = s.second; } catch (const Cancelled&) { throw; } catch (const std::exception&) {} }
         return r;
     }, [this, f, unsaved, was = current] (const Result& r)
     {
-        auto show = [this, f, unsaved, r] { replace (r.project, f, unsaved); if (f != File()) remember (f); if (! r.missing.isEmpty()) { const bool gone = ! missing().empty(); say ((gone ? "Could not find: " : "Changed since last time: ") + r.missing.joinIntoString (", ") + (gone ? ". Those clips stay silent until you show where the files are." : ""), gone, gone ? "Search a folder..." : "", [this] { if (openDialog) openDialog ("search", {}); }); } };
+        auto show = [this, f, unsaved, r] { replace (r.project, f, unsaved); if (f != File()) remember (f); if (! r.missing.isEmpty()) { const bool gone = ! missing().empty(); say ((gone ? "Could not find: " : "Changed since last time: ") + r.missing.joinIntoString (", ") + (gone ? ". Those clips stay silent until you show where the files are." : ""), gone, gone ? "Search a folder..." : "", [this] { if (openDialog) openDialog ("search", {}); }); }
+            if (const auto far = strangePlaces (r.project, f); ! far.isEmpty() && ! r.missing.isEmpty()) askForPlaces (far, [this, f] { if (f != File()) open (f); }); };
         if (current == was) show(); else safely (show); // the old project was changed while this one loaded
     });
 }
+
+/** Another computer learns who you are as soon as it is asked for a file, so a project alone is no reason to ask it. */
+void Session::askForPlaces (const juce::StringArray& far, std::function<void()> then) { say ("This project uses files on " + far.joinIntoString (", ") + ". Yosegi looks there only when you allow it.", true, "Allow", [far, then] { for (auto& p : far) allowPlace (p); then(); }); }
 
 /* ---------- lost files ---------- */
 bool Session::lost (const Media& m) const { return m.kind != Media::Kind::stem && ! present (m.source); }
@@ -72,14 +79,14 @@ std::vector<String> Session::missing() const { std::vector<String> v; for (auto&
 void Session::searchFolder (const File& folder)
 {
     struct Want { String id, name; }; std::vector<Want> want; for (auto& id : missing()) want.push_back ({ id, File (current->media.at (id).originalPath).getFileName() }); if (want.empty()) return;
-    jobs.start ("Search " + folder.getFileName(), [want, folder] (const Job& j)
+    allowPlace (folder.getFullPathName()); jobs.start ("Search " + folder.getFileName(), [want, folder] (const Job& j)
     {
         std::map<String, File> found; int n = 0;
         for (const auto& e : juce::RangedDirectoryIterator (folder, true, "*", File::findFiles)) { if ((++n & 255) == 0) { j.check(); j.update (0.5, String (n) + " files"); } for (auto& w : want) if (! found.contains (w.id) && e.getFile().getFileName().equalsIgnoreCase (w.name)) found[w.id] = e.getFile(); if (found.size() == want.size()) break; }
         return found;
     }, [this, n = want.size()] (const std::map<String, File>& found) { if (found.empty()) { say (n == 1 ? "That recording is not in this folder" : "None of the missing recordings are in this folder", true); return; } relink (found, false); });
 }
-void Session::locate (const String& id, const File& f) { relink ({ { id, f } }, true); }
+void Session::locate (const String& id, const File& f) { allowPlace (f.getFullPathName()); relink ({ { id, f } }, true); }
 
 /** Reads the files again, then renders the clips and stems that depend on them. */
 void Session::relink (const std::map<String, File>& found, bool lookAround)
@@ -100,14 +107,15 @@ void Session::relink (const std::map<String, File>& found, bool lookAround)
 }
 
 /* ---------- recovery ---------- */
-File Session::autosaveFile (const String& id) const { const auto d = Folders::home().getChildFile ("autosave"); d.createDirectory(); return d.getChildFile (id + ".json"); }
+File Session::autosaveFile (const String& id) const { const auto d = Folders::home().getChildFile ("autosave"); d.createDirectory(); return recoveryFile (d, id); }
 void Session::clearAutosave() { autosaveFile (current->id).deleteFile(); autosaved = current; }
 std::vector<Autosaved> Session::autosaves() const
 {
-    std::vector<Autosaved> r; for (auto& f : Folders::home().getChildFile ("autosave").findChildFiles (File::findFiles, false, "*.json")) { const auto v = juce::JSON::parse (f.loadFileAsString()); if (v["project"].isObject()) r.push_back ({ f, v["project"]["name"].toString(), v["path"].toString(), juce::Time ((int64) v["saved"]) }); else f.deleteFile(); }
+    // One that cannot be read is left alone. Another program may be holding it, and somebody may still get something out of it.
+    std::vector<Autosaved> r; for (auto& f : Folders::home().getChildFile ("autosave").findChildFiles (File::findFiles, false, "*.json")) try { if (f.isSymbolicLink()) continue; const auto v = readJson (f, mostBytes); if (v["project"].isObject()) r.push_back ({ f, v["project"]["name"].toString(), v["path"].toString(), juce::Time ((int64) v["saved"]) }); } catch (const std::exception&) {}
     std::sort (r.begin(), r.end(), [] (auto& a, auto& b) { return a.saved > b.saved; }); return r;
 }
-void Session::recover (const Autosaved& a) { try { restore (projectFrom (juce::JSON::parse (a.file.loadFileAsString())["project"]), a.path.isEmpty() ? File() : File (a.path), true); } catch (const std::exception& e) { say (e.what(), true); } }
+void Session::recover (const Autosaved& a) { try { restore (projectFrom (readJson (a.file, mostBytes)["project"]), File::isAbsolutePath (a.path) ? File (a.path) : File(), true); } catch (const std::exception& e) { say (e.what(), true); } }
 void Session::discard (const Autosaved& a) { a.file.deleteFile(); }
 
 /* ---------- lists and presets ---------- */
@@ -125,7 +133,7 @@ void Session::saveExportPreset (const String& n, const ExportSettings& s) { auto
 
 void Session::collect()
 {
-    if (file == File()) { say ("Save the project first"); return; } const auto folder = file.getSiblingFile (file.getFileNameWithoutExtension() + " media"); std::map<String, File> from; for (auto& [id, m] : current->media) if (m.kind != Media::Kind::stem) from[id] = File (m.originalPath); for (auto& o : owners (*current)) for (auto& e : *current->effectsOf (o)) if (e.impulse.frames > 0) from["fx:" + o + ":" + e.id] = File (e.impulsePath);
+    if (file == File()) { say ("Save the project first"); return; } if (const auto far = strangePlaces (*current, file); ! far.isEmpty()) { askForPlaces (far, [this] { collect(); }); return; } const auto folder = file.getSiblingFile (file.getFileNameWithoutExtension() + " media"); std::map<String, File> from; for (auto& [id, m] : current->media) if (m.kind != Media::Kind::stem) from[id] = File (m.originalPath); for (auto& o : owners (*current)) for (auto& e : *current->effectsOf (o)) if (e.impulse.frames > 0) from["fx:" + o + ":" + e.id] = File (e.impulsePath);
     jobs.start ("Copy media", [folder, from] (const Job& j) { folder.createDirectory(); std::map<String, String> to; for (auto& [id, f] : from) { j.update ((double) to.size() / (double) from.size(), f.getFileName()); if (f.getParentDirectory() == folder) continue; if (! f.existsAsFile()) throw std::runtime_error (("File not found: " + f.getFullPathName()).toStdString()); auto t = folder.getChildFile (f.getFileName()); if (t.existsAsFile() && ! t.hasIdenticalContentTo (f)) t = t.getNonexistentSibling(); if (! t.existsAsFile() && ! f.copyFileTo (t)) throw std::runtime_error ("The files could not be copied"); to[id] = t.getFullPathName(); } return to; },
         [this, folder] (const std::map<String, String>& to) { edit ([&] (Project& p) { for (auto& [id, path] : to) if (auto it = p.media.find (id); it != p.media.end()) it->second.originalPath = path; else if (id.startsWith ("fx:")) if (auto* fx = p.editEffects (id.substring (3).upToFirstOccurrenceOf (":", false, false))) for (auto& e : *fx) if (id.endsWith (e.id)) e.impulsePath = path; }); save (file); say ("Copied the recordings next to the project", false, "Show in folder", [folder] { folder.revealToUser(); }); });
 }

@@ -121,7 +121,7 @@ void Engine::setProject (const Project& p)
 
     // Who feeds whom. A sidechain that would make a circle is ignored and the effect listens to itself.
     std::vector<std::vector<int>> feeds ((size_t) count);
-    std::function<bool (int, int)> needs = [&] (int a, int b) { if (a == b) return true; for (int f : feeds[(size_t) a]) if (needs (f, b)) return true; return false; };
+    auto needs = [&] (int a, int b) { std::vector<bool> seen ((size_t) count); std::vector<int> next { a }; while (! next.empty()) { const int i = next.back(); next.pop_back(); if (i == b) return true; if (seen[(size_t) i]) continue; seen[(size_t) i] = true; for (int f : feeds[(size_t) i]) next.push_back (f); } return false; };
     auto link = [&] (int from, int to) { if (from < 0 || to < 0 || needs (from, to)) return false; feeds[(size_t) to].push_back (from); return true; };
     auto outputOf = [&] (const Track& t) { const int o = t.output.isEmpty() ? master : find (t.output); return o >= 0 && all[(size_t) o]->kind == Track::Kind::bus ? o : master; };
     for (int i = 0; i < master; ++i) { link (i, outputOf (*all[(size_t) i])); for (auto& s : all[(size_t) i]->sends) if (const int b = find (s.bus); b >= 0 && all[(size_t) b]->kind == Track::Kind::bus) link (i, b); }
