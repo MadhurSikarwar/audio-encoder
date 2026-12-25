@@ -1,9 +1,11 @@
 #include "Media.h"
+#include "System.h"
 
 namespace yosegi
 {
 [[noreturn]] static void fail (const String& m) { throw std::runtime_error (m.toStdString()); }
-void Job::check() const { if (cancelled && cancelled()) throw Cancelled(); }
+void Job::check() const { for (;; juce::Thread::sleep (30)) { if (cancelled && cancelled()) throw Cancelled(); if (! paused || ! paused()) return; } }
+Job Job::part (double lo, double hi, const String& what) const { return { [f = progress, lo, hi, what] (double p, const String& m) { if (f) f (lo + (hi - lo) * p, m.isEmpty() ? what : m); }, cancelled, paused }; }
 
 juce::File Folders::home()
 {
@@ -31,18 +33,16 @@ String toolPath (const String& name)
 
 String runTool (const juce::StringArray& args, const Job& job, const std::function<void (const String&)>& onLine)
 {
-    juce::ChildProcess p; if (! p.start (args)) fail ("Could not start " + juce::File (args[0]).getFileName());
-    juce::MemoryOutputStream all, line; char buf[4096];
+    Process p (args); if (! p.started()) fail ("Could not start " + juce::File (args[0]).getFileName());
+    juce::MemoryOutputStream all, line; char buf[4096]; auto follow = [&] { if (! job.paused || ! job.paused()) return; p.hold (true); job.check(); p.hold (false); }; // the program itself stands still while the job is paused
     for (;;)
     {
-        // The read blocks until the program writes or ends, so programs are asked to report progress regularly.
-        const int n = p.readProcessOutput (buf, sizeof (buf)); if (n <= 0) break;
-        if (job.cancelled && job.cancelled()) { p.kill(); throw Cancelled(); }
+        follow(); if (job.cancelled && job.cancelled()) { p.kill(); throw Cancelled(); } const int n = p.read (buf, sizeof (buf), 50); if (n < 0) break; if (n == 0) continue; follow();
         all.write (buf, (size_t) n); if (! onLine) continue;
         for (int i = 0; i < n; ++i) if (buf[i] == '\n' || buf[i] == '\r') { if (line.getDataSize()) onLine (line.toUTF8()); line.reset(); } else line.writeByte (buf[i]);
     }
-    p.waitForProcessToFinish (30000); const auto text = all.toUTF8();
-    if (p.getExitCode() != 0)
+    const auto text = all.toUTF8();
+    if (p.exitCode (30000) != 0)
     {
         job.check(); auto lines = juce::StringArray::fromLines (text.trimEnd());
         for (int i = lines.size(); --i >= 0;) if (lines[i].trim().isEmpty() || lines[i].upToFirstOccurrenceOf ("=", false, false).containsOnly ("abcdefghijklmnopqrstuvwxyz0123456789_")) lines.remove (i); // progress lines, not messages
@@ -60,15 +60,22 @@ String cacheKey (const String& s)
     return String::toHexString ((int64) a).paddedLeft ('0', 16) + String::toHexString ((int64) b).paddedLeft ('0', 16);
 }
 
+/** Adds the tags of a file or stream under one spelling. What belongs to the old file rather than to the music is left out. */
+static void readTags (std::map<String, String>& to, const var& from)
+{
+    static const juce::StringArray known { "title", "artist", "album", "album_artist", "composer", "performer", "genre", "date", "comment", "track", "disc", "lyrics", "copyright", "publisher" }, old { "encoder", "encoded_by", "major_brand", "minor_version", "compatible_brands", "creation_time", "handler_name", "vendor_id", "language", "duration", "bps", "number_of_frames", "number_of_bytes", "itunsmpb", "itunnorm", "itunpgap", "metadata_block_picture", "coverart" };
+    if (auto* o = from.getDynamicObject()) for (auto& p : o->getProperties()) { const auto name = p.name.toString(), low = name.toLowerCase(); if (old.contains (low) || low.startsWith ("_statistics") || low.startsWith ("id3v2_priv")) continue; to[known.contains (low) ? low : name] = p.value.toString(); }
+}
+
 Probe probe (const juce::File& f)
 {
     String text; try { text = runTool ({ toolPath ("ffprobe"), "-v", "error", "-print_format", "json", "-show_format", "-show_streams", f.getFullPathName() }, {}); } catch (const std::exception& e) { if (String (e.what()).contains ("not found")) throw; fail (f.getFileName() + " is not a readable media file"); }
     const auto d = juce::JSON::parse (text.fromFirstOccurrenceOf ("{", true, false)); const auto& fmt = d["format"]; Probe p; const var* a = nullptr;
-    if (auto* st = d["streams"].getArray()) for (auto& s : *st) { if (s["codec_type"] == "audio" && a == nullptr) a = &s; if (s["codec_type"] == "video" && (int) s["disposition"]["attached_pic"] == 0) p.video = true; }
+    if (auto* st = d["streams"].getArray()) for (auto& s : *st) { if (s["codec_type"] == "audio" && a == nullptr) a = &s; if (s["codec_type"] != "video") continue; if ((int) s["disposition"]["attached_pic"] == 0) p.video = true; else if (p.cover < 0 || s["tags"]["comment"].toString().startsWithIgnoreCase ("Cover (front)")) p.cover = (int) s["index"]; }
     if (a == nullptr) fail (f.getFileName() + " has no audio stream");
     const auto& s = *a; auto& i = p.info; const auto sf = s["sample_fmt"].toString(); i.codec = s["codec_name"].toString(); i.container = fmt["format_name"].toString(); i.sampleRate = s["sample_rate"].toString().getIntValue(); i.channels = (int) s["channels"];
-    i.bitDepth = s["bits_per_raw_sample"].toString().getIntValue(); if (! i.bitDepth) i.bitDepth = s["bits_per_sample"].toString().getIntValue(); i.bitRate = s["bit_rate"].toString().getIntValue(); if (! i.bitRate) i.bitRate = fmt["bit_rate"].toString().getIntValue();
-    i.duration = s["duration"].toString().getDoubleValue(); if (i.duration <= 0) i.duration = fmt["duration"].toString().getDoubleValue(); if (i.sampleRate <= 0 || i.channels <= 0) fail (f.getFileName() + " has an unreadable audio stream"); return p;
+    i.bitDepth = s["bits_per_raw_sample"].toString().getIntValue(); if (! i.bitDepth) i.bitDepth = s["bits_per_sample"].toString().getIntValue(); i.bitRate = s["bit_rate"].toString().getIntValue(); if (! i.bitRate && ! p.video) i.bitRate = fmt["bit_rate"].toString().getIntValue();
+    i.duration = s["duration"].toString().getDoubleValue(); if (i.duration <= 0) i.duration = fmt["duration"].toString().getDoubleValue(); if (i.sampleRate <= 0 || i.channels <= 0) fail (f.getFileName() + " has an unreadable audio stream"); if (i.container.contains ("ogg")) readTags (p.tags, s["tags"]); /* Ogg keeps its tags with the sound */ readTags (p.tags, fmt["tags"]); return p;
 }
 
 static String contentHash (const juce::File& f, const Job& job)
@@ -84,6 +91,14 @@ static String contentHash (const juce::File& f, const Job& job)
     return String::toHexString ((int64) a).paddedLeft ('0', 16) + String::toHexString ((int64) (b ^ (juce::uint64) f.getSize())).paddedLeft ('0', 16);
 }
 
+Source decode (const juce::File& f, const MediaInfo& info, int rate, const juce::File& to, const Job& job)
+{
+    const int ch = std::min (2, info.channels); juce::StringArray a { toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y", "-progress", "pipe:1", "-stats_period", "0.2", "-i", f.getFullPathName(), "-map", "0:a:0", "-vn", "-ac", String (ch) };
+    if (info.sampleRate != rate) a.addArray ({ "-af", "aresample=" + String (rate) + ":resampler=soxr:precision=28" }); a.addArray ({ "-f", "f32le", "-c:a", "pcm_f32le", to.getFullPathName() });
+    runTool (a, job, [&] (const String& l) { if (l.startsWith ("out_time_us=") && info.duration > 0) job.update (l.substring (12).getDoubleValue() / 1e6 / info.duration); });
+    if (to.getSize() < 4 * ch) fail (f.getFileName() + " contains no audio"); return { to.getFullPathName(), to.getSize() / (4 * ch), ch };
+}
+
 Media importMedia (const juce::File& f, int rate, const Job& job)
 {
     if (! f.existsAsFile()) fail ("File not found: " + f.getFullPathName());
@@ -92,10 +107,7 @@ Media importMedia (const juce::File& f, int rate, const Job& job)
     if (! out.existsAsFile())
     {
         const auto temp = out.getSiblingFile (out.getFileNameWithoutExtension() + "." + newId().substring (0, 6) + ".part"); struct Clean { juce::File f; ~Clean() { f.deleteFile(); } } clean { temp };
-        juce::StringArray a { toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y", "-progress", "pipe:1", "-stats_period", "0.2", "-i", f.getFullPathName(), "-map", "0:a:0", "-vn", "-ac", String (ch) };
-        if (p.info.sampleRate != rate) a.addArray ({ "-af", "aresample=" + String (rate) + ":resampler=soxr:precision=28" }); a.addArray ({ "-f", "f32le", "-c:a", "pcm_f32le", temp.getFullPathName() });
-        runTool (a, job, [&] (const String& l) { if (l.startsWith ("out_time_us=") && p.info.duration > 0) job.update (0.05 + 0.9 * l.substring (12).getDoubleValue() / 1e6 / p.info.duration, "Decoding"); });
-        if (temp.getSize() < 4 * ch) fail (f.getFileName() + " contains no audio"); if (! temp.moveFileTo (out)) fail ("Could not write to " + out.getParentDirectory().getFullPathName());
+        decode (f, p.info, rate, temp, job.part (0.05, 0.95, "Decoding")); if (! temp.moveFileTo (out)) fail ("Could not write to " + out.getParentDirectory().getFullPathName());
     }
     m.source = { out.getFullPathName(), out.getSize() / (4 * ch), ch }; return m;
 }
