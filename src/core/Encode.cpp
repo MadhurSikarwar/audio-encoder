@@ -136,42 +136,60 @@ static String placed (const String& kind, const juce::StringArray& from)
     } return {};
 }
 
-Encoded encodeSurround (const juce::File& from, const MediaInfo& info, const ExportSettings& asked, const juce::File& out, const Job& job, bool replace)
+Encoded encodeSurround (const juce::File& from, const MediaInfo& info, const ExportSettings& asked, const juce::File& out, const Job& job, bool replace, double down)
 {
-    if (info.channels < 1 || info.channels > maxChannels) throw std::runtime_error (("Yosegi cannot store " + String (info.channels) + " channels").toStdString()); const auto s = checked (asked, info.sampleRate, info.channels); checkTarget (s, out, replace); Temps temp; juce::StringArray f; const bool fewer = ! format (s.format).lossy && s.bitDepth < 32 && s.dither; if (s.sampleRate != info.sampleRate || fewer) f.add ("aresample=" + String (s.sampleRate) + (s.sampleRate != info.sampleRate ? ":resampler=soxr:precision=28" : "") + (fewer ? String (s.bitDepth == 16 ? ":osf=s16" : ":osf=s32:output_sample_bits=24") + ":dither_method=triangular" : String())); const bool lossy = format (s.format).lossy; const auto p = lossy ? placed (s.format, placesOf (info)) : String(); if (lossy ? p.isEmpty() : s.format == "flac" && info.channels > 8) throw std::runtime_error ((String (format (s.format).label) + " has no place for some channels of this file (" + (info.layout.isEmpty() ? String (info.channels) + " channels" : info.layout) + "). Choose " + (info.channels > 8 ? "WAV" : "FLAC or WAV") + ", or Stereo as the channels.").toStdString()); if (lossy) f.add (p);
+    if (info.channels < 1 || info.channels > maxChannels) throw std::runtime_error (("Yosegi cannot store " + String (info.channels) + " channels").toStdString()); const auto s = checked (asked, info.sampleRate, info.channels); checkTarget (s, out, replace); Temps temp; juce::StringArray f; if (down > 0) f.add ("volume=" + String (-down, 3) + "dB:precision=double"); const bool fewer = ! format (s.format).lossy && s.bitDepth < 32 && s.dither; if (s.sampleRate != info.sampleRate || fewer) f.add ("aresample=" + String (s.sampleRate) + (s.sampleRate != info.sampleRate ? ":resampler=soxr:precision=28" : "") + (fewer ? String (s.bitDepth == 16 ? ":osf=s16" : ":osf=s32:output_sample_bits=24") + ":dither_method=triangular" : String())); const bool lossy = format (s.format).lossy; const auto p = lossy ? placed (s.format, placesOf (info)) : String(); if (lossy ? p.isEmpty() : s.format == "flac" && info.channels > 8) throw std::runtime_error ((String (format (s.format).label) + " has no place for some channels of this file (" + (info.layout.isEmpty() ? String (info.channels) + " channels" : info.layout) + "). Choose " + (info.channels > 8 ? "WAV" : "FLAC or WAV") + ", or Stereo as the channels.").toStdString()); if (lossy) f.add (p);
     juce::StringArray codec; if (! f.isEmpty()) codec.addArray ({ "-af", f.joinIntoString (",") }); codec.addArray (codecArgs (s)); if (s.format == "opus") codec.addArray ({ "-mapping_family", "1" }); /* the encoder leaves the channels in the wrong order unless it is told that they stand for speakers */ return pack (onlyFile (from), codec, s, std::max (0.01, info.duration), out, temp, job, 0, replace);
 }
 
-/** The loudness of more than two channels, from FFmpeg's meter. It knows what the rear channels weigh, and ours is made for stereo. */
-static LoudnessReport measureSurround (const juce::File& f, const MediaInfo& info, const Job& job)
+double truePeakOf (const Source& s, const Job& job)
 {
-    juce::StringArray a { toolPath ("ffmpeg"), "-hide_banner", "-nostdin", "-nostats", "-progress", "pipe:1", "-stats_period", "0.2" }; a.addArray (onlyFile (f)); a.addArray ({ "-map", "0:a:0", "-af", "ebur128=peak=true:framelog=quiet", "-f", "null", "-" }); const auto text = runTool (a, job, progressOf (job, 0, 1, std::max (0.01, info.duration), "")).fromLastOccurrenceOf ("Summary:", false, false); if (! text.contains ("I:")) throw std::runtime_error (("Could not measure " + f.getFileName()).toStdString());
-    auto value = [&text] (const char* name) { const auto v = text.fromFirstOccurrenceOf (name, false, false).trimStart(); return v.startsWith ("-inf") ? -INFINITY : v.getDoubleValue(); }; LoudnessReport r; r.integrated = value ("I:"); if (r.integrated <= -70) r.integrated = -INFINITY; r.range = value ("LRA:"); r.truePeakDb = r.samplePeakDb = value ("Peak:"); return r;
+    constexpr int points = 8, taps = 128, half = taps / 2; using Row = std::array<float, taps>; static const auto table = [] { std::array<Row, points - 1> h {}; for (int p = 0; p < points - 1; ++p) { std::array<double, taps> v; double sum = 0; for (int k = 0; k < taps; ++k) { const double x = k - half + 1 - (p + 1.0) / points, u = x / half; sum += v[(size_t) k] = std::sin (pi * x) / (pi * x) * bessel0 (5 * std::sqrt (std::max (0.0, 1 - u * u))); } for (int k = 0; k < taps; ++k) h[(size_t) p][(size_t) k] = (float) (v[(size_t) k] / sum); } return h; }();
+    const auto in = PcmFile::open (s); if (! in) throw std::runtime_error ("The sound is missing"); const auto* data = in->data(); const int channels = in->channels; const int64 n = s.frames; float best = 0;
+    for (int c = 0; c < channels; ++c)
+    {
+        auto at = [=] (int64 i) { const float v = i < 0 || i >= n ? 0.f : data[i * channels + c]; return std::isfinite (v) ? v : 0.f; }; TruePeak quick;
+        for (int64 i = 0; i < n + TruePeak::delay; ++i)
+        {
+            if ((i & 0xfffff) == 0) job.update ((c + (double) i / (double) n) / channels); if (quick.tick (at (i)) <= best * 0.6) continue;
+            const int64 j = i - TruePeak::delay; Row x; for (int k = 0; k < taps; ++k) x[(size_t) k] = at (j - half + 1 + k); best = std::max (best, std::abs (at (j)));
+            for (auto& h : table) { std::array<float, 8> sum {}; for (size_t k = 0; k < taps; k += 8) for (size_t l = 0; l < 8; ++l) sum[l] += h[k + l] * x[k + l]; best = std::max (best, std::abs (sum[0] + sum[1] + sum[2] + sum[3] + sum[4] + sum[5] + sum[6] + sum[7])); }
+        }
+    } return gainToDb (best);
+}
+
+/** The loudness of more than two channels, from FFmpeg's meter. It knows what the rear channels weigh, and ours is made for stereo. */
+static LoudnessReport measureSurround (const juce::File& f, const MediaInfo& info, const Job& whole)
+{
+    const auto job = whole.part (0, 0.5);     juce::StringArray a { toolPath ("ffmpeg"), "-hide_banner", "-nostdin", "-nostats", "-progress", "pipe:1", "-stats_period", "0.2" }; a.addArray (onlyFile (f)); a.addArray ({ "-map", "0:a:0", "-af", "ebur128=peak=true:framelog=quiet", "-f", "null", "-" }); const auto text = runTool (a, job, progressOf (job, 0, 1, std::max (0.01, info.duration), "")).fromLastOccurrenceOf ("Summary:", false, false); if (! text.contains ("I:")) throw std::runtime_error (("Could not measure " + f.getFileName()).toStdString());
+    auto value = [&text] (const char* name) { const auto v = text.fromFirstOccurrenceOf (name, false, false).trimStart(); return v.startsWith ("-inf") ? -INFINITY : v.getDoubleValue(); }; LoudnessReport r; r.integrated = value ("I:"); if (r.integrated <= -70) r.integrated = -INFINITY; r.range = value ("LRA:"); r.samplePeakDb = value ("Peak:");
+    Temps temp; const auto raw = temp (".all.f32"); a = { toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y" }; a.addArray (onlyFile (f)); a.addArray ({ "-map", "0:a:0", "-f", "f32le", raw.getFullPathName() }); runTool (a, whole); r.truePeakDb = truePeakOf ({ raw.getFullPathName(), raw.getSize() / (4 * info.channels), info.channels }, whole.part (0.6, 1)); return r;
 }
 
 LoudnessReport measureFile (const juce::File& f, const Job& job)
 {
     const auto info = probe (f, job).info; if (info.channels > 2) return measureSurround (f, info, job); Temps temp; const auto s = decode (f, info, info.sampleRate, temp (".f32"), job.part (0, 0.5));
     const auto pcm = PcmFile::open (s); if (! pcm) throw std::runtime_error (("Could not read " + f.getFileName() + " back").toStdString()); LoudnessMeter m (info.sampleRate); constexpr int B = 1 << 14; std::vector<float> L (B), R (B); const std::vector<float> none (B);
-    for (int64 at = 0; at < pcm->frames; at += B) { const int n = (int) std::min<int64> (B, pcm->frames - at); pcm->read (at, n, L.data(), R.data()); m.process (L.data(), pcm->channels == 1 ? none.data() : R.data(), n); if ((at & 0xfffff) == 0) job.update (0.5 + 0.5 * (double) at / (double) pcm->frames); } return m.report();
+    for (int64 at = 0; at < pcm->frames; at += B) { const int n = (int) std::min<int64> (B, pcm->frames - at); pcm->read (at, n, L.data(), R.data()); m.process (L.data(), pcm->channels == 1 ? none.data() : R.data(), n); if ((at & 0xfffff) == 0) job.update (0.5 + 0.3 * (double) at / (double) pcm->frames); } auto r = m.report(); r.truePeakDb = truePeakOf (s, job.part (0.8, 1)); return r;
 }
 
-String Checked::note (double ceiling) const
+String Checked::note (const Ceiling& c) const
 {
-    if (over && loudness) return "The true peak is " + String (loudness->truePeakDb, 1) + " dBTP, which is above the ceiling of " + String (ceiling, 1); if (down > 0) return "It is " + String (down, 1) + " dB quieter than asked for, because its peaks would not keep to " + String (ceiling, 1) + " dBTP otherwise";
-    return lowered ? "The limiter was set to " + String (limiter, 1) + " dBTP so that the finished file keeps to " + String (ceiling, 1) : String();
+    if (over && loudness) return "Warning: the true peak is " + String (loudness->truePeakDb, 1) + " dBTP, which is above the ceiling of " + String (c.db, 1); if (down > 0 && ! c.limited) return "It was turned down by " + String (down, 1) + " dB, so that its peaks keep to " + String (c.db, 1) + " dBTP"; if (down > 0) return "It is " + String (down, 1) + " dB quieter than asked for, because its peaks would not keep to " + String (c.db, 1) + " dBTP otherwise";
+    return lowered ? "The limiter was set to " + String (limiter, 1) + " dBTP so that the finished file keeps to " + String (c.db, 1) : String();
 }
-Checked underCeiling (double ceiling, const std::function<Encoded (double, double, const Job&)>& make, const Job& job)
+Checked underCeiling (const Ceiling& c, const std::function<Encoded (double, double, const Job&)>& make, const Job& job)
 {
-    constexpr double near = 0.05; Checked r; r.limiter = ceiling;
+    Checked r; r.limiter = c.db; if (! c.limited && c.peak > c.db) { r.down = c.peak - c.db + 0.02; r.lowered = true; } const int last = c.strict ? 7 : 3;
     for (int tries = 0;; ++tries)
     {
         // Most files are right the first time, so that takes most of the bar.
-        const double a = tries ? 0.7 + 0.1 * (tries - 1) : 0, b = 0.7 + 0.1 * tries; r.made = make (r.limiter, r.down, job.part (a, a + (b - a) * 0.9)); r.loudness.reset(); r.over = false;
-        try { r.loudness = measureFile (r.made.file, job.part (a + (b - a) * 0.9, b, "Checking")); } catch (const Cancelled&) { throw; } catch (const std::exception&) { return r; } // the file is good, only its loudness stays unknown
-        const double by = r.loudness->truePeakDb - ceiling; r.over = by > near; if (! r.over || tries == 3) return r;
+        const double a = tries ? 0.7 + 0.3 * (tries - 1) / last : 0, b = 0.7 + 0.3 * tries / last; r.made = make (r.limiter, r.down, job.part (a, a + (b - a) * 0.9)); r.loudness.reset(); r.over = false;
+        try { r.loudness = measureFile (r.made.file, job.part (a + (b - a) * 0.9, b, "Checking")); } catch (const Cancelled&) { throw; } catch (const std::exception& e) { if (! c.strict) return r; /* the file is good, only its loudness stays unknown */ throw std::runtime_error (std::string ("Nothing was written, because the peaks of the finished file could not be checked. ") + e.what()); }
+        const double by = r.loudness->truePeakDb - c.db; r.over = ! (by <= ceilingTolerance); if (! r.over) return r;
+        if (tries == last) { if (! c.strict) return r; throw std::runtime_error (("Nothing was written. After " + String (last + 1) + " tries the true peak is still " + String (r.loudness->truePeakDb, 1) + " dBTP, above the strict ceiling of " + String (c.db, 1) + ". Choose a higher bitrate, a lossless file type or a lower loudness, or switch the strict ceiling off.").toStdString()); }
         // A lower limiter keeps the loudness, but makes the sound denser, which can bring as much back again. The same sound a little quieter cannot.
-        r.lowered = true; r.limiter -= by + 0.03; if (tries == 2) { r.down = by + 0.1; r.limiter -= 0.07; }
+        r.lowered = true; if (! c.limited) r.down += by + 0.03; else { r.limiter -= by + 0.03; if (tries >= 2) { r.down += by + 0.1; r.limiter -= 0.07; } }
     }
 }
 } // namespace yosegi

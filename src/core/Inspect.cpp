@@ -35,7 +35,7 @@ static void measure (Inspection& r, const Job& job)
     int longest = 0; std::vector<Stretch> cut; for (auto& q : runs) { if (std::abs (std::abs (q.level) / std::max (1e-6f, rails[(size_t) q.channel][q.level > 0 ? 0 : 1]) - 1) > 0.02f) continue; cut.push_back ({ q.at, q.at + q.length }); r.clipped += q.length; longest = std::max (longest, q.length); } if (cut.size() < 2 && longest < 5) { cut.clear(); r.clipped = 0; } r.flat = joined (std::move (cut), sr / 4);
     const double limit = dbToGain (quietDb); size_t a = 0, b = r.peak.size(); while (a < b && r.peak[a] <= limit) ++a; while (b > a && r.peak[b - 1] <= limit) --b; r.start = std::min (r.frames, (int64) a * block); r.end = std::min (r.frames, (int64) b * block); for (auto& s : st) r.offset.push_back (r.end > r.start ? std::accumulate (s.sums.begin() + (std::ptrdiff_t) a, s.sums.begin() + (std::ptrdiff_t) b, 0.0) / (double) (r.end - r.start) : 0.0);
     if (ch == 2) { const double n = (double) std::max<int64> (1, r.end - r.start), l = r.offset[0], m = r.offset[1], e = std::sqrt (std::max (0.0, ll / n - l * l) * std::max (0.0, rr / n - m * m)); r.correlation = e > 1e-12 ? (lr / n - l * m) / e : 1; }
-    if (ch <= 2) r.loudness = meter.report();
+    if (ch <= 2) { r.loudness = meter.report(); if (r.frames > 0) r.loudness.truePeakDb = truePeakOf (r.sound, {}); }
 }
 
 Inspection inspect (const juce::File& f, const Job& job)
@@ -97,18 +97,18 @@ Source treat (const Source& s, int rate, const Treatment& t, bool cut, Temps& te
 {
     if (s.channels > 2) throw std::runtime_error ("Repairing works on mono and stereo files"); const bool mono = s.channels == 1; std::vector<std::unique_ptr<Processor>> fx; if (t.clipping) fx.push_back (effect (FxType::declip, rate, { { "output", 0 } })); if (t.clicks) fx.push_back (effect (FxType::declick, rate, {}));
     // A little of the silence stays, so that the first sound does not start with a jump.
-    const int64 keep = rate / 20, a = cut && t.start ? std::max<int64> (0, t.from - keep) : 0, b = cut && t.end ? std::min (s.frames, t.to + keep * 4) : s.frames, fade = rate / 200; const auto id = newId().substring (0, 8); const auto first = temp (("." + id + ".f32").toRawUTF8()); LoudnessMeter m (rate); std::vector<float> y (kBlock * 2); const std::array<float, kBlock> none {};
+    const int64 keep = rate / 20, a = cut && t.start ? std::max<int64> (0, t.from - keep) : 0, b = cut && t.end ? std::min (s.frames, t.to + keep * 4) : s.frames, fade = rate / 200; const auto id = newId().substring (0, 8); const auto first = temp (("." + id + ".f32").toRawUTF8()); std::vector<float> y (kBlock * 2);
     // The peaks of a wave that is off centre were cut off at two different levels. The repair looks for one, so both are brought to the same while it works.
     { PcmWriter w (first); const float ml = t.clipping ? (float) t.middle[0] : 0, mr = t.clipping ? (float) t.middle[1] : 0, sl = t.offset ? (float) t.shift[0] : 0, sr = t.offset ? (float) t.shift[1] : 0;
       through (s, fx, job.part (0, 0.8), [&] (float* L, float* R, int n) { for (int i = 0; i < n; ++i) { L[i] -= ml; if (! mono) R[i] -= mr; } }, [&] (float* L, float* R, int64 at, int n)
       {
           for (int i = 0; i < n; ++i) { const bool heard = at + i >= t.from && at + i < t.to; /* silence is where it belongs already */ L[i] += ml - (heard ? sl : 0); R[i] += mr - (heard ? sr : 0); } if (! mono && t.fill) std::copy_n (t.good ? R : L, n, t.good ? L : R); if (! mono && t.flip) for (int i = 0; i < n; ++i) R[i] = -R[i];
           const int from = (int) std::clamp<int64> (a - at, 0, n), to = (int) std::clamp<int64> (b - at, 0, n); if (to <= from) return; size_t k = 0;
-          for (int i = from; i < to; ++i) { float g = 1; if (a > 0) g = std::min (g, (float) (at + i - a) / (float) fade); if (b < s.frames) g = std::min (g, (float) (b - 1 - at - i) / (float) fade); L[i] *= g; R[i] *= g; y[k++] = L[i]; if (! mono) y[k++] = R[i]; } m.process (L + from, mono ? none.data() : R + from, to - from); w.write (y.data(), (int64) k);
+          for (int i = from; i < to; ++i) { float g = 1; if (a > 0) g = std::min (g, (float) (at + i - a) / (float) fade); if (b < s.frames) g = std::min (g, (float) (b - 1 - at - i) / (float) fade); L[i] *= g; R[i] *= g; y[k++] = L[i]; if (! mono) y[k++] = R[i]; } w.write (y.data(), (int64) k);
       }); w.finish(); }
-    Source r { first.getFullPathName(), b - a, s.channels }; const double tp = m.report().truePeakDb, most = t.peaks || t.clipping ? t.ceiling : std::max (t.ceiling, t.before);
+    Source r { first.getFullPathName(), b - a, s.channels }; const double tp = r.frames > 0 ? truePeakOf (r, job.part (0.8, 0.85)) : -INFINITY, most = t.peaks || t.clipping ? t.ceiling : std::max (t.ceiling, t.before);
     // Rebuilt peaks are higher than what was left of them, and centring can raise a peak as well. Neither may be cut off in the new file.
-    return tp <= most + 0.01 ? r : turned (r, most - tp - 0.02, temp, job.part (0.8, 1));
+    return tp <= most + 0.01 ? r : turned (r, most - tp - 0.02, temp, job.part (0.85, 1));
 }
 
 Inspection treated (const Inspection& i, const Treatment& t, const Job& job)

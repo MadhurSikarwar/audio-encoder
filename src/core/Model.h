@@ -151,7 +151,7 @@ struct ExportSettings
 {
     String format = "wav"; // wav flac mp3 aac opus mp4
     int sampleRate = 48000, bitDepth = 24, bitrate = 320, quality = 0, channels = 2;
-    bool vbr = false, dither = true, normalise = false;
+    bool vbr = false, dither = true, normalise = false, strict = false; // strict: no file at all rather than one above the ceiling
     double lufs = -14, ceiling = -1, tail = 2;
     String videoSize = "1920x1080", cover;
     std::map<String, String> tags;

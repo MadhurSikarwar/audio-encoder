@@ -28,7 +28,7 @@ public:
     bool fixedBitrate = true; /* false while something else decides about the bitrate */
 
 private:
-    Session& s; ExportSettings& set; const bool ofFiles; Text presetLabel { "Preset" }; ui::Choice preset { "Export preset" }, fileType { "File type" }, rate { "Sample rate" }, channels { "Channels" }, depth { "Bit depth" }, control { "Rate control" }, bitrate { "Bitrate" }, quality { "Quality" }, video { "Video size" }; ui::Button keep { "Save as preset" }, drop { "Delete" }; juce::ToggleButton dither, normalise { "Set integrated loudness" }; ui::NumberBox lufs, ceiling; std::vector<int> rates;
+    Session& s; ExportSettings& set; const bool ofFiles; Text presetLabel { "Preset" }; ui::Choice preset { "Export preset" }, fileType { "File type" }, rate { "Sample rate" }, channels { "Channels" }, depth { "Bit depth" }, control { "Rate control" }, bitrate { "Bitrate" }, quality { "Quality" }, video { "Video size" }; ui::Button keep { "Save as preset" }, drop { "Delete" }; juce::ToggleButton dither, normalise { "Set integrated loudness" }, strict { "Strict peak ceiling" }; ui::NumberBox lufs, ceiling; std::vector<int> rates;
     ExportSettings fit (const ExportSettings&) const; void loadPresets(); void usePreset();
 };
 

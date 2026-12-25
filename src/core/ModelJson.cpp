@@ -165,12 +165,12 @@ var toVar (const ExportSettings& s)
 {
     Obj t; for (auto& [k, v] : s.tags) t (k.toRawUTF8(), v);
     return Obj() ("format", s.format) ("sampleRate", s.sampleRate) ("bitDepth", s.bitDepth) ("bitrate", s.bitrate) ("quality", s.quality) ("channels", s.channels) ("vbr", s.vbr) ("dither", s.dither) ("normalise", s.normalise)
-        ("lufs", s.lufs) ("ceiling", s.ceiling) ("tail", s.tail) ("videoSize", s.videoSize) ("cover", s.cover) ("tags", (var) t);
+        ("lufs", s.lufs) ("ceiling", s.ceiling) ("strict", s.strict) ("tail", s.tail) ("videoSize", s.videoSize) ("cover", s.cover) ("tags", (var) t);
 }
 ExportSettings exportFrom (const var& v)
 {
     ExportSettings s; if (! v.isObject()) return s;
-    s.format = format (words (v["format"])).key; /* zeros stand for "same as the file" */ s.sampleRate = number (v, "sampleRate", 0, 384000, 48000); s.bitDepth = number (v, "bitDepth", 0, 32, 24); s.bitrate = number (v, "bitrate", 32, 1024, 320); s.quality = number (v, "quality", 0, 9, 0); s.channels = number (v, "channels", 0, 2, 2); s.vbr = flag (v, "vbr"); s.dither = flag (v, "dither", true); s.normalise = flag (v, "normalise");
+    s.format = format (words (v["format"])).key; /* zeros stand for "same as the file" */ s.sampleRate = number (v, "sampleRate", 0, 384000, 48000); s.bitDepth = number (v, "bitDepth", 0, 32, 24); s.bitrate = number (v, "bitrate", 32, 1024, 320); s.quality = number (v, "quality", 0, 9, 0); s.channels = number (v, "channels", 0, 2, 2); s.vbr = flag (v, "vbr"); s.dither = flag (v, "dither", true); s.normalise = flag (v, "normalise"); s.strict = flag (v, "strict");
     s.lufs = num (v, "lufs", -70, 0, -14); s.ceiling = num (v, "ceiling", -30, 0, -1); s.tail = num (v, "tail", 0, 600, 2); if (const auto z = words (v["videoSize"]); validVideoSize (z)) s.videoSize = z; s.cover = path (v["cover"]);
     if (auto* t = v["tags"].getDynamicObject(); t && t->getProperties().size() <= 1000) for (auto& p : t->getProperties()) s.tags[p.name.toString().substring (0, 200)] = words (p.value, 1 << 20);
     return s;

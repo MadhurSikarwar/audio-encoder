@@ -63,11 +63,6 @@ Source turned (const Source& s, double db, Temps& temp, const Job& job)
     const auto to = temp (("." + newId().substring (0, 8) + ".turned.f32").toRawUTF8()); const auto in = PcmFile::open (s); if (! in) fail ("The sound is missing"); const float g = (float) dbToGain (db); PcmWriter w (to); std::vector<float> z (1 << 15); const int64 all = in->frames * in->channels;
     for (int64 at = 0; at < all; at += (int64) z.size()) { const auto n = (size_t) std::min<int64> ((int64) z.size(), all - at); for (size_t i = 0; i < n; ++i) z[i] = in->data()[at + (int64) i] * g; w.write (z.data(), (int64) n); if ((at & 0xfffff) == 0) job.update ((double) at / (double) all); } w.finish(); return { to.getFullPathName(), s.frames, s.channels };
 }
-static double truePeakOf (const Source& s, int rate, const Job& job)
-{
-    const auto in = PcmFile::open (s); if (! in) fail ("The sound is missing"); LoudnessMeter m (rate); constexpr int B = 1 << 14; std::vector<float> L (B), R (B); for (int64 at = 0; at < in->frames; at += B) { const int n = (int) std::min<int64> (B, in->frames - at); in->read (at, n, L.data(), R.data()); m.process (L.data(), R.data(), n); if ((at & 0xfffff) == 0) job.update ((double) at / (double) in->frames); } return m.report().truePeakDb;
-}
-
 /** Encodes at the bitrate that fits, and lower again over the first try if the file still comes out too large, since encoders only come close to what they are asked for. */
 static Encoded encodeInto (double limit, double secs, ExportSettings s, const std::function<Encoded (const ExportSettings&)>& make)
 {
@@ -93,25 +88,24 @@ Converted convert (const juce::File& from, const ConvertSettings& c, const juce:
     }
     if (const auto d = to.getParentDirectory(); ! d.isDirectory() && d.createDirectory().failed()) fail ("Could not make the folder " + d.getFullPathName());
     const auto part = temp.add (to.getSiblingFile (to.getFileNameWithoutExtension() + "." + temp.id.substring (0, 6) + ".new" + to.getFileExtension())); const double limit = format (s.format).lossy ? c.megabytes * 1048576 : 0; Encoded e;
-    if (canCopy (c, p.info)) { e = copySound (from, p.info, s, part, job.part (0.05, 0.9, "Copying")); r.copied = limit <= 0 || (double) e.bytes <= limit; }
+    if (canCopy (c, p.info)) { e = copySound (from, p.info, s, part, job.part (0.05, 0.9, "Copying")); r.copied = limit <= 0 || (double) e.bytes <= limit; if (r.copied && s.strict) { r.loudness = measureFile (part, job.part (0.9, 1, "Checking")); if (! (r.loudness->truePeakDb <= s.ceiling + ceilingTolerance)) { r.copied = false; r.loudness.reset(); } } }
     if (! r.copied)
     {
-        const int rate = p.info.sampleRate; if (p.info.bitDepth > 0 && p.info.bitDepth <= s.bitDepth && s.sampleRate == rate && ! s.normalise && ! c.treat && p.info.channels <= s.channels) s.dither = false; /* every sample fits as it is */
-        Source src; double secs = p.info.duration; Job show = job.part (0.05, 0.9); std::function<Encoded (const ExportSettings&)> make = [&] (const ExportSettings& x) { return encodeSurround (from, p.info, x, part, show, true); };
+        const int rate = p.info.sampleRate; const bool dither = s.dither; double down = 0; if (p.info.bitDepth > 0 && p.info.bitDepth <= s.bitDepth && s.sampleRate == rate && ! s.normalise && ! c.treat && p.info.channels <= s.channels) s.dither = false; /* every sample fits as it is */
+        Source src; double secs = p.info.duration; Job show = job.part (0.05, 0.9); std::function<Encoded (const ExportSettings&)> make = [&] (const ExportSettings& x) { return encodeSurround (from, p.info, x, part, show, true, down); };
         if (! surround (c, p.info))
         {
             // Each file is decoded at its own rate, so the rate is converted at most once. The result is not kept in the cache, which would fill up with every file that was ever converted.
             src = decode (from, p.info, rate, temp (".f32"), job.part (0.05, s.normalise ? 0.2 : 0.35, "Decoding"), true); if (c.treat) src = c.treat (src, rate, temp, job.part (0.2, 0.35, "Repairing"));
             // Many channels in two add up to more than there is room for. With a loudness target the limiter takes care of that.
-            if (p.info.channels > 2 && ! s.normalise) if (const double tp = truePeakOf (src, rate, job.part (0.3, 0.33, "Measuring")); tp > 0) { const double by = s.ceiling - tp - 0.02; src = turned (src, by, temp, job.part (0.33, 0.35, "Making room")); r.note = (r.note.isEmpty() ? String() : r.note + ". ") + "The fold was turned down by " + String (-by, 1) + " dB so that nothing is cut off"; }
+            if (p.info.channels > 2 && ! s.normalise) if (const double tp = truePeakOf (src, job.part (0.3, 0.33, "Measuring")); tp > 0) { const double by = s.ceiling - tp - 0.02; src = turned (src, by, temp, job.part (0.33, 0.35, "Making room")); r.note = (r.note.isEmpty() ? String() : r.note + ". ") + "The fold was turned down by " + String (-by, 1) + " dB so that nothing is cut off"; }
             
             secs = (double) src.frames / rate; show = job.part (0.35, 0.9); make = [&] (const ExportSettings& x) { return encode (src, rate, x, part, show, true); };
         }
         auto once = [&] { return limit > 0 ? encodeInto (limit, secs, s, make) : make (s); };
-        if (s.normalise && ! surround (c, p.info))
-        {
-            const auto plain = src; const auto done = underCeiling (s.ceiling, [&] (double limiter, double down, const Job& j) { auto x = s; x.ceiling = limiter; x.lufs -= down; src = level (plain, rate, x, temp, j.part (0, 0.5, "Setting the loudness")); show = j.part (0.5, 1); return once(); }, job.part (0.2, 0.98)); e = done.made; r.loudness = done.loudness; if (const auto n = done.note (s.ceiling); n.isNotEmpty()) r.note = (r.note.isEmpty() ? String() : r.note + ". ") + n;
-        }
+        Ceiling top { s.ceiling, s.strict, s.normalise && ! surround (c, p.info) }; if (top.strict && ! top.limited) { const auto look = job.part (0.35, 0.37, "Measuring"); top.peak = surround (c, p.info) ? measureFile (from, look).truePeakDb : truePeakOf (src, look); } auto told = [&] (const Checked& done) { e = done.made; r.loudness = done.loudness; if (const auto n = done.note (top); n.isNotEmpty()) r.note = (r.note.isEmpty() ? String() : r.note + ". ") + n; };
+        if (top.limited) { const auto plain = src; told (underCeiling (top, [&] (double limiter, double lower, const Job& j) { auto x = s; x.ceiling = limiter; x.lufs -= lower; src = level (plain, rate, x, temp, j.part (0, 0.5, "Setting the loudness")); show = j.part (0.5, 1); return once(); }, job.part (0.2, 0.98))); }
+        else if (top.strict) { const auto plain = src; told (underCeiling (top, [&] (double, double lower, const Job& j) { Temps own; down = lower; if (down > 0) { s.dither = dither; if (! surround (c, p.info)) src = turned (plain, -down, own, j.part (0, 0.2, "Turning it down")); } show = j.part (0.2, 1); return once(); }, job.part (0.37, 0.98))); }
         else e = once(); if (const int was = p.info.channels, is = e.info.channels; ! c.sound.channels && was != is && was > 2) r.note = (r.note.isEmpty() ? String() : r.note + ". ") + String (was) + (was > is ? " channels were folded into " + String (is) : " channels are stored as " + String (is) + ", and the added ones are silent");
     }
     if (! r.loudness) try { r.loudness = measureFile (part, job.part (0.9, 1, "Checking")); } catch (const Cancelled&) { throw; } catch (const std::exception&) {} // the file is good, only its loudness stays unknown

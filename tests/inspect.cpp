@@ -71,7 +71,7 @@ TEST ("inspect: repairs do what they say, in a new file")
 TEST ("inspect: no repair makes a file clip")
 {
     // The mean lies on one side and the higher peak on the other, so centring raises that peak.
-    auto lean = [] (double size, double off) { return [=] (int64 i, int) { const double p = 2 * pi * 180 * (double) i / SR; return (float) ((off - size * (std::cos (p) + 0.5 * std::cos (2 * p) + 0.33 * std::cos (3 * p))) * std::min (1.0, (double) i / 960)); }; }; // a start at full level would count as a peak itself
+    auto lean = [] (double size, double off) { return [=] (int64 i, int) { const double p = 2 * pi * 180 * (double) i / SR; return (float) ((off - size * (std::cos (p) + 0.5 * std::cos (2 * p) + 0.33 * std::cos (3 * p))) * std::min (1.0, (double) std::min (i, SR * 3 - 1 - i) / 960)); }; }; // a start or an end at full level would count as a peak itself
     const auto dir = folder();
     const auto i = inspect (fileOf ("lean.wav", makeSource (SR * 3, 2, lean (0.58, 0.18))), {}); CHECK (i.clipped == 0 && i.loudness.truePeakDb < -0.9); auto t = treatmentFor (i, -1); choose (t, Finding::offset, true); const auto r = repair (i, t, dir.getChildFile ("upright.wav"), false, {}); const auto m = inspect (r.file, {}); that (m.clipped == 0 && r.clipped == 0 && m.loudness.truePeakDb <= -1 + 0.05, "centred without damage", String (m.clipped) + " clipped, peak " + String (m.loudness.truePeakDb, 2), __LINE__); CHECK_NEAR (treated (i, t, {}).loudness.truePeakDb, m.loudness.truePeakDb, 0.05);
     // Nobody asked for a file that already is above the ceiling to be turned down, so other repairs keep its level.
