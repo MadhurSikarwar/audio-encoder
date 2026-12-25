@@ -23,7 +23,7 @@ struct SpectroSettings { enum Mode { clip, track, master, live } mode = clip; in
 struct Notice { int id; String text; bool error; String action; std::function<void()> run; juce::uint32 until; };
 
 struct ExportScope { enum Kind { mix, range, tracks, media } kind = mix; std::vector<String> ids; };
-struct Exported { juce::File file; int64 bytes = 0, clipped = 0; MediaInfo info; std::optional<LoudnessReport> loudness; };
+struct Exported { juce::File file; int64 bytes = 0, clipped = 0; MediaInfo info; std::optional<LoudnessReport> loudness; String note; };
 struct SeparateOptions { String mediaId, model = "htdemucs_ft"; Device device = Device::automatic; int passes = 1; double drumsDb = 0; bool place = true; };
 struct Autosaved { juce::File file; String name, path; juce::Time saved; };
 

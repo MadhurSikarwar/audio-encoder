@@ -155,4 +155,23 @@ LoudnessReport measureFile (const juce::File& f, const Job& job)
     const auto pcm = PcmFile::open (s); if (! pcm) throw std::runtime_error (("Could not read " + f.getFileName() + " back").toStdString()); LoudnessMeter m (info.sampleRate); constexpr int B = 1 << 14; std::vector<float> L (B), R (B); const std::vector<float> none (B);
     for (int64 at = 0; at < pcm->frames; at += B) { const int n = (int) std::min<int64> (B, pcm->frames - at); pcm->read (at, n, L.data(), R.data()); m.process (L.data(), pcm->channels == 1 ? none.data() : R.data(), n); if ((at & 0xfffff) == 0) job.update (0.5 + 0.5 * (double) at / (double) pcm->frames); } return m.report();
 }
+
+String Checked::note (double ceiling) const
+{
+    if (over && loudness) return "The true peak is " + String (loudness->truePeakDb, 1) + " dBTP, which is above the ceiling of " + String (ceiling, 1); if (down > 0) return "It is " + String (down, 1) + " dB quieter than asked for, because its peaks would not keep to " + String (ceiling, 1) + " dBTP otherwise";
+    return lowered ? "The limiter was set to " + String (limiter, 1) + " dBTP so that the finished file keeps to " + String (ceiling, 1) : String();
+}
+Checked underCeiling (double ceiling, const std::function<Encoded (double, double, const Job&)>& make, const Job& job)
+{
+    constexpr double near = 0.05; Checked r; r.limiter = ceiling;
+    for (int tries = 0;; ++tries)
+    {
+        // Most files are right the first time, so that takes most of the bar.
+        const double a = tries ? 0.7 + 0.1 * (tries - 1) : 0, b = 0.7 + 0.1 * tries; r.made = make (r.limiter, r.down, job.part (a, a + (b - a) * 0.9)); r.loudness.reset(); r.over = false;
+        try { r.loudness = measureFile (r.made.file, job.part (a + (b - a) * 0.9, b, "Checking")); } catch (const Cancelled&) { throw; } catch (const std::exception&) { return r; } // the file is good, only its loudness stays unknown
+        const double by = r.loudness->truePeakDb - ceiling; r.over = by > near; if (! r.over || tries == 3) return r;
+        // A lower limiter keeps the loudness, but makes the sound denser, which can bring as much back again. The same sound a little quieter cannot.
+        r.lowered = true; r.limiter -= by + 0.03; if (tries == 2) { r.down = by + 0.1; r.limiter -= 0.07; }
+    }
+}
 } // namespace yosegi

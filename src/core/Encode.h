@@ -30,4 +30,8 @@ Encoded encodeSurround (const juce::File& from, const MediaInfo&, const ExportSe
 void coverJpeg (const juce::File& picture, const juce::File& jpg, const Job&);
 /** Reads a finished file back and measures it, so that what is reported is what a listener gets. */
 LoudnessReport measureFile (const juce::File&, const Job&);
+/** A finished file with what was measured in it. */
+struct Checked { Encoded made; std::optional<LoudnessReport> loudness; double limiter = 0, down = 0; /* where the limiter had to be set, in dBTP, and how much quieter than asked for everything had to be */ bool lowered = false, over = false; String note (double ceiling) const; };
+/** Makes a file whose true peak keeps to a ceiling when it is played. A change of the sample rate and lossy encoders bring back some of what a limiter took away. So the finished file is measured, and made again with the limiter set lower, up to three times. If that is not enough, the last time everything is turned down by what is missing. `make` gets the ceiling for the limiter, and how far below the loudness target to stay. */
+Checked underCeiling (double ceiling, const std::function<Encoded (double limiter, double down, const Job&)>& make, const Job&);
 } // namespace yosegi

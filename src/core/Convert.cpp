@@ -104,12 +104,17 @@ Converted convert (const juce::File& from, const ConvertSettings& c, const juce:
             src = decode (from, p.info, rate, temp (".f32"), job.part (0.05, s.normalise ? 0.2 : 0.35, "Decoding"), true); if (c.treat) src = c.treat (src, rate, temp, job.part (0.2, 0.35, "Repairing"));
             // Many channels in two add up to more than there is room for. With a loudness target the limiter takes care of that.
             if (p.info.channels > 2 && ! s.normalise) if (const double tp = truePeakOf (src, rate, job.part (0.3, 0.33, "Measuring")); tp > 0) { const double by = s.ceiling - tp - 0.02; src = turned (src, by, temp, job.part (0.33, 0.35, "Making room")); r.note = (r.note.isEmpty() ? String() : r.note + ". ") + "The fold was turned down by " + String (-by, 1) + " dB so that nothing is cut off"; }
-            if (s.normalise) src = level (src, rate, s, temp, job.part (0.2, 0.5, "Setting the loudness"));
-            secs = (double) src.frames / rate; show = job.part (s.normalise ? 0.5 : 0.35, 0.9); make = [&] (const ExportSettings& x) { return encode (src, rate, x, part, show, true); };
+            
+            secs = (double) src.frames / rate; show = job.part (0.35, 0.9); make = [&] (const ExportSettings& x) { return encode (src, rate, x, part, show, true); };
         }
-        e = limit > 0 ? encodeInto (limit, secs, s, make) : make (s); if (const int was = p.info.channels, is = e.info.channels; ! c.sound.channels && was != is && was > 2) r.note = (r.note.isEmpty() ? String() : r.note + ". ") + String (was) + (was > is ? " channels were folded into " + String (is) : " channels are stored as " + String (is) + ", and the added ones are silent");
+        auto once = [&] { return limit > 0 ? encodeInto (limit, secs, s, make) : make (s); };
+        if (s.normalise && ! surround (c, p.info))
+        {
+            const auto plain = src; const auto done = underCeiling (s.ceiling, [&] (double limiter, double down, const Job& j) { auto x = s; x.ceiling = limiter; x.lufs -= down; src = level (plain, rate, x, temp, j.part (0, 0.5, "Setting the loudness")); show = j.part (0.5, 1); return once(); }, job.part (0.2, 0.98)); e = done.made; r.loudness = done.loudness; if (const auto n = done.note (s.ceiling); n.isNotEmpty()) r.note = (r.note.isEmpty() ? String() : r.note + ". ") + n;
+        }
+        else e = once(); if (const int was = p.info.channels, is = e.info.channels; ! c.sound.channels && was != is && was > 2) r.note = (r.note.isEmpty() ? String() : r.note + ". ") + String (was) + (was > is ? " channels were folded into " + String (is) : " channels are stored as " + String (is) + ", and the added ones are silent");
     }
-    try { r.loudness = measureFile (part, job.part (0.9, 1, "Checking")); } catch (const Cancelled&) { throw; } catch (const std::exception&) {} // the file is good, only its loudness stays unknown
+    if (! r.loudness) try { r.loudness = measureFile (part, job.part (0.9, 1, "Checking")); } catch (const Cancelled&) { throw; } catch (const std::exception&) {} // the file is good, only its loudness stays unknown
     job.check(); putInPlace (part, to, replace && ! (spare && *spare));
     r.file = to; r.bytes = e.bytes; r.clipped = e.clipped; r.info = e.info; return r;
 }
