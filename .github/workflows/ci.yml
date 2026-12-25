@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "hardening-*"]
   pull_request:
   schedule:
     - cron: "17 4 * * 1" # what is known about the packages changes even when the code does not
@@ -38,21 +38,14 @@ jobs:
           if ((Get-FileHash ffmpeg.zip -Algorithm SHA256).Hash -ne $env:FFMPEG_SHA256) { throw 'This is not the FFmpeg that was expected' }
           Expand-Archive ffmpeg.zip $env:RUNNER_TEMP; Remove-Item ffmpeg.zip; "$env:RUNNER_TEMP\$env:FFMPEG\bin" | Out-File $env:GITHUB_PATH -Append
       - name: Configure and build, with warnings as errors
-        shell: cmd
-        run: |
-          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DYOSEGI_STRICT=ON || exit /b 1
-          cmake --build build --target yosegi_tests yosegi_window_tests Yosegi || exit /b 1
+        run: scripts\ci-run.ps1 -Log build.log scripts\ci-build.cmd "-DYOSEGI_STRICT=ON" yosegi_tests yosegi_window_tests Yosegi
       - name: Engine
         run: |
-          $exe = (Resolve-Path 'build\yosegi_tests_artefacts\Release\yosegi_tests.exe').Path
-          $runs = 1..4 | ForEach-Object { Start-Process $exe "$_/4" -PassThru -NoNewWindow -RedirectStandardOutput "engine-$_.log" }
-          $runs | ForEach-Object { $null = $_.Handle; $_.WaitForExit() }; Get-Content engine-*.log | Select-String 'FAIL|threw|passed'
-          if ($runs | Where-Object ExitCode -ne 0) { exit 1 }
+          $exe = (Resolve-Path 'build\yosegi_tests_artefacts\Release\yosegi_tests.exe').Path; $here = $PWD.Path
+          $bad = 1..4 | ForEach-Object -ThrottleLimit 4 -Parallel { Set-Location $using:here; $text = & scripts\ci-run.ps1 -Log "engine-$_.log" $using:exe "$_/4"; $code = $LASTEXITCODE; $text | Out-Host; if ($code) { $_ } }
+          if ($bad) { exit 1 }
       - name: Window
-        run: |
-          & 'build\yosegi_window_tests_artefacts\Release\yosegi_window_tests.exe' | Tee-Object window.log | Select-String 'FAIL|passed'
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+        run: scripts\ci-run.ps1 -Log window.log build\yosegi_window_tests_artefacts\Release\yosegi_window_tests.exe
       - name: Keep what was seen
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -74,28 +67,49 @@ jobs:
         with:
           persist-credentials: false
       - *ffmpeg
-      - name: Build and run
-        shell: cmd
+      - name: Build
         run: |
-          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
-          if "${{ matrix.kind }}"=="address" (
-            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DYOSEGI_ASAN=ON && cmake --build build --target yosegi_tests && build\yosegi_tests_artefacts\Release\yosegi_tests.exe || exit /b 1
-          )
-          if "${{ matrix.kind }}"=="undefined" (
-            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DYOSEGI_UBSAN=ON && cmake --build build --target yosegi_tests && build\yosegi_tests_artefacts\Release\yosegi_tests.exe || exit /b 1
-          )
-          if "${{ matrix.kind }}"=="fuzz" (
-            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DYOSEGI_FUZZ=ON && cmake --build build --target yosegi_fuzz && mkdir corpus && build\yosegi_fuzz.exe -max_total_time=600 -timeout=20 -rss_limit_mb=4096 -dict=tests/fuzz/project.dict corpus tests/fuzz/seeds || exit /b 1
-          )
+          $how = @{ address = '-DYOSEGI_ASAN=ON'; undefined = '-DYOSEGI_UBSAN=ON -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl'; fuzz = '-DYOSEGI_FUZZ=ON' }['${{ matrix.kind }}']
+          scripts\ci-run.ps1 -Log build.log scripts\ci-build.cmd $how ('${{ matrix.kind }}' -eq 'fuzz' ? 'yosegi_fuzz' : 'yosegi_tests')
+      - name: Run
+        env:
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          # The sanitizer's own library lies beside the compiler.
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath; $env:PATH += ';' + (Split-Path (Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\clang_rt.asan_dynamic-x86_64.dll" | Select-Object -Last 1))
+          if ('${{ matrix.kind }}' -eq 'fuzz') { New-Item -ItemType Directory corpus | Out-Null; scripts\ci-run.ps1 -Log fuzz.log build\yosegi_fuzz.exe -max_total_time=600 -timeout=20 -rss_limit_mb=4096 -dict=tests/fuzz/project.dict corpus tests/fuzz/seeds }
+          else { scripts\ci-run.ps1 -Log tests.log build\yosegi_tests_artefacts\Release\yosegi_tests.exe }
       - name: Keep what was found
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: found-${{ matrix.kind }}
           path: |
+            *.log
             crash-*
             timeout-*
             oom-*
+
+  races:
+    # ThreadSanitizer does not exist for Windows. The engine and the player need nothing of it, so they are built here as they are.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: juce-framework/JUCE
+          ref: ae9ad0d7bc5f7a96d11c69b23c1560132aadb99a # the same commit as in CMakeLists.txt
+          path: juce
+          persist-credentials: false
+      - name: Play, edit and look at the same time
+        shell: bash
+        run: |
+          for kind in thread address undefined; do
+            echo "== $kind"; if ! tests/race/build.sh "$PWD/juce" "/tmp/race-$kind" $kind 60 > $kind.log 2>&1; then grep -m 9 'error:\|SUMMARY\|runtime error\|ERROR: \|blocks,' $kind.log | cut -c1-400 | sed "s/^/::error title=$kind::/"; tail -5 $kind.log; exit 1; fi; grep 'blocks,' $kind.log
+          done
 
   helper:
     runs-on: windows-2022
@@ -111,10 +125,10 @@ jobs:
         run: |
           # Only the two packages that it needs without the network, still with their checksums.
           $all = (Get-Content helper\requirements.txt -Raw) -split '(?m)^(?=[a-z0-9-]+==)'; ($all | Where-Object { $_ -match '^(numpy|soxr)==' }) -join '' | Set-Content few.txt
-          python -m pip install --require-hashes --no-deps --only-binary :all: -r few.txt; if ($LASTEXITCODE) { exit 1 }
-          python -m unittest discover -s tests/helper; if ($LASTEXITCODE) { exit 1 }
+          scripts\ci-run.ps1 -Log pip.log python -m pip install --require-hashes --no-deps --only-binary :all: -r few.txt; if ($LASTEXITCODE) { exit 1 }
+          scripts\ci-run.ps1 -Log helper.log python -m unittest discover -s tests/helper; if ($LASTEXITCODE) { exit 1 }
       - name: The setup says what it would do
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File helper\setup.ps1 -Plan -Cpu
+        run: scripts\ci-run.ps1 -Log plan.log powershell -NoProfile -ExecutionPolicy Bypass -File helper\setup.ps1 -Plan -Cpu
       - name: Known problems of the packages
         run: python scripts/lock.py --check
 
@@ -126,8 +140,4 @@ jobs:
         with:
           persist-credentials: false
       - name: The compiler's own analysis
-        shell: cmd
-        run: |
-          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DYOSEGI_ANALYSE=ON -DYOSEGI_STRICT=ON || exit /b 1
-          cmake --build build --target yosegi_core yosegi_app || exit /b 1
+        run: scripts\ci-run.ps1 -Log analysis.log scripts\ci-build.cmd "-DYOSEGI_ANALYSE=ON -DYOSEGI_STRICT=ON" yosegi_core yosegi_app
