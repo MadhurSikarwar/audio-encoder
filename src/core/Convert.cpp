@@ -1,0 +1,103 @@
+#include "Convert.h"
+#include "Render.h"
+
+namespace yosegi
+{
+[[noreturn]] static void fail (const String& m) { throw std::runtime_error (m.toStdString()); }
+
+/** True when more than two channels go along as they are. MP3 has no more than two, and the limiter that sets the loudness works on a pair. */
+static bool surround (const ConvertSettings& c, const MediaInfo& i) { return i.channels > 2 && i.channels <= 8 && ! c.sound.channels && ! c.sound.normalise && c.sound.format != "mp3"; }
+
+ExportSettings settingsFor (const ConvertSettings& c, const MediaInfo& i)
+{
+    auto s = c.sound; if (! s.channels) s.channels = std::min (2, i.channels); if (! s.bitDepth) s.bitDepth = i.bitDepth <= 0 ? 24 : i.bitDepth <= 16 ? 16 : i.bitDepth <= 24 ? 24 : 32;
+    const auto& r = format (s.format).rates; if (! s.sampleRate && std::find (r.begin(), r.end(), i.sampleRate) == r.end() && i.sampleRate % 11025 == 0 && r.front() == 44100) s.sampleRate = 44100; // 22.05 kHz doubles without odd ratios
+    s = fitted (s, i.sampleRate); if (surround (c, i)) s.channels = i.channels; return s;
+}
+
+bool canCopy (const ConvertSettings& c, const MediaInfo& i)
+{
+    const auto& s = c.sound; if (! c.copy || s.normalise || (s.sampleRate && s.sampleRate != i.sampleRate) || (s.channels && s.channels != i.channels)) return false;
+    if (s.format == "wav") { static const std::map<String, int> depths { { "pcm_s16le", 16 }, { "pcm_s24le", 24 }, { "pcm_f32le", 32 } }; const auto it = depths.find (i.codec); return it != depths.end() && (! s.bitDepth || s.bitDepth == it->second); }
+    if (s.format != i.codec || s.format == "mp4") return false; if (s.format == "flac") return ! s.bitDepth || s.bitDepth == i.bitDepth;
+    if (c.megabytes > 0) return i.bitRate > 0 && i.bitRate / 8.0 * i.duration <= c.megabytes * 1048576;
+    // A second round of compression costs quality, so a few percent more than asked for are no reason for one.
+    const auto e = estimateSize (s, 1); return ! e || (i.bitRate > 0 && i.bitRate <= *e * 8 * 1.15);
+}
+
+std::optional<int> bitrateFor (const ExportSettings& s, double secs, double bytes)
+{
+    const int most = (int) std::min ((double) maxBitrate (s), bytes / 125 / std::max (0.01, secs)); if (most < 32) return {}; if (s.format != "mp3") return most;
+    int best = 32; for (int b : { 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320 }) if (b <= most) best = b; return best; // MP3 knows only these
+}
+
+/** Finds out the length and bitrate of the sound alone from its packets. Films and some other containers tell only those of the whole file, and their sound may end earlier. */
+static void measureSound (const juce::File& f, MediaInfo& i, const Job& job)
+{
+    double bytes = 0, from = INFINITY, to = -INFINITY; for (auto& l : juce::StringArray::fromLines (runTool ({ toolPath ("ffprobe"), "-v", "error", "-select_streams", "a:0", "-show_entries", "packet=pts_time,duration_time,size", "-of", "csv=p=0", f.getFullPathName() }, job)))
+    {
+        const auto v = juce::StringArray::fromTokens (l, ",", {}); if (v.size() < 3) continue; bytes += v[2].getDoubleValue(); if (v[0] == "N/A") continue; const double at = v[0].getDoubleValue(); from = std::min (from, at); to = std::max (to, at + (v[1] == "N/A" ? 0.0 : v[1].getDoubleValue()));
+    }
+    if (to > from) i.duration = to - from; if (i.duration > 0) i.bitRate = (int) (bytes * 8 / i.duration);
+}
+
+/** Brings decoded sound to the loudness target. */
+static Source level (const Source& src, int rate, const ExportSettings& s, Temps& temp, const Job& job)
+{
+    const bool mono = s.channels == 1; const auto flat = temp (".flat.f32"), out = temp (".level.f32"); LoudnessMeter m (rate);
+    {
+        const auto in = PcmFile::open (src); if (! in) fail ("The decoded sound is missing"); PcmWriter w (flat); constexpr int B = 1 << 14; std::vector<float> L (B), R (B), x (B * 2); const std::vector<float> none (B);
+        for (int64 at = 0; at < in->frames; at += B)
+        {
+            const int n = (int) std::min<int64> (B, in->frames - at); in->read (at, n, L.data(), R.data()); for (size_t i = 0; i < (size_t) n; ++i) { if (mono) L[i] = R[i] = (L[i] + R[i]) * 0.5f; x[i * 2] = L[i]; x[i * 2 + 1] = R[i]; }
+            m.process (L.data(), mono ? none.data() : R.data(), n); w.write (x.data(), n * 2); if ((at & 0xfffff) == 0) job.update (0.2 * (double) at / (double) in->frames);
+        }
+        w.finish();
+    }
+    const double loud = m.report().integrated; if (! std::isfinite (loud)) fail ("This file is silent or shorter than 0.4 seconds, so its loudness cannot be set");
+    levelFile (flat, src.frames, rate, loud, out, { s.lufs, s.ceiling }, mono, { [&job] (double v) { job.update (0.2 + 0.8 * v); }, [&job] { job.check(); return false; } }); return { out.getFullPathName(), src.frames, 2 };
+}
+
+/** Encodes at the bitrate that fits, and lower again over the first try if the file still comes out too large, since encoders only come close to what they are asked for. */
+static Encoded encodeInto (double limit, double secs, ExportSettings s, const std::function<Encoded (const ExportSettings&)>& make)
+{
+    double extra = 4096 + (s.cover.isEmpty() ? 0.0 : (double) juce::File (s.cover).getSize() * (s.format == "opus" ? 4 / 3.0 : 1.0)); for (auto& [k, v] : s.tags) extra += (double) (k.getNumBytesAsUTF8() + v.getNumBytesAsUTF8()) * 2; s.vbr = false;
+    for (auto br = bitrateFor (s, secs, (limit - extra) * 0.985);;)
+    {
+        if (! br) fail ("This does not fit into " + String (std::round (limit / 10485.76) / 100) + " MB. The smallest it can get is about " + String (std::ceil ((secs * 4000 * 1.04 + extra) / 104857.6) / 10, 1) + " MB."); s.bitrate = *br; const auto r = make (s); if ((double) r.bytes <= limit) return r;
+        br = bitrateFor (s, secs, secs * 125 * std::min (*br * limit / (double) r.bytes * 0.99, *br - 1.0));
+    }
+}
+
+Converted convert (const juce::File& from, const ConvertSettings& c, const juce::File& to, bool replace, const Job& job)
+{
+    if (! from.existsAsFile()) fail ("File not found: " + from.getFullPathName()); if (from == to || (to.exists() && from.getFileIdentifier() == to.getFileIdentifier())) fail ("A file cannot be converted into itself");
+    if (to.exists() && ! replace) fail (to.getFileName() + " is already there"); job.update (0, "Reading"); auto p = probe (from); if (p.info.bitRate <= 0 && ((p.info.codec == c.sound.format && format (c.sound.format).lossy) || surround (c, p.info))) measureSound (from, p.info, job); auto s = settingsFor (c, p.info); Converted r; Temps temp;
+    const auto given = std::exchange (s.tags, {}); if (c.tags != ConvertSettings::drop) s.tags = p.tags; if (c.tags == ConvertSettings::change) for (auto& [k, v] : given) if (v.trim().isNotEmpty()) s.tags[k] = v.trim();
+    if (s.normalise) std::erase_if (s.tags, [] (auto& t) { return t.first.startsWithIgnoreCase ("replaygain_") || t.first.startsWithIgnoreCase ("r128_"); }); // they describe the old loudness
+    if (const auto chosen = std::exchange (s.cover, {}); s.format != "wav" && c.cover != ConvertSettings::drop)
+    {
+        const auto jpg = temp (".cover.jpg"); if (c.cover == ConvertSettings::change && chosen.isNotEmpty()) { if (! juce::File (chosen).existsAsFile()) fail ("Cover image not found: " + chosen); coverJpeg (chosen, jpg, job); s.cover = jpg.getFullPathName(); }
+        else if (p.cover >= 0) try { const auto old = temp (".cover"); runTool ({ toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y", "-i", from.getFullPathName(), "-map", "0:" + String (p.cover), "-c", "copy", "-frames:v", "1", "-f", "image2", "-update", "1", old.getFullPathName() }, job); coverJpeg (old, jpg, job); s.cover = jpg.getFullPathName(); if (p.info.codec == "opus" && p.info.duration > 0) p.info.bitRate -= (int) ((double) old.getSize() * 4 / 3 * 8 / p.info.duration); /* Ogg only tells the rate of the whole file */ }
+        catch (const Cancelled&) { throw; } catch (const std::exception&) { r.note = "The artwork could not be read, so it was left out"; }
+    }
+    if (const auto d = to.getParentDirectory(); ! d.isDirectory() && d.createDirectory().failed()) fail ("Could not make the folder " + d.getFullPathName());
+    const auto part = temp.add (to.getSiblingFile (to.getFileNameWithoutExtension() + "." + temp.id.substring (0, 6) + ".new" + to.getFileExtension())); const double limit = format (s.format).lossy ? c.megabytes * 1048576 : 0; Encoded e;
+    if (canCopy (c, p.info)) { e = copySound (from, p.info, s, part, job.part (0.05, 0.9, "Copying")); r.copied = limit <= 0 || (double) e.bytes <= limit; }
+    if (! r.copied)
+    {
+        const int rate = p.info.sampleRate; if (p.info.bitDepth > 0 && p.info.bitDepth <= s.bitDepth && s.sampleRate == rate && ! s.normalise && p.info.channels <= s.channels) s.dither = false; /* every sample fits as it is */
+        Source src; double secs = p.info.duration; Job show = job.part (0.05, 0.9); std::function<Encoded (const ExportSettings&)> make = [&] (const ExportSettings& x) { return encodeSurround (from, p.info, x, part, show, true); };
+        if (! surround (c, p.info))
+        {
+            // Each file is decoded at its own rate, so the rate is converted at most once. The result is not kept in the cache, which would fill up with every file that was ever converted.
+            src = decode (from, p.info, rate, temp (".f32"), job.part (0.05, s.normalise ? 0.2 : 0.35, "Decoding")); if (s.normalise) src = level (src, rate, s, temp, job.part (0.2, 0.5, "Setting the loudness"));
+            secs = (double) src.frames / rate; show = job.part (s.normalise ? 0.5 : 0.35, 0.9); make = [&] (const ExportSettings& x) { return encode (src, rate, x, part, show, true); };
+        }
+        e = limit > 0 ? encodeInto (limit, secs, s, make) : make (s); if (! c.sound.channels && p.info.channels > e.info.channels) r.note = (r.note.isEmpty() ? String() : r.note + ". ") + String (p.info.channels) + " channels were folded into " + String (e.info.channels);
+    }
+    try { r.loudness = measureFile (part, job.part (0.9, 1, "Checking")); } catch (const Cancelled&) { throw; } catch (const std::exception&) {} // the file is good, only its loudness stays unknown
+    job.check(); putInPlace (part, to, replace);
+    r.file = to; r.bytes = e.bytes; r.clipped = e.clipped; r.info = e.info; return r;
+}
+} // namespace yosegi

@@ -13,9 +13,19 @@ ExportSettings fitted (ExportSettings, int projectRate);
 /** Bytes, or nothing when the encoder decides and no honest figure exists. */
 std::optional<double> estimateSize (const ExportSettings&, double seconds);
 
-struct Encoded { juce::File file; int64 bytes = 0, clipped = 0; MediaInfo info; };
-/** Encodes cached PCM once, straight from floating point. The target is replaced only on success. */
-Encoded encode (const Source&, int rate, const ExportSettings&, const juce::File& target, const Job&);
+struct Encoded { juce::File file; int64 bytes = 0, clipped = 0, art = 0; /* bytes the artwork takes */ MediaInfo info; };
+/** A file to be written. What is there may only be replaced when it was there as somebody agreed to that. */
+struct Target { juce::File file; bool replace = false; };
+/** Moves a finished file to its place. Throws when something is there that may not be replaced. */
+void putInPlace (const juce::File& part, const juce::File& target, bool replace);
+/** Encodes cached PCM once, straight from floating point. A file that is there already is an error, unless it may be replaced. That happens only once the new one is whole. */
+Encoded encode (const Source&, int rate, const ExportSettings&, const juce::File& target, const Job&, bool replace = false);
+/** Copies the sound of a file as it is, with the tags and cover from the settings. */
+Encoded copySound (const juce::File& from, const MediaInfo&, const ExportSettings&, const juce::File& target, const Job&, bool replace = false);
+/** Encodes a file with more than two channels straight from that file, because everything else here works on stereo. */
+Encoded encodeSurround (const juce::File& from, const MediaInfo&, const ExportSettings&, const juce::File& target, const Job&, bool replace = false);
+/** Turns a picture into a JPEG of at most 1600 pixels. One that already is such a JPEG is copied. */
+void coverJpeg (const juce::File& picture, const juce::File& jpg, const Job&);
 /** Reads a finished file back and measures it, so that what is reported is what a listener gets. */
 LoudnessReport measureFile (const juce::File&, const Job&);
 } // namespace yosegi

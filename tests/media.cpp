@@ -97,6 +97,16 @@ TEST ("export: formats, tags, artwork and dither")
     // Dither turns rounding distortion of a very quiet tone into plain noise.
     const auto quiet = makeSource (SR * 2, 1, tone (1000, 1.2 / 32768)); auto third = [&] (bool d) { ExportSettings q; q.bitDepth = 16; q.dither = d; q.channels = 1; return load (importMedia (encode (quiet, SR, q, tempDir().getChildFile (d ? "d.wav" : "n.wav"), {}).file, SR, {}).source).toneDb (3000, 0, SR * 2); }; CHECK (third (true) < third (false) - 8);
 }
+TEST ("export: a file that is already there is not replaced unasked")
+{
+    const auto s = makeSource (SR, 2, tone (440)); const auto dir = tempDir().getChildFile ("replace"); dir.createDirectory(); const auto out = dir.getChildFile ("song.wav"); out.replaceWithText ("mine"); auto mine = [&] { return out.loadFileAsString() == "mine" && dir.getNumberOfChildFiles (juce::File::findFiles) == 1; };
+    CHECK (throws ([&] { encode (s, SR, {}, out, {}); })); CHECK (mine());
+    // Up to the last moment, what is there stays as it is.
+    bool stop = false; Job j; j.progress = [&] (double, const String& m) { stop = stop || m == "Checking"; }; j.cancelled = [&] { return stop; }; CHECK (throws ([&] { encode (s, SR, {}, out, j, true); })); CHECK (stop && mine());
+    // One that turns up while the export runs was never asked about.
+    const auto late = dir.getChildFile ("late.wav"); Job k; k.progress = [&] (double, const String& m) { if (m == "Checking") late.replaceWithText ("theirs"); }; CHECK (throws ([&] { encode (s, SR, {}, late, k); })); CHECK (late.loadFileAsString() == "theirs"); late.deleteFile(); CHECK (mine());
+    CHECK (encode (s, SR, {}, out, {}, true).info.codec == "pcm_s24le" && out.getSize() > SR && dir.getNumberOfChildFiles (juce::File::findFiles) == 1);
+}
 TEST ("model: Demucs splits a mix into stems that add back up")
 {
     const auto sup = separationSupport(); if (! sup.ready) { std::cout << "    skipped: " << sup.problem << std::endl; return; }
