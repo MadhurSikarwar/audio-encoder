@@ -25,7 +25,7 @@ ExportSettings fitted (ExportSettings s, int rate)
 std::optional<double> estimateSize (const ExportSettings& s, double secs)
 {
     static const double vbr[] { 245, 225, 190, 175, 165, 130, 115, 100, 85, 65 }; const double pcm = secs * s.sampleRate * s.channels * (s.bitDepth / 8); if (s.format == "wav") return pcm; if (s.format == "flac") return pcm * 0.62;
-    if (s.vbr && s.format == "mp3") return secs * vbr[s.quality] * 125 * (s.channels == 1 ? 0.6 : 1); if (s.vbr && s.format != "opus") return {}; return secs * s.bitrate * 125.0;
+    if (s.vbr && s.format == "mp3") return secs * vbr[juce::jlimit (0, 9, s.quality)] * 125 * (s.channels == 1 ? 0.6 : 1); if (s.vbr && s.format != "opus") return {}; return secs * s.bitrate * 125.0;
 }
 
 static juce::StringArray codecArgs (const ExportSettings& s)
@@ -38,7 +38,7 @@ static juce::StringArray codecArgs (const ExportSettings& s)
     return { "-c:a", "aac", s.vbr ? "-q:a" : "-b:a", s.vbr ? String (2.0 - s.quality * 0.2, 1) : br }; // FFmpeg's AAC scale runs from 0.1 to 2, best last
 }
 
-static String metaEscape (const String& v) { String o; for (auto p = v.getCharPointer(); ! p.isEmpty();) { const auto c = p.getAndAdvance(); if (c == '=' || c == ';' || c == '#' || c == '\\' || c == '\n') o << '\\'; if (c != '\r') o << String::charToString (c); } return o; }
+static String metaEscape (const String& v) { String o; for (auto p = v.getCharPointer(); ! p.isEmpty();) { const auto c = p.getAndAdvance(); if (c == '=' || c == ';' || c == '#' || c == '\\' || c == '\n' || c == '[' /* begins a chapter */) o << '\\'; if (c != '\r') o << String::charToString (c); } return o; }
 
 /** Width and height of a JPEG, or zeros for anything else. */
 static std::pair<int, int> jpegSize (const juce::MemoryBlock& d)
@@ -64,6 +64,7 @@ void putInPlace (const juce::File& part, const juce::File& to, bool replace)
 static void checkTarget (const ExportSettings& s, const juce::File& out, bool replace)
 {
     if (! replace && out.exists()) throw std::runtime_error ((out.getFileName() + " is already there").toStdString());
+    if (s.format == "mp4" && ! validVideoSize (s.videoSize)) throw std::runtime_error (("A video cannot be " + s.videoSize.substring (0, 40) + " large").toStdString());
     const juce::File cover (s.cover.isEmpty() ? String() : s.cover); if (s.format == "mp4" && ! cover.existsAsFile()) throw std::runtime_error ("Choose a cover image for the video"); if (s.cover.isNotEmpty() && ! cover.existsAsFile()) throw std::runtime_error (("Cover image not found: " + s.cover).toStdString()); if (! out.getParentDirectory().isDirectory()) throw std::runtime_error ("The export folder does not exist");
 }
 static std::function<void (const String&)> progressOf (const Job& job, double lo, double hi, double length, const char* what) { return [&job, lo, hi, length, what] (const String& l) { if (l.startsWith ("out_time_us=")) job.update (lo + (hi - lo) * std::min (1.0, l.substring (12).getDoubleValue() / 1e6 / length), what); }; }
@@ -84,29 +85,41 @@ static Encoded pack (const juce::StringArray& sound, const juce::StringArray& co
     r.file = out; if (opus && r.info.duration > 0) r.info.bitRate -= (int) ((double) r.art * 8 / r.info.duration); /* only the whole file is known, and the picture is not sound */ return r;
 }
 
-Encoded encode (const Source& src, int rate, const ExportSettings& s, const juce::File& out, const Job& job, bool replace)
+static bool allFinite (const PcmFile& f, int64 frames, const Job& job) { for (int64 i = 0, n = std::min (frames, f.frames) * f.channels; i < n; ++i) { if ((i & 0xffffff) == 0) job.check(); if (! std::isfinite (f.data()[i])) return false; } return true; }
+
+/** Settings that a sound with this many channels can be stored with. What can be bent is bent, and the rest is refused, because a file that is not what somebody asked for is worse than none. */
+static ExportSettings checked (const ExportSettings& s, int rate, int channels)
 {
-    const auto fit = fitted (s, rate); if (fit.sampleRate != s.sampleRate || (! format (s.format).lossy && fit.bitDepth != s.bitDepth)) throw std::runtime_error ((String (format (s.format).label) + " cannot store these settings").toStdString());
+    const auto& f = format (s.format); auto fit = fitted (s, rate); fit.channels = channels; fit.bitrate = juce::jlimit (32, maxBitrate (fit), s.bitrate);
+    if (s.format != f.key || fit.sampleRate != s.sampleRate || (! f.lossy && fit.bitDepth != s.bitDepth)) throw std::runtime_error ((String (f.label) + " cannot store these settings").toStdString()); return fit;
+}
+
+Encoded encode (const Source& src, int rate, const ExportSettings& asked, const juce::File& out, const Job& job, bool replace)
+{
+    // Everything here works on one or two channels. More of them go through encodeSurround.
+    if (asked.channels < 1 || asked.channels > 2) throw std::runtime_error (("Sound cannot be mixed into " + String (asked.channels) + " channels").toStdString()); if (rate < 1000 || rate > 1000000 || src.frames <= 0) throw std::runtime_error ("The rendered audio is missing"); const auto s = checked (asked, rate, asked.channels);
     checkTarget (s, out, replace); const auto ffmpeg = toolPath ("ffmpeg"); Temps temp; const int ch = s.channels; auto input = PcmFile::open (src); if (! input) throw std::runtime_error ("The rendered audio is missing");
-    const double secs = (double) src.frames / rate;
+    const double secs = (double) src.frames / rate; int64 total = src.frames;
     if (s.sampleRate != rate)
     {
-        const auto f = temp (".rate.f32"); runTool ({ ffmpeg, "-v", "error", "-nostdin", "-y", "-progress", "pipe:1", "-f", "f32le", "-ar", String (rate), "-ac", String (src.channels), "-i", src.path, "-af", "aresample=" + String (s.sampleRate) + ":resampler=soxr:precision=33", "-f", "f32le", f.getFullPathName() }, job, progressOf (job, 0, 0.25, secs, "Converting sample rate"));
-        input = PcmFile::open ({ f.getFullPathName(), f.getSize() / (4 * src.channels), src.channels }); if (! input) throw std::runtime_error ("Sample rate conversion failed");
+        // Sample by sample, a value that is no number is read as silence. The resampler would spread it over everything near it.
+        auto from = src.path; if (! allFinite (*input, total, job)) { const auto clean = temp (".clean.f32"); PcmWriter w (clean); std::vector<float> L (1 << 14), R (1 << 14), x (2 << 14); for (int64 at = 0; at < total; at += 1 << 14) { job.check(); const int n = (int) std::min<int64> (1 << 14, total - at); input->read (at, n, L.data(), R.data()); if (src.channels == 1) w.write (L.data(), n); else { for (int i = 0; i < n; ++i) { x[(size_t) i * 2] = L[(size_t) i]; x[(size_t) i * 2 + 1] = R[(size_t) i]; } w.write (x.data(), n * 2); } } w.finish(); from = clean.getFullPathName(); }
+        const int had = from == src.path ? src.channels : std::min (2, src.channels); const auto f = temp (".rate.f32"); runTool ({ ffmpeg, "-v", "error", "-nostdin", "-y", "-progress", "pipe:1", "-f", "f32le", "-ar", String (rate), "-ac", String (had), "-i", from, "-af", "aresample=" + String (s.sampleRate) + ":resampler=soxr:precision=33", "-f", "f32le", f.getFullPathName() }, job, progressOf (job, 0, 0.25, secs, "Converting sample rate"));
+        total = f.getSize() / (4 * had); input = PcmFile::open ({ f.getFullPathName(), total, had }); if (! input) throw std::runtime_error ("Sample rate conversion failed");
     }
     // Quantising here, once, from floating point is what keeps the dither meaningful.
     int64 clipped = 0; const int bits = format (s.format).lossy ? 32 : s.bitDepth; const auto raw = temp (".raw");
     {
         auto o = raw.createOutputStream (1 << 20); if (! o) throw std::runtime_error ("Cannot write temporary files"); std::minstd_rand gen (0x7461); std::uniform_real_distribution<double> uni (0, 1); constexpr int B = 1 << 14; std::vector<float> L (B), R (B); std::vector<juce::int32> i32 (B * 2); std::vector<juce::int16> i16 (B * 2); std::vector<float> f32 (B * 2); const double full = std::ldexp (1.0, bits - 1);
-        for (int64 at = 0; at < input->frames; at += B)
+        for (int64 at = 0; at < total; at += B)
         {
-            const int n = (int) std::min<int64> (B, input->frames - at); input->read (at, n, L.data(), R.data()); size_t k = 0;
+            const int n = (int) std::min<int64> (B, total - at); input->read (at, n, L.data(), R.data()); size_t k = 0;
             for (int i = 0; i < n; ++i) for (int c = 0; c < ch; ++c, ++k)
             {
                 const float x = ch == 1 ? (L[(size_t) i] + R[(size_t) i]) * 0.5f : c ? R[(size_t) i] : L[(size_t) i]; clipped += std::abs (x) > 1.f; if (bits == 32) { f32[k] = x; continue; }
                 double y = x * full; if (s.dither) y += uni (gen) - uni (gen); const double q = juce::jlimit (-full, full - 1, std::round (y)); if (bits == 16) i16[k] = (juce::int16) q; else i32[k] = (juce::int32) q * 256;
             }
-            const bool ok = bits == 32 ? o->write (f32.data(), k * 4) : bits == 16 ? o->write (i16.data(), k * 2) : o->write (i32.data(), k * 4); if (! ok) throw std::runtime_error ("The disk is full or cannot be written"); if ((at & 0xfffff) == 0) job.update (0.25 + 0.15 * (double) at / (double) input->frames, "Preparing");
+            const bool ok = bits == 32 ? o->write (f32.data(), k * 4) : bits == 16 ? o->write (i16.data(), k * 2) : o->write (i32.data(), k * 4); if (! ok) throw std::runtime_error ("The disk is full or cannot be written"); if ((at & 0xfffff) == 0) job.update (0.25 + 0.15 * (double) at / (double) total, "Preparing");
         }
     }
     auto r = pack ({ "-f", bits == 16 ? "s16le" : bits == 24 ? "s32le" : "f32le", "-ar", String (s.sampleRate), "-ac", String (ch), "-i", raw.getFullPathName() }, codecArgs (s), s, secs, out, temp, job, 0.4, replace); r.clipped = clipped; return r;
@@ -123,9 +136,9 @@ static String placed (const String& kind, const juce::StringArray& from)
     } return {};
 }
 
-Encoded encodeSurround (const juce::File& from, const MediaInfo& info, const ExportSettings& s, const juce::File& out, const Job& job, bool replace)
+Encoded encodeSurround (const juce::File& from, const MediaInfo& info, const ExportSettings& asked, const juce::File& out, const Job& job, bool replace)
 {
-    checkTarget (s, out, replace); Temps temp; juce::StringArray f; const bool fewer = ! format (s.format).lossy && s.bitDepth < 32 && s.dither; if (s.sampleRate != info.sampleRate || fewer) f.add ("aresample=" + String (s.sampleRate) + (s.sampleRate != info.sampleRate ? ":resampler=soxr:precision=28" : "") + (fewer ? String (s.bitDepth == 16 ? ":osf=s16" : ":osf=s32:output_sample_bits=24") + ":dither_method=triangular" : String())); const bool lossy = format (s.format).lossy; const auto p = lossy ? placed (s.format, placesOf (info)) : String(); if (lossy ? p.isEmpty() : s.format == "flac" && info.channels > 8) throw std::runtime_error ((String (format (s.format).label) + " has no place for some channels of this file (" + (info.layout.isEmpty() ? String (info.channels) + " channels" : info.layout) + "). Choose " + (info.channels > 8 ? "WAV" : "FLAC or WAV") + ", or Stereo as the channels.").toStdString()); if (lossy) f.add (p);
+    if (info.channels < 1 || info.channels > maxChannels) throw std::runtime_error (("Yosegi cannot store " + String (info.channels) + " channels").toStdString()); const auto s = checked (asked, info.sampleRate, info.channels); checkTarget (s, out, replace); Temps temp; juce::StringArray f; const bool fewer = ! format (s.format).lossy && s.bitDepth < 32 && s.dither; if (s.sampleRate != info.sampleRate || fewer) f.add ("aresample=" + String (s.sampleRate) + (s.sampleRate != info.sampleRate ? ":resampler=soxr:precision=28" : "") + (fewer ? String (s.bitDepth == 16 ? ":osf=s16" : ":osf=s32:output_sample_bits=24") + ":dither_method=triangular" : String())); const bool lossy = format (s.format).lossy; const auto p = lossy ? placed (s.format, placesOf (info)) : String(); if (lossy ? p.isEmpty() : s.format == "flac" && info.channels > 8) throw std::runtime_error ((String (format (s.format).label) + " has no place for some channels of this file (" + (info.layout.isEmpty() ? String (info.channels) + " channels" : info.layout) + "). Choose " + (info.channels > 8 ? "WAV" : "FLAC or WAV") + ", or Stereo as the channels.").toStdString()); if (lossy) f.add (p);
     juce::StringArray codec; if (! f.isEmpty()) codec.addArray ({ "-af", f.joinIntoString (",") }); codec.addArray (codecArgs (s)); if (s.format == "opus") codec.addArray ({ "-mapping_family", "1" }); /* the encoder leaves the channels in the wrong order unless it is told that they stand for speakers */ return pack (onlyFile (from), codec, s, std::max (0.01, info.duration), out, temp, job, 0, replace);
 }
 
