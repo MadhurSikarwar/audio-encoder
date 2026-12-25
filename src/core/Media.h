@@ -33,9 +33,12 @@ struct Temps
     juce::File operator() (const char* ext) { return add (Folders::temporary().getChildFile (id + ext)); } ~Temps() { for (auto& f : files) f.deleteFile(); }
 };
 
-struct Written { bool ok = false, backup = true; /* false when the version before could not be kept */ String problem; explicit operator bool() const { return ok; } };
-/** Writes a file so that the old one stays whole until the new one is complete, on the disk and read back. The version before can be kept in `backup`. */
-Written writeSafely (const juce::File& target, const String& text, const juce::File& backup = {}, int tries = 5);
+struct Written { bool ok = false, backup = true; /* false when the version before could not be kept */ String problem; bool conflict = false; /* the file is not what was expected, and was left alone */ juce::File other; /* where the version of somebody else is now */ String hash; /* of what was written */ explicit operator bool() const { return ok; } };
+/** What has to be in a file that is to be replaced: anything, nothing, or what has this contentHash. */
+struct Expected { enum Kind { anything, nothing, content } kind = anything; String hash; };
+/** Writes a file so that the old one stays whole until the new one is complete, on the disk and read back. The version before can be kept in `backup`.
+    What is there is compared with what was `expected` while nobody else can save or write into it. If it is something else, nothing is written, or with `keepOther` it gets a name of its own first. */
+Written writeSafely (const juce::File& target, const String& text, const juce::File& backup = {}, int tries = 5, const Expected& = {}, bool keepOther = false);
 
 /** Finds ffmpeg or ffprobe next to the app, then on PATH. */
 String toolPath (const String& name);
@@ -60,7 +63,7 @@ juce::StringArray placesOf (const MediaInfo&);
 Source decode (const juce::File&, const MediaInfo&, int rate, const juce::File& to, const Job&, bool everyone = false);
 
 /** Stands for what is in a file, whatever its name and date say. */
-String contentHash (const juce::File&, const Job&);
+String contentHash (const juce::File&, const Job&); String contentHash (const juce::MemoryBlock&);
 /** Decodes any audio or video file to cached PCM at the project rate; the same content is decoded only once. */
 Media importMedia (const juce::File&, int rate, const Job&);
 /** What importMedia made of the same content earlier, if it is still there. The name of the file says what it was made from, so what a project says about it is not needed. */
@@ -82,7 +85,7 @@ juce::StringArray strangePlaces (const Project&, const juce::File& project);
 /** Forgets sounds that a project claims to have in the cache of another installation, or anywhere else. They are made again from the recordings. */
 void keepOwnCache (Project&);
 /** Reads a JSON file of ours. Throws when it is damaged, or larger than such a file can be. */
-var readJson (const juce::File&, int64 mostBytes);
+var readJson (const juce::File&, int64 mostBytes, String* hash = nullptr /* the contentHash of what was read */);
 /** Where the recovery copy of a project belongs. Whatever its id says, that is directly in this folder. */
 juce::File recoveryFile (const juce::File& folder, const String& projectId);
 /** Stable name for a cache entry built from its inputs. */

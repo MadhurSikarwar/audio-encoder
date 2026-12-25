@@ -88,3 +88,8 @@ TEST ("files: settings nobody can have chosen")
     // More was read from the file before than this part of it.
     { PcmFile::open (s); auto part = s; part.frames = 24000; const auto all = PcmFile::open (s); ExportSettings e; CHECK (tried (e, part).isEmpty()); CHECK_NEAR (probe (d.getChildFile ("x" + String (made) + ".wav")).info.duration, 0.5, 0.001); }
 }
+TEST ("files: a file that is replaced keeps its age and its rights")
+{
+    const auto d = folder ("rights"); const auto f = d.getChildFile ("a.txt"), other = d.getChildFile ("b.txt"); f.replaceWithText ("one"); const auto made = juce::Time (2020, 3, 4, 5, 6); f.setCreationTime (made); const auto icacls = [&] (juce::StringArray a) { a.insert (0, windows ("icacls.exe")); return runTool (a, {}); }; icacls ({ f.getFullPathName(), "/grant", "*S-1-5-32-546:(R)" }); // guests may read it, which the folder does not say
+    CHECK (writeSafely (f, "two").ok && f.loadFileAsString() == "two" && std::abs ((f.getCreationTime() - made).inSeconds()) < 3); CHECK (icacls ({ f.getFullPathName() }).contains ("(R)")); auto rights = [&] (const File& x) { return juce::StringArray::fromLines (icacls ({ x.getFullPathName() })).size(); }; other.replaceWithText ("x"); CHECK (rights (f) == rights (other) + 1); CHECK (writeSafely (other, "y").ok && rights (other) == rights (f) - 1);
+}

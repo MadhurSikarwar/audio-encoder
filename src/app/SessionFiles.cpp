@@ -28,13 +28,15 @@ static String contentOf (const File& f) { try { return f.existsAsFile() ? conten
 
 bool Session::save (const File& target, bool anyway)
 {
-    auto f = target.withFileExtension ("yosegi"); if (! anyway && f == file && onDisk.isNotEmpty()) if (const auto now = contentOf (f); now.isNotEmpty() && now != onDisk) { say (f.getFileName() + " has been changed by another program or on another computer since this version of it was opened. Saving now replaces that.", true, "Save anyway", [this, f] { save (f, true); }); return false; }
+    auto f = target.withFileExtension ("yosegi"); Expected there; if (f != file) { there.hash = contentOf (f); there.kind = anyway || there.hash.isEmpty() ? Expected::nothing : Expected::content; /* what was agreed to be replaced a moment ago */ } else if (onDisk.isNotEmpty()) there = { Expected::content, onDisk };
     Project p = withPluginState(); if (p.name == "Untitled" || file == File()) p.name = f.getFileNameWithoutExtension(); auto v = toVar (p);
     // Relative paths let a project folder be moved or copied to another computer.
     if (auto* a = v["media"].getArray()) for (auto& m : *a) if (const auto o = reachable (m["originalPath"].toString(), f); o.existsAsFile() && o.getFullPathName().substring (0, 2) == f.getFullPathName().substring (0, 2)) m.getDynamicObject()->setProperty ("relativePath", o.getRelativePathFrom (f.getParentDirectory()));
-    const auto text = juce::JSON::toString (v); const auto done = writeSafely (f, text, f.getSiblingFile (f.getFileName() + ".bak")); if (! done) { say ("Could not save to " + f.getFullPathName() + ". " + done.problem + ". What was saved there before is unchanged.", true); return false; }
+    const auto done = writeSafely (f, juce::JSON::toString (v), f.getSiblingFile (f.getFileName() + ".bak"), 5, there, anyway);
+    if (done.conflict) { say (there.kind == Expected::nothing ? f.getFileName() + " has just been made by another program. Saving now replaces that. The other version gets a name of its own." : f.getFileName() + " has been changed by another program or on another computer since this version of it was opened. Saving now replaces that. The other version gets a name of its own.", true, "Save anyway", [this, f] { save (f, true); }); return false; }
+    if (! done) { say ("Could not save to " + f.getFullPathName() + ". " + done.problem + ". What was saved there before is unchanged.", true); return false; } if (done.other != File()) say ("The other version is now " + done.other.getFileName(), false, "Show", [o = done.other] { o.revealToUser(); });
     if (! done.backup) say ("Saved, but the version before could not be kept as " + f.getFileName() + ".bak", true);
-    current = std::make_shared<const Project> (std::move (p)); saved = current; file = f; onDisk = contentOf (f); savedAt = juce::Time::getCurrentTime(); lastKey.clear(); clearAutosave(); remember (f); notify (projectChange | saveChange); return true;
+    current = std::make_shared<const Project> (std::move (p)); saved = current; file = f; onDisk = done.hash; savedAt = juce::Time::getCurrentTime(); lastKey.clear(); clearAutosave(); remember (f); notify (projectChange | saveChange); return true;
 }
 
 /** Far more than the notes, curves and plugin settings of any song take. */
@@ -44,7 +46,7 @@ void Session::open (const File& f)
 {
     try
     {
-        const auto was = contentOf (f); auto v = readJson (f, mostBytes); if (auto* a = v["media"].getArray()) for (auto& m : *a) if (auto* o = m.getDynamicObject(); o && ! reachable (m["originalPath"].toString(), f).existsAsFile()) if (const auto r = m["relativePath"].toString(); r.isNotEmpty()) if (const auto x = reachable (f.getParentDirectory().getChildFile (r).getFullPathName(), f); x.existsAsFile()) o->setProperty ("originalPath", x.getFullPathName());
+        String was; auto v = readJson (f, mostBytes, &was); if (auto* a = v["media"].getArray()) for (auto& m : *a) if (auto* o = m.getDynamicObject(); o && ! reachable (m["originalPath"].toString(), f).existsAsFile()) if (const auto r = m["relativePath"].toString(); r.isNotEmpty()) if (const auto x = reachable (f.getParentDirectory().getChildFile (r).getFullPathName(), f); x.existsAsFile()) o->setProperty ("originalPath", x.getFullPathName());
         restore (projectFrom (v), f, false, was);
     }
     catch (const std::exception& e) { say (f.existsAsFile() ? f.getFileName() + ": " + e.what() : "File not found: " + f.getFullPathName(), true); }

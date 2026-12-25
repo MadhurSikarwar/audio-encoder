@@ -1,6 +1,7 @@
 #include "System.h"
 #include <set>
 #include <windows.h>
+#include <aclapi.h>
 
 namespace yosegi
 {
@@ -60,16 +61,55 @@ void Process::kill()
 }
 juce::uint32 Process::exitCode (int ms) { DWORD code = 1; if (WaitForSingleObject (process, (DWORD) ms) != WAIT_OBJECT_0) return 1; GetExitCodeProcess (process, &code); return code; }
 
+juce::uint32 readWhole (const juce::File& f, juce::MemoryBlock& to, juce::int64 most)
+{
+    auto* h = CreateFileW (f.getFullPathName().toWideCharPointer(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr); if (h == INVALID_HANDLE_VALUE) return std::max (1u, (juce::uint32) GetLastError());
+    LARGE_INTEGER size {}; juce::uint32 e = GetFileSizeEx (h, &size) ? 0u : std::max (1u, (juce::uint32) GetLastError()); if (e == 0 && size.QuadPart > most) e = ERROR_FILE_TOO_LARGE; if (e == 0) to.setSize ((size_t) size.QuadPart);
+    for (juce::int64 at = 0; e == 0 && at < size.QuadPart;) { DWORD got = 0; if (! ReadFile (h, static_cast<char*> (to.getData()) + at, (DWORD) std::min<juce::int64> (size.QuadPart - at, 1 << 24), &got, nullptr)) e = std::max (1u, (juce::uint32) GetLastError()); else if (got == 0) { to.setSize ((size_t) at); break; } at += got; }
+    CloseHandle (h); return e;
+}
+FileGuard::FileGuard (const juce::File& f) { auto* h = CreateFileW (f.getFullPathName().toWideCharPointer(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr); if (h == INVALID_HANDLE_VALUE) error = std::max (1u, (juce::uint32) GetLastError()); else handle = h; }
+FileGuard::~FileGuard() { if (handle) CloseHandle (handle); }
+SaveLock::SaveLock (const juce::File& target, int ms)
+{
+    // Nobody else can open it while it is open here. That is also true on a network drive, and it goes away with the program, so one that was left behind keeps nobody out.
+    const auto f = target.getSiblingFile ("~" + target.getFileName() + ".lock").getFullPathName(); for (const auto start = juce::Time::getMillisecondCounter();;)
+    {
+        auto* h = CreateFileW (f.toWideCharPointer(), GENERIC_WRITE | DELETE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr); if (h != INVALID_HANDLE_VALUE) { handle = h; error = 0; return; }
+        error = std::max (1u, (juce::uint32) GetLastError()); if (error != ERROR_SHARING_VIOLATION && error != ERROR_ACCESS_DENIED /* also while the last one is being removed */) return; if (juce::Time::getMillisecondCounter() - start >= (juce::uint32) ms) return; Sleep (10);
+    }
+}
+SaveLock::~SaveLock() { if (handle) CloseHandle (handle); }
+
 bool moveToNew (const juce::File& from, const juce::File& to) { return MoveFileExW (from.getFullPathName().toWideCharPointer(), to.getFullPathName().toWideCharPointer(), MOVEFILE_WRITE_THROUGH) != FALSE; }
 juce::uint32 lastFileError() { return GetLastError(); }
+/** Gives a new file what the one before had besides its content: when it was made, and who may do what with it, where that does not come from the folder. */
+static void takeAfter (const juce::String& from, const juce::String& to)
+{
+    PACL list = nullptr; PSECURITY_DESCRIPTOR d = nullptr; if (GetNamedSecurityInfoW (from.toWideCharPointer(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &list, nullptr, &d) == ERROR_SUCCESS)
+    {
+        SECURITY_DESCRIPTOR_CONTROL c = 0; DWORD v = 0; GetSecurityDescriptorControl (d, &c, &v); const bool own = (c & SE_DACL_PROTECTED) != 0; bool given = own; for (DWORD i = 0; list && i < list->AceCount; ++i) if (void* e = nullptr; GetAce (list, i, &e)) given |= ! (static_cast<ACE_HEADER*> (e)->AceFlags & INHERITED_ACE);
+        if (given) { auto name = std::vector<wchar_t> (to.toWideCharPointer(), to.toWideCharPointer() + wcslen (to.toWideCharPointer()) + 1); SetNamedSecurityInfoW (name.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | (own ? PROTECTED_DACL_SECURITY_INFORMATION : UNPROTECTED_DACL_SECURITY_INFORMATION), nullptr, nullptr, list, nullptr); } LocalFree (d);
+    }
+    auto open = [] (const juce::String& f, DWORD access) { return CreateFileW (f.toWideCharPointer(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr); }; auto *x = open (from, FILE_READ_ATTRIBUTES), *y = open (to, FILE_WRITE_ATTRIBUTES); FILETIME made {}; if (x != INVALID_HANDLE_VALUE && y != INVALID_HANDLE_VALUE && GetFileTime (x, &made, nullptr, nullptr)) SetFileTime (y, &made, nullptr, nullptr); for (auto* h : { x, y }) if (h != INVALID_HANDLE_VALUE) CloseHandle (h);
+}
+/** Renames over another file in one step, even while somebody reads that. Returns 0, or what Windows says is wrong. */
+static juce::uint32 renameOver (const juce::String& from, const juce::String& to)
+{
+    auto* h = CreateFileW (from.toWideCharPointer(), DELETE | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr); if (h == INVALID_HANDLE_VALUE) return std::max (1u, (juce::uint32) GetLastError());
+    const auto* name = to.toWideCharPointer(); const auto bytes = wcslen (name) * sizeof (wchar_t); std::vector<juce::uint64> room ((sizeof (FILE_RENAME_INFO) + bytes) / 8 + 1); auto* r = reinterpret_cast<FILE_RENAME_INFO*> (room.data()); r->Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS; r->FileNameLength = (DWORD) bytes; std::memcpy (r->FileName, name, bytes);
+    const auto e = SetFileInformationByHandle (h, FileRenameInfoEx, r, (DWORD) (room.size() * 8)) ? 0u : std::max (1u, (juce::uint32) GetLastError()); if (! e) FlushFileBuffers (h); CloseHandle (h); return e;
+}
 juce::uint32 moveOver (const juce::File& from, const juce::File& to, int tries)
 {
-    const auto a = from.getFullPathName(), b = to.getFullPathName(); juce::uint32 e = 0;
+    // ReplaceFile would keep all that by itself. But it moves the old file away first and the new one in after that, and a program that ends in between leaves none. This is one step.
+    const auto a = from.getFullPathName(), b = to.getFullPathName(); if (to.existsAsFile()) takeAfter (b, a); juce::uint32 e = 0;
     for (int i = 0; i < std::max (1, tries); ++i)
     {
-        // ReplaceFile keeps who may read the file and when it was made. Not every network drive knows it, and there has to be a file already.
-        if (i > 0) Sleep (100); juce::uint32 first = 0; if (to.existsAsFile()) { if (ReplaceFileW (b.toWideCharPointer(), a.toWideCharPointer(), nullptr, REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr)) return 0; first = GetLastError(); }
-        if (MoveFileExW (a.toWideCharPointer(), b.toWideCharPointer(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return 0; e = GetLastError(); if (first == ERROR_SHARING_VIOLATION) e = first; /* moving only says that it is not allowed */ if (! from.existsAsFile()) break;
+        // Network drives and memory sticks may not know the first way. The second is one step as well, but nobody may have the file open.
+        if (i > 0) Sleep (100); if (renameOver (a, b) == 0) return 0; if (MoveFileExW (a.toWideCharPointer(), b.toWideCharPointer(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return 0; e = GetLastError(); if (! from.existsAsFile()) break;
+        // It is not allowed either way, but somebody who has the file open is worth saying.
+        if (e == ERROR_ACCESS_DENIED) { auto* h = CreateFileW (b.toWideCharPointer(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr); if (h != INVALID_HANDLE_VALUE) CloseHandle (h); else if (GetLastError() == ERROR_SHARING_VIOLATION) e = ERROR_SHARING_VIOLATION; }
     }
     return e ? e : 1;
 }
@@ -83,7 +123,7 @@ juce::String fileProblem (juce::uint32 e)
     switch (e)
     {
         case ERROR_DISK_FULL: case ERROR_HANDLE_DISK_FULL: case ERROR_DISK_QUOTA_EXCEEDED: return "The disk is full"; case ERROR_SHARING_VIOLATION: case ERROR_LOCK_VIOLATION: case ERROR_USER_MAPPED_FILE: return "Another program is using the file";
-        case ERROR_ACCESS_DENIED: return "Windows does not allow writing there, or the file is read-only"; case ERROR_WRITE_PROTECT: return "The disk is write-protected"; case ERROR_PATH_NOT_FOUND: case ERROR_FILE_NOT_FOUND: case ERROR_INVALID_DRIVE: case ERROR_NOT_READY: return "The folder is not there"; case ERROR_FILENAME_EXCED_RANGE: return "The name is too long"; case ERROR_INVALID_NAME: return "Windows does not allow this name";
+        case ERROR_ACCESS_DENIED: return "Windows does not allow writing there, or the file is read-only"; case ERROR_WRITE_PROTECT: return "The disk is write-protected"; case ERROR_PATH_NOT_FOUND: case ERROR_FILE_NOT_FOUND: case ERROR_INVALID_DRIVE: case ERROR_NOT_READY: return "The folder is not there"; case ERROR_FILENAME_EXCED_RANGE: return "The name is too long"; case ERROR_FILE_TOO_LARGE: return "The file is too large"; case ERROR_INVALID_NAME: return "Windows does not allow this name";
         case ERROR_BAD_NETPATH: case ERROR_BAD_NET_NAME: case ERROR_NETNAME_DELETED: case ERROR_NETWORK_UNREACHABLE: case ERROR_UNEXP_NET_ERR: return "The network drive does not answer"; default: break;
     }
     if (e >= 358 && e <= 404) return "The cloud folder does not let go of the file"; /* ERROR_CLOUD_FILE_... */ return e > 1 ? "Windows reports error " + juce::String ((int) e) : juce::String ("The file could not be written");

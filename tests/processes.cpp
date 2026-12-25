@@ -1,0 +1,68 @@
+#include "Helpers.h"
+#include "core/Media.h"
+#include "core/System.h"
+#include <thread>
+#include <windows.h>
+
+using namespace yosegi;
+using namespace yosegi::test;
+using juce::File;
+
+/** What several programs do to the same files, and what is left when one of them is ended. Each of them is this program, started again with child: as its first argument. */
+namespace
+{
+void that (bool ok, const String& what, const String& info, int line) { yosegi::test::check (ok, what.toRawUTF8(), __FILE__, line, info.toStdString()); }
+File folder (const char* name) { auto d = tempDir().getChildFile (name); d.deleteRecursively(); d.createDirectory(); return d; }
+juce::uint32 now() { return juce::Time::getMillisecondCounter(); }
+/** A text that says of itself whether it is whole. */
+String page (int who, int turn, int size) { const auto body = String (who) + "|" + String (turn) + "|" + String::repeatedString (String::charToString ((juce::juce_wchar) ('a' + (who * 7 + turn) % 26)), size); return body + "|" + cacheKey (body); }
+bool whole (const String& t) { return t.containsChar ('|') && t.fromLastOccurrenceOf ("|", false, false) == cacheKey (t.upToLastOccurrenceOf ("|", false, false)); }
+/** Another program that is not in the group of this one, so that it can be ended the hard way. */
+struct Child
+{
+    PROCESS_INFORMATION p {}; explicit Child (const juce::StringArray& args) { String line ("\"" + File::getSpecialLocation (File::currentExecutableFile).getFullPathName() + "\""); for (auto& a : args) line << " \"" << a << "\""; std::vector<wchar_t> t (line.toWideCharPointer(), line.toWideCharPointer() + wcslen (line.toWideCharPointer()) + 1); STARTUPINFOW s {}; s.cb = sizeof (s); if (! CreateProcessW (nullptr, t.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &s, &p)) throw std::runtime_error ("no child"); }
+    ~Child() { TerminateProcess (p.hProcess, 9); WaitForSingleObject (p.hProcess, 5000); CloseHandle (p.hThread); CloseHandle (p.hProcess); }
+    int wait (int ms = 60000) { if (WaitForSingleObject (p.hProcess, (DWORD) ms) != WAIT_OBJECT_0) return -1; DWORD c = 0; GetExitCodeProcess (p.hProcess, &c); return (int) c; } void end() { TerminateProcess (p.hProcess, 9); WaitForSingleObject (p.hProcess, 5000); }
+};
+bool alive (int id) { auto* h = OpenProcess (SYNCHRONIZE, FALSE, (DWORD) id); if (! h) return false; const bool on = WaitForSingleObject (h, 0) != WAIT_OBJECT_0; CloseHandle (h); return on; }
+String windows (const char* path) { return File::getSpecialLocation (File::windowsSystemDirectory).getChildFile (path).getFullPathName(); }
+}
+
+int child (const juce::StringArray& a)
+{
+    const File f (a[1]); const auto bak = f.getSiblingFile (f.getFileName() + ".bak"); const int who = a[2].getIntValue(), turns = a[3].getIntValue();
+    if (a[0] == "child:save") { int bad = 0; for (int i = 0; i < turns; ++i) if (const auto r = writeSafely (f, page (who, i, 60000 + who * 1000), bak, 40); ! r.ok || ! r.backup) { ++bad; f.getSiblingFile ("said " + String (who) + ".txt").appendText (String (i) + ": " + (r.ok ? "no backup" : r.problem) + "\n"); } return bad; }
+    // Counts in the file: reads it, adds one, and saves only if it is still what was read.
+    if (a[0] == "child:count") { for (int i = 0; i < turns; ++i) for (;;) { const auto was = contentHash (f, {}); const auto text = f.loadFileAsString(); const auto r = writeSafely (f, String (text.getIntValue() + 1) + " " + String::repeatedString ("x", 5000), {}, 40, { Expected::content, was }); if (r.ok) break; if (! r.conflict) return 100; } return 0; }
+    // The way it was before: looked at first, and then saved.
+    if (a[0] == "child:countbefore") { for (int i = 0; i < turns; ++i) for (;;) { const auto was = contentHash (f, {}); const auto text = f.loadFileAsString(); if (contentHash (f, {}) != was) continue; if (writeSafely (f, String (text.getIntValue() + 1) + " " + String::repeatedString ("x", 5000), {}, 40).ok) break; } return 0; }
+    if (a[0] == "child:forever") for (int i = 0;; ++i) writeSafely (f, page (who, i, 400000), bak, 40);
+    if (a[0] == "child:lock") { const SaveLock l (f, 1000); if (! l.handle) return 5; f.getSiblingFile ("locked").create(); juce::Thread::sleep (turns); return 0; }
+    return 77;
+}
+
+TEST ("processes: nobody's change is lost when several count in one file")
+{
+    const auto d = folder ("counting"); const auto f = d.getChildFile ("song.yosegi"); f.replaceWithText ("0 "); std::vector<std::unique_ptr<Child>> all; const auto t = now(); for (int i = 0; i < 6; ++i) all.push_back (std::make_unique<Child> (juce::StringArray { "child:count", f.getFullPathName(), String (i), "15" })); bool fine = true; for (auto& c : all) fine &= c->wait() == 0; const int n = f.loadFileAsString().getIntValue(); that (fine && n == 90, "six programs with fifteen turns each", String (n) + " of 90, " + String (now() - t) + " ms", __LINE__); that (d.getNumberOfChildFiles (File::findFiles) == 1, "nothing is left over", {}, __LINE__);
+}
+TEST ("processes: one that is ended while it saves leaves a whole file")
+{
+    const auto d = folder ("ended"); const auto f = d.getChildFile ("song.yosegi"), bak = d.getChildFile ("song.yosegi.bak"); f.replaceWithText (page (0, 0, 1000)); juce::Random r (4); int changed = 0; String last; juce::StringArray said;
+    for (int i = 0; i < 25; ++i) { { Child c ({ "child:forever", f.getFullPathName(), String (i % 5), "0" }); Sleep ((DWORD) (120 + r.nextInt (120))); c.end(); } const auto text = f.loadFileAsString(); if (! whole (text)) said.add (String (i) + ": the file, " + String (text.length()) + (f.existsAsFile() ? " letters" : " (not there)")); if (bak.existsAsFile() && ! whole (bak.loadFileAsString())) said.add (String (i) + ": the one before"); changed += text != last; last = text; if (const auto w = writeSafely (f, page (9, i, 2000), bak, 5); ! w.ok || ! w.backup) said.add (String (i) + ": the next save, " + w.problem + (w.backup ? "" : " no backup")); } // the next one can save at once, whatever the one before held
+    that (said.isEmpty() && changed > 15, "whole after every end", said.joinIntoString ("; ") + ", " + String (changed) + " of 25 had saved", __LINE__);
+    // What the ended ones left lies beside the file until it is an hour old.
+    const auto left = d.findChildFiles (File::findFiles, false, "*"); juce::StringArray names; for (auto& p : left) names.add (p.getFileName()); for (auto& p : left) p.setLastModificationTime (juce::Time::getCurrentTime() - juce::RelativeTime::hours (2)); CHECK (writeSafely (f, page (1, 1, 10), bak).ok); that (d.getNumberOfChildFiles (File::findFiles) == 2, "cleared away", names.joinIntoString (" ").substring (0, 700) + " -> " + String (d.getNumberOfChildFiles (File::findFiles)) + " files", __LINE__);
+}
+TEST ("processes: many that save at once wait for each other")
+{
+    const auto d = folder ("saving at once"); const auto f = d.getChildFile ("song.yosegi"); std::vector<std::unique_ptr<Child>> all; for (int i = 0; i < 5; ++i) all.push_back (std::make_unique<Child> (juce::StringArray { "child:save", f.getFullPathName(), String (i), "8" })); int bad = 0, seen = 0, torn = 0; std::atomic<bool> done { false }; std::thread reader ([&] { while (! done) { juce::MemoryBlock m; if (readWhole (f, m, 1 << 24) == 0) { const auto t = m.toString(); ++seen; if (! whole (t)) { ++torn; } } juce::Thread::sleep (1); } }); for (auto& c : all) bad += c->wait() != 0; done = true; reader.join(); String said; for (auto& x : d.findChildFiles (File::findFiles, false, "said*")) said << x.loadFileAsString(); that (bad == 0 && torn == 0 && seen > 10 && whole (f.loadFileAsString()) && whole (d.getChildFile ("song.yosegi.bak").loadFileAsString()), "whole at every moment", String (torn) + " torn of " + String (seen) + "; " + said, __LINE__);
+    // A lock that another program holds is waited for, and then said. One that was only left behind keeps nobody out.
+    Child c ({ "child:lock", f.getFullPathName(), "0", "1500" }); const auto t = now(); while (! d.getChildFile ("locked").exists() && now() - t < 5000) Sleep (5); { const auto r = writeSafely (f, "x", {}, 1); that (! r.ok && r.problem.contains ("Another program"), "held", r.problem, __LINE__); } CHECK (writeSafely (f, "x", {}, 5).ok); c.wait(); d.getChildFile ("~song.yosegi.lock").replaceWithText ("left"); CHECK (writeSafely (f, "y", {}, 1).ok);
+}
+TEST ("processes: what somebody else saved is noticed and kept")
+{
+    const auto d = folder ("others"); const auto f = d.getChildFile ("song.yosegi"), bak = d.getChildFile ("song.yosegi.bak"); const auto first = writeSafely (f, "mine", bak, 1, { Expected::nothing, {} }); CHECK (first.ok && first.hash == contentHash (f, {})); { const auto r = writeSafely (f, "again", bak, 1, { Expected::nothing, {} }); CHECK (! r.ok && r.conflict && f.loadFileAsString() == "mine"); } f.replaceWithText ("theirs"); { const auto r = writeSafely (f, "mine too", bak, 1, { Expected::content, first.hash }); CHECK (! r.ok && r.conflict && f.loadFileAsString() == "theirs" && ! bak.exists()); }
+    { const auto r = writeSafely (f, "mine too", bak, 1, { Expected::content, first.hash }, true); CHECK (r.ok && f.loadFileAsString() == "mine too" && r.other.getFileName() == "song (other version).yosegi" && r.other.loadFileAsString() == "theirs" && bak.loadFileAsString() == "theirs"); } f.deleteFile(); CHECK (writeSafely (f, "back", bak, 1, { Expected::content, first.hash }).ok); // one that is gone is made again
+    // Somebody who is writing into it right now is waited for. Nobody can begin to while it is replaced.
+    { auto* h = CreateFileW (f.getFullPathName().toWideCharPointer(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr); const auto r = writeSafely (f, "z", bak, 2); that (! r.ok && r.problem.contains ("Another program"), "being written", r.problem, __LINE__); CloseHandle (h); } { const FileGuard g (f); auto* h = CreateFileW (f.getFullPathName().toWideCharPointer(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr); CHECK (g.handle && h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION && f.loadFileAsString() == "back"); } CHECK (writeSafely (f, "z", bak, 2).ok);
+}

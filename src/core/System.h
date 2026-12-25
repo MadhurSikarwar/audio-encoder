@@ -27,9 +27,16 @@ private:
     JUCE_DECLARE_NON_COPYABLE (Process)
 };
 
+/** Keeps a file as it is: others may read it, and it may be replaced or renamed, but nobody can write into it. */
+struct FileGuard { explicit FileGuard (const juce::File&); ~FileGuard(); void* handle = nullptr; juce::uint32 error = 0; JUCE_DECLARE_NON_COPYABLE (FileGuard) };
+/** Held by whoever is saving a file, among all programs and computers that ask for it. */
+struct SaveLock { SaveLock (const juce::File& target, int ms); ~SaveLock(); void* handle = nullptr; juce::uint32 error = 0; JUCE_DECLARE_NON_COPYABLE (SaveLock) };
+
+/** Reads all of a file as it is at one moment. JUCE asks for its size by name, so a file that is replaced meanwhile would be cut off. Returns 0, or what Windows says is wrong; 223 (too large) above `most` bytes. */
+juce::uint32 readWhole (const juce::File&, juce::MemoryBlock&, juce::int64 most);
 /** Gives a file its final name, and fails when something with that name is already there. */
 bool moveToNew (const juce::File& from, const juce::File& to);
-/** Puts a finished file in the place of another in one step, so that there is always a whole one. Tries again while a virus scanner or a cloud folder holds it. Returns 0, or what Windows says is wrong. */
+/** Puts a finished file in the place of another in one step, so that there is always a whole one, whenever the program or the computer stops. Tries again while a virus scanner or a cloud folder holds it. Returns 0, or what Windows says is wrong. */
 juce::uint32 moveOver (const juce::File& from, const juce::File& to, int tries = 5);
 /** Gives a finished file a name that nothing else has: "name.ext", "name (2).ext" and so on. Returns no file when none can be made in that folder. */
 juce::File moveToFree (const juce::File& from, const juce::File& folder, const juce::String& name, const juce::String& ext);
