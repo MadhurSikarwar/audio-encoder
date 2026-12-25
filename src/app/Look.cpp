@@ -51,7 +51,7 @@ void Button::paintButton (Graphics& g, bool over, bool down)
     else if (lit) { fill = rim = onColour; ink_ = onColour.getPerceivedBrightness() > 0.62f ? col::ink : col::skin; if (bare && icon == Icon::none) { fill = rim = Colours::transparentBlack; ink_ = col::brass; } }
     else if (bare) { fill = over && ! off ? col::hover : Colours::transparentBlack; rim = Colours::transparentBlack; }
     else if (over && ! off) { fill = col::hover; rim = col::frame; ink_ = col::skin; }
-    if (off) { ink_ = col::faint; if (lit) fill = fill.withAlpha (0.4f); } if (down && ! off) fill = fill.isTransparent() ? col::well : fill.darker (0.35f);
+    if (off) { if (lit && ! fill.isTransparent()) fill = rim = fill.withAlpha (0.4f); /* its label is still read against it */ else ink_ = col::faint; } if (down && ! off) fill = fill.isTransparent() ? col::well : fill.darker (0.35f);
     g.setColour (fill); g.fillPath (shape); if (! rim.isTransparent()) { g.setColour (rim); g.strokePath (shape, PathStrokeType (1)); } if (hasKeyboardFocus (false)) { g.setColour (col::brass); g.strokePath (shape, PathStrokeType (1.5f)); }
     if (icon != Icon::none) draw (g, icon, r, ink_);
     else { g.setColour (ink_); g.setFont (type (style == Style::tag ? 12.f : 13.f, style == Style::primary || style == Style::tag || lit ? semibold : regular)); g.drawText (getButtonText(), getLocalBounds().reduced (style == Style::tag || seg ? 2 : 6, 0), Justification::centred, true); }
