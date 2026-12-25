@@ -13,20 +13,22 @@ public:
     /** Output frame 0 is timeline frame `start`, with all latency removed. */
     LoudnessReport run (int64 start, int64 end, const Writer&, const Hooks& = {});
     Engine engine;
+    /** Folds the mix into one channel, and measures it as the single channel that a mono file has. */
+    bool mono = false;
 };
 
 /** Gain followed by the true-peak limiter, used to reach a loudness target after a bounce. */
 class Normaliser
 {
 public:
-    Normaliser (double sr, double gainDb, double ceilingDb);
+    Normaliser (double sr, double gainDb, double ceilingDb, bool mono = false);
     /** Processes interleaved stereo in place and returns the first valid value; the start is dropped while latency fills. */
     std::pair<const float*, int64> process (float* interleaved, int64 frames);
     int latency() const { return limiter->latency(); }
     LoudnessMeter meter;
 
 private:
-    std::unique_ptr<Processor> limiter; double gain; int64 skip;
+    std::unique_ptr<Processor> limiter; double gain; int64 skip; bool mono;
 };
 
 /** Bounces to a PCM file, optionally at a loudness target. Returns what the file measures. */

@@ -81,7 +81,15 @@ Encoded encode (const Source& src, int rate, const ExportSettings& s, const juce
     else if (video) { const auto w = s.videoSize.upToFirstOccurrenceOf ("x", false, false), h = s.videoSize.fromFirstOccurrenceOf ("x", false, false); a.addArray ({ "-map", "0:v", "-map", "1:a", "-vf", "scale=" + w + ":" + h + ":force_original_aspect_ratio=decrease,pad=" + w + ":" + h + ":(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage", "-crf", "18", "-t", String (secs, 6) }); }
     else a.addArray ({ "-map", "0:a" });
     a.addArray ({ "-map_metadata", String (metaIn) }); if (s.format == "opus") a.addArray ({ "-map_metadata:s:a", String (metaIn) + ":g" }); a.addArray (codecArgs (s)); const auto part = out.getSiblingFile (out.getFileNameWithoutExtension() + "." + id.substring (0, 6) + ".part" + out.getFileExtension()); temps.push_back (part); a.add (part.getFullPathName());
-    runTool (a, job, progressOf (0.4, 0.98, secs, "Encoding")); if (! part.moveFileTo (out)) throw std::runtime_error (("Could not write " + out.getFullPathName() + ". It may be open in another program.").toStdString());
+    runTool (a, job, progressOf (0.4, 0.98, secs, "Encoding")); if (! part.replaceFileIn (out)) throw std::runtime_error (("Could not write " + out.getFullPathName() + ". It may be open in another program.").toStdString());
     r.file = out; r.bytes = out.getSize(); r.info = probe (out).info; return r;
+}
+
+LoudnessReport measureFile (const juce::File& f, const Job& job)
+{
+    const auto info = probe (f).info; const int ch = std::min (2, info.channels); const auto temp = Folders::cache ("bounces").getChildFile (newId() + ".f32"); struct Clean { juce::File f; ~Clean() { f.deleteFile(); } } clean { temp };
+    runTool ({ toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y", "-progress", "pipe:1", "-stats_period", "0.2", "-i", f.getFullPathName(), "-map", "0:a:0", "-vn", "-ac", String (ch), "-f", "f32le", "-c:a", "pcm_f32le", temp.getFullPathName() }, job);
+    const auto pcm = PcmFile::open ({ temp.getFullPathName(), temp.getSize() / (4 * ch), ch }); if (! pcm) throw std::runtime_error (("Could not read " + f.getFileName() + " back").toStdString()); LoudnessMeter m (info.sampleRate); constexpr int B = 1 << 14; std::vector<float> L (B), R (B); const std::vector<float> none (B);
+    for (int64 at = 0; at < pcm->frames; at += B) { const int n = (int) std::min<int64> (B, pcm->frames - at); pcm->read (at, n, L.data(), R.data()); m.process (L.data(), ch == 1 ? none.data() : R.data(), n); if ((at & 0xfffff) == 0) job.update ((double) at / (double) pcm->frames); } return m.report();
 }
 } // namespace yosegi
