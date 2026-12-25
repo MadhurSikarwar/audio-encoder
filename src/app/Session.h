@@ -1,5 +1,6 @@
 #pragma once
 #include "Audio.h"
+#include "Batch.h"
 #include "core/Analysis.h"
 #include "core/Automation.h"
 #include "core/Edit.h"
@@ -54,7 +55,7 @@ public:
     void add (Listener* l) { listeners.add (l); } void remove (Listener* l) { listeners.remove (l); } void notify (int what);
 
     /* ---------- state ---------- */
-    Plugins plugins; Audio audio { plugins }; Jobs jobs;
+    Plugins plugins; Audio audio { plugins }; Jobs jobs; /** Files that are converted without a project. */ Batch batch { jobs };
     const Project& project() const { return *current; } /** Bars and beats of the project. */ const TempoMap& tempo() const { return bars; } ProjectPtr snapshot() const { return current; }
     juce::File file; std::vector<String> clips; String track = "master"; std::optional<Range> range; std::set<String> rangeTracks; /* empty when the selection was made on the ruler and means every track */ std::optional<Region> region; View view; SpectroSettings spectro; bool splitTool = false, snap = true, follow = true; double tall = 0; /* dB by which waveforms are drawn taller; the sound stays as it is */ void setTall (double db) { tall = juce::jlimit (0.0, 36.0, db); notify (viewChange); } std::map<String, String> lanes; /* the automation shown on each track, named as in Automation.h */ std::vector<Notice> notices; int viewWidth = 1000; juce::Time savedAt;
     std::function<void (const String& name, const String& arg)> openDialog;
@@ -117,7 +118,7 @@ public:
     /** Looks for every missing recording by name in a folder and the folders inside it. */
     void searchFolder (const juce::File&);
     Range exportRange (const ExportScope&, double tail) const; double exportSeconds (const ExportScope&, double tail) const;
-    Jobs::Ptr runExport (const ExportScope&, const ExportSettings&, const std::vector<juce::File>& targets, std::function<void (std::vector<Exported>)> done, std::function<void (const String&)> ended);
+    Jobs::Ptr runExport (const ExportScope&, const ExportSettings&, const std::vector<Target>& targets, std::function<void (std::vector<Exported>)> done, std::function<void (const String&)> ended);
     std::vector<ChainPreset> chainPresets() const; void saveChainPreset (const String& name, const std::vector<Effect>&); void deletePreset (const char* kind, const String& name); std::vector<std::pair<String, ExportSettings>> exportPresets() const; void saveExportPreset (const String& name, const ExportSettings&);
 
     /* ---------- view ---------- */

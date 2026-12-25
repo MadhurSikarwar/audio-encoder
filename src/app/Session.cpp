@@ -12,9 +12,12 @@ static std::vector<String> trackIds (const Project& p) { std::vector<String> v; 
 static Recipe recipeOf (const Clip& c) { return { c.speed, c.semitones, c.keepPitch, c.reversed, c.edits }; }
 
 static File prefsFile() { return Folders::home().getChildFile ("prefs.json"); }
-void Session::savePrefs() const { auto* o = new juce::DynamicObject(); const var v (o); o->setProperty ("countBars", countBars); prefsFile().replaceWithText (juce::JSON::toString (v)); }
+void Session::savePrefs() const { auto* o = new juce::DynamicObject(); const var v (o); o->setProperty ("countBars", countBars); if (batch.folder != File()) o->setProperty ("convertTo", batch.folder.getFullPathName()); prefsFile().replaceWithText (juce::JSON::toString (v)); }
 
-Session::Session() : current (std::make_shared<const Project>()), saved (current) { jobs.onChange = [this] { notify (jobsChange); }; jobs.onError = [this] (const String& e) { say (e, true); }; audio.sync (*current); const auto v = juce::JSON::parse (prefsFile().loadFileAsString()); countBars = juce::jlimit (0, 4, (int) v["countBars"]); startTimerHz (20); }
+Session::Session() : current (std::make_shared<const Project>()), saved (current) { jobs.onChange = [this] { notify (jobsChange); }; jobs.onError = [this] (const String& e) { say (e, true); }; audio.sync (*current); const auto v = juce::JSON::parse (prefsFile().loadFileAsString()); countBars = juce::jlimit (0, 4, (int) v["countBars"]); startTimerHz (20);
+    if (const File to (v["convertTo"].toString()); to.isDirectory()) batch.folder = to; batch.settings.sound.sampleRate = batch.settings.sound.bitDepth = batch.settings.sound.channels = 0;
+    batch.onFinished = [this] { const int bad = batch.failed, all = bad + batch.done; if (! batch.watched && all > 0) say (bad ? String (bad) + " of " + String (all) + (all == 1 ? " file" : " files") + " could not be converted" : String (all) + (all == 1 ? " file" : " files") + " converted", bad > 0, "Show", [this] { if (openDialog) openDialog ("convert", {}); }); };
+}
 Session::~Session() { stopTimer(); jobs.stopAll(); plugins.closeAll(); }
 void Session::notify (int what) { listeners.call ([what] (Listener& l) { l.sessionChanged (what); }); }
 
