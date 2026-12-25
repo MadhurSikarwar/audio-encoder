@@ -31,6 +31,8 @@ private:
     std::unique_ptr<Processor> limiter; double gain; int64 skip; bool mono;
 };
 
+/** Brings a finished stereo recording of this loudness to a target under a peak ceiling. Returns what the new file measures. */
+LoudnessReport levelFile (const juce::File& from, int64 frames, double sr, double loudness, const juce::File& out, std::pair<double, double> lufsAndCeiling, bool mono, const Render::Hooks& = {});
 /** Bounces to a PCM file, optionally at a loudness target. Returns what the file measures. */
 LoudnessReport bounceToFile (Render&, int64 start, int64 end, const juce::File& out, std::optional<std::pair<double, double>> lufsAndCeiling, const Render::Hooks& = {});
 } // namespace yosegi

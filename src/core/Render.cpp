@@ -40,29 +40,34 @@ std::pair<const float*, int64> Normaliser::process (float* x, int64 frames)
     const auto s = std::min (skip, frames); skip -= s; return { x + s * 2, (frames - s) * 2 };
 }
 
-LoudnessReport bounceToFile (Render& r, int64 start, int64 end, const juce::File& out, std::optional<std::pair<double, double>> target, const Render::Hooks& h)
+LoudnessReport levelFile (const juce::File& from, int64 frames, double sr, double loudness, const juce::File& out, std::pair<double, double> target, bool mono, const Render::Hooks& h)
 {
-    PcmWriter w (out);
-    if (! target) { const auto rep = r.run (start, end, [&] (auto* x, int64 n) { w.write (x, n); }, h); w.finish(); return rep; }
-    const auto temp = out.getSiblingFile (out.getFileNameWithoutExtension() + ".pre.f32"); struct Remove { juce::File f; ~Remove() { f.deleteFile(); } } remove { temp }; LoudnessReport first;
-    { PcmWriter t (temp); first = r.run (start, end, [&] (auto* x, int64 n) { t.write (x, n); }, { h.progress ? [&] (double p) { h.progress (p * 0.85); } : std::function<void (double)>(), h.cancelled }); t.finish(); }
-    if (! std::isfinite (first.integrated)) throw std::runtime_error ("The mix is silent, so its loudness cannot be set");
-    const int64 values = (end - start) * 2; std::vector<float> buf (1 << 16);
+    PcmWriter w (out); std::vector<float> buf (1 << 16);
     auto pass = [&] (double gain, bool store)
     {
-        Normaliser n (r.engine.sr, gain, target->second, r.mono); juce::FileInputStream in (temp);
-        for (int64 left = values; left > 0;)
+        Normaliser n (sr, gain, target.second, mono); juce::FileInputStream in (from);
+        // Silence follows only until the limiter has let go of the last sample. More of it would be measured as if it were in the file.
+        for (int64 left = frames + n.latency(); left > 0;)
         {
             if (h.cancelled && h.cancelled()) throw Cancelled();
-            std::fill (buf.begin(), buf.end(), 0.f); in.read (buf.data(), (int) (buf.size() * sizeof (float)));
-            auto [x, count] = n.process (buf.data(), (int64) buf.size() / 2); count = std::min (count, left); if (store) w.write (x, count); left -= count;
+            const int64 now = std::min (left, (int64) buf.size() / 2); std::fill (buf.begin(), buf.end(), 0.f); in.read (buf.data(), (int) (now * 2 * (int64) sizeof (float)));
+            const auto [x, count] = n.process (buf.data(), now); if (store) w.write (x, count); left -= now;
         }
         return n.meter.report();
     };
     // The limiter takes some loudness away, so each trial measures how much is missing before the file is written.
-    double gain = target->first - first.integrated;
-    for (int i = 0; i < 6; ++i) { const double miss = target->first - pass (gain, false).integrated; if (h.progress) h.progress (0.86 + 0.02 * i); if (std::abs (miss) < 0.05) break; gain += juce::jlimit (-3.0, 6.0, miss * 1.3); }
+    double gain = target.first - loudness;
+    for (int i = 0; i < 6; ++i) { const double miss = target.first - pass (gain, false).integrated; if (h.progress) h.progress ((i + 1) / 8.0); if (std::abs (miss) < 0.05) break; gain += juce::jlimit (-3.0, 6.0, miss * 1.3); }
     const auto rep = pass (gain, true);
     w.finish(); return rep;
+}
+
+LoudnessReport bounceToFile (Render& r, int64 start, int64 end, const juce::File& out, std::optional<std::pair<double, double>> target, const Render::Hooks& h)
+{
+    if (! target) { PcmWriter w (out); const auto rep = r.run (start, end, [&] (auto* x, int64 n) { w.write (x, n); }, h); w.finish(); return rep; }
+    const auto temp = out.getSiblingFile (out.getFileNameWithoutExtension() + ".pre.f32"); struct Remove { juce::File f; ~Remove() { f.deleteFile(); } } remove { temp }; LoudnessReport first;
+    { PcmWriter t (temp); first = r.run (start, end, [&] (auto* x, int64 n) { t.write (x, n); }, { h.progress ? [&] (double p) { h.progress (p * 0.85); } : std::function<void (double)>(), h.cancelled }); t.finish(); }
+    if (! std::isfinite (first.integrated)) throw std::runtime_error ("The mix is silent or shorter than 0.4 seconds, so its loudness cannot be set");
+    return levelFile (temp, end - start, r.engine.sr, first.integrated, out, *target, r.mono, { h.progress ? [&] (double p) { h.progress (0.85 + 0.15 * p); } : std::function<void (double)>(), h.cancelled });
 }
 } // namespace yosegi

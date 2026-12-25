@@ -1,4 +1,5 @@
 #include "Helpers.h"
+#include "core/Encode.h"
 #include "core/Player.h"
 
 using namespace yosegi;
@@ -69,6 +70,17 @@ TEST ("normalising lands on the target without passing the ceiling")
 {
     const auto s = makeSource (SR * 6, 2, [f = noise (0.2)] (int64 i, int c) { return f (i, c) * (float) (i % 12000 < 300 ? 4 : 0.6); }); Project p; p.add (trackOf (s)); Render r (p); const auto f = tempDir().getChildFile ("norm.f32"); const auto rep = bounceToFile (r, 0, s.frames, f, std::pair { -14.0, -1.0 });
     CHECK_NEAR (rep.integrated, -14, 0.2); CHECK (rep.truePeakDb <= -0.95); CHECK (f.getSize() == s.frames * 8);
+}
+TEST ("short sounds reach the loudness target as well")
+{
+    // Measured over exactly what is in the file, since silence counted on top would make it too loud.
+    for (double secs : { 0.41, 0.7, 1.0, 3.0 }) for (bool mono : { false, true })
+    {
+        const auto s = makeSource ((int64) (SR * secs), 2, noise (0.1)); Project p; p.add (trackOf (s)); Render r (p); r.mono = mono; const auto f = tempDir().getChildFile ("short-" + newId() + ".f32"); const auto rep = bounceToFile (r, 0, s.frames, f, std::pair { -16.0, -1.0 }); const auto in = PcmFile::open ({ f.getFullPathName(), s.frames, 2 }); CHECK (in && f.getSize() == s.frames * 8); if (! in) continue;
+        std::vector<float> L ((size_t) s.frames), R (L); in->read (0, (int) s.frames, L.data(), R.data()); if (mono) std::fill (R.begin(), R.end(), 0.f); LoudnessMeter m (SR); m.process (L.data(), R.data(), (int) s.frames); CHECK_NEAR (m.integrated(), -16, 0.15); CHECK_NEAR (rep.integrated, m.integrated(), 0.01);
+        // FFmpeg has a meter of its own.
+        const auto text = runTool ({ toolPath ("ffmpeg"), "-hide_banner", "-nostats", "-f", "f32le", "-ar", String (SR), "-ac", "2", "-i", f.getFullPathName(), "-af", mono ? "pan=mono|c0=c0,ebur128" : "ebur128", "-f", "null", "-" }, {}); CHECK_NEAR (text.fromLastOccurrenceOf ("I:", false, false).getDoubleValue(), -16, 0.2);
+    }
 }
 TEST ("playback seeks, stops and loops without gaps or clicks")
 {
