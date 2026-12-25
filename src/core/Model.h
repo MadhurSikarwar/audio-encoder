@@ -10,6 +10,8 @@ using juce::String;
 using juce::var;
 
 String newId();
+/** The longest recording and the last position that are worked with, about a year at 192 kHz. Sums and products with these never leave the range of a number. */
+constexpr int64 maxFrames = 1LL << 42; constexpr int maxChannels = 64;
 
 struct Source
 {

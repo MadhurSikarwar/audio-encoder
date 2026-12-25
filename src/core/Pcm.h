@@ -6,13 +6,16 @@ namespace yosegi
 /** Thrown out of long work when the user stops it. */
 struct Cancelled : std::runtime_error { Cancelled() : std::runtime_error ("Cancelled") {} };
 
+/** Bytes that a source takes in its file, or nothing when its numbers make no sense. */
+std::optional<int64> pcmBytes (const Source&);
+
 /** A cached PCM file mapped into memory, so reading it is a copy and seeking costs nothing. */
 class PcmFile
 {
 public:
     /** Shares one mapping per file. Null when the file is missing or shorter than the source claims. */
     static std::shared_ptr<const PcmFile> open (const Source&);
-    /** Copies frames, giving silence outside the file. Mono fills both channels. */
+    /** Copies frames, giving silence outside the file and in place of samples that are no numbers. Mono fills both channels. */
     void read (int64 start, int n, float* L, float* R) const;
     /** Pulls a range into memory ahead of the audio thread. */
     void touch (int64 start, int64 n) const;

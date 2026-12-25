@@ -2,30 +2,33 @@
 
 namespace yosegi
 {
+std::optional<int64> pcmBytes (const Source& s) { if (s.frames <= 0 || s.frames > maxFrames || s.channels < 1 || s.channels > maxChannels || s.path.isEmpty()) return {}; return s.frames * s.channels * (int64) sizeof (float); }
+
 std::shared_ptr<const PcmFile> PcmFile::open (const Source& s)
 {
-    static juce::CriticalSection lock; static std::map<String, std::weak_ptr<const PcmFile>> cache;
+    // The same bytes with another number of channels are another recording, so both are part of the name.
+    const auto bytes = pcmBytes (s); if (! bytes) return nullptr; static juce::CriticalSection lock; static std::map<String, std::weak_ptr<const PcmFile>> cache; const auto key = String (s.channels) + "|" + s.path;
     const juce::ScopedLock sl (lock);
-    if (auto p = cache[s.path].lock(); p && p->frames >= s.frames) return p;
-    const juce::File f (s.path); const auto bytes = s.frames * s.channels * (int64) sizeof (float);
-    if (s.frames <= 0 || s.path.isEmpty() || f.getSize() < bytes) return nullptr;
+    if (auto p = cache[key].lock(); p && p->frames >= s.frames) return p;
+    const juce::File f (s.path); if (f.getSize() < *bytes) return nullptr;
     auto m = std::make_unique<juce::MemoryMappedFile> (f, juce::MemoryMappedFile::readOnly);
-    if (m->getData() == nullptr) return nullptr;
-    std::shared_ptr<const PcmFile> p (new PcmFile (std::move (m), s.frames, s.channels)); cache[s.path] = p; return p;
+    if (m->getData() == nullptr || (int64) m->getSize() < *bytes || reinterpret_cast<std::uintptr_t> (m->getData()) % alignof (float) != 0) return nullptr;
+    std::shared_ptr<const PcmFile> p (new PcmFile (std::move (m), s.frames, s.channels)); cache[key] = p; return p;
 }
 
 void PcmFile::read (int64 start, int n, float* L, float* R) const
 {
-    int i = 0; for (; i < n && start + i < 0; ++i) L[i] = R[i] = 0;
-    const int end = (int) std::min<int64> (n, std::max<int64> (i, frames - start)); const float* p = samples + (start + i) * channels;
-    if (channels == 1) for (; i < end; ++i) L[i] = R[i] = *p++; else for (; i < end; ++i, p += 2) { L[i] = p[0]; R[i] = p[1]; }
+    if (n <= 0) return; if (start >= frames || start <= -(int64) n) { std::fill_n (L, n, 0.f); std::fill_n (R, n, 0.f); return; }
+    // From here on the numbers are small enough to add, and the pointer lies inside the file.
+    int i = 0; for (; start + i < 0; ++i) L[i] = R[i] = 0; const int end = (int) std::min<int64> (n, frames - start); const float* p = samples + (start + i) * channels; auto sound = [] (float v) { return std::isfinite (v) ? v : 0.f; };
+    if (channels == 1) for (; i < end; ++i) L[i] = R[i] = sound (*p++); else for (; i < end; ++i, p += channels) { L[i] = sound (p[0]); R[i] = sound (p[1]); }
     for (; i < n; ++i) L[i] = R[i] = 0;
 }
 
 void PcmFile::touch (int64 start, int64 n) const
 {
-    const int64 a = std::clamp<int64> (start, 0, frames) * channels, b = std::clamp<int64> (start + n, 0, frames) * channels; volatile float sink = 0;
-    for (int64 i = a; i < b; i += 1024) sink = samples[i]; // one read per page
+    const int64 a = std::clamp<int64> (start, 0, frames), b = a + std::clamp<int64> (n, 0, frames - a); volatile float sink = 0;
+    for (int64 i = a * channels; i < b * channels; i += 1024) sink = samples[i]; // one read per page
     juce::ignoreUnused (sink);
 }
 

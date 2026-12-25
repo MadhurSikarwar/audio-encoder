@@ -53,7 +53,7 @@ String runTool (const juce::StringArray& args, const Job& job, const std::functi
 
 static const juce::StringArray audioExt { ".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg", ".opus", ".aif", ".aiff", ".wma" }, videoExt { ".mp4", ".mov", ".mkv", ".avi", ".webm" };
 bool isMediaFile (const juce::File& f) { const auto e = f.getFileExtension().toLowerCase(); return f.existsAsFile() && (audioExt.contains (e) || videoExt.contains (e)); }
-bool present (const Source& s) { return s.frames > 0 && juce::File (s.path).getSize() >= s.frames * s.channels * 4; }
+bool present (const Source& s) { const auto n = pcmBytes (s); return n && juce::File (s.path).getSize() >= *n; }
 String cacheKey (const String& s)
 {
     juce::uint64 a = 0xcbf29ce484222325ull, b = 0x9e3779b97f4a7c15ull; for (auto p = s.toUTF8(); ! p.isEmpty();) { const auto c = (juce::uint64) p.getAndAdvance(); a = (a ^ c) * 0x100000001b3ull; b = (b + c) * 0xff51afd7ed558ccdull; b ^= b >> 32; }
