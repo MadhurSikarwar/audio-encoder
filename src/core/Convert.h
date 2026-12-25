@@ -11,6 +11,7 @@ struct ConvertSettings
     Keep tags = keep, cover = keep;  // changed ones come from `sound`, and tags that are empty there stay as they were
     bool copy = true;                // leaves the sound untouched where nothing about it would change
     double megabytes = 0;            // the most a compressed file may take, or 0
+    std::function<Source (const Source&, int rate, Temps&, const Job&)> treat; // changes the decoded sound, in stereo at most, before anything else happens to it
 };
 /** The settings for one file, with its own rate, depth and channels filled in where they are to stay. */
 ExportSettings settingsFor (const ConvertSettings&, const MediaInfo&);

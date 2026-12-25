@@ -6,7 +6,7 @@ namespace yosegi
 [[noreturn]] static void fail (const String& m) { throw std::runtime_error (m.toStdString()); }
 
 /** True when more than two channels go along as they are. MP3 has no more than two, and the limiter that sets the loudness works on a pair. */
-static bool surround (const ConvertSettings& c, const MediaInfo& i) { return i.channels > 2 && ! c.sound.channels && ! c.sound.normalise && c.sound.format != "mp3"; }
+static bool surround (const ConvertSettings& c, const MediaInfo& i) { return i.channels > 2 && ! c.treat && ! c.sound.channels && ! c.sound.normalise && c.sound.format != "mp3"; }
 
 ExportSettings settingsFor (const ConvertSettings& c, const MediaInfo& i)
 {
@@ -17,7 +17,7 @@ ExportSettings settingsFor (const ConvertSettings& c, const MediaInfo& i)
 
 bool canCopy (const ConvertSettings& c, const MediaInfo& i)
 {
-    const auto& s = c.sound; if (! c.copy || s.normalise || (s.sampleRate && s.sampleRate != i.sampleRate) || (s.channels && s.channels != i.channels)) return false;
+    const auto& s = c.sound; if (! c.copy || c.treat || s.normalise || (s.sampleRate && s.sampleRate != i.sampleRate) || (s.channels && s.channels != i.channels)) return false;
     if (s.format == "wav") { static const std::map<String, int> depths { { "pcm_s16le", 16 }, { "pcm_s24le", 24 }, { "pcm_f32le", 32 } }; const auto it = depths.find (i.codec); return it != depths.end() && (! s.bitDepth || s.bitDepth == it->second); }
     if (s.format != i.codec || s.format == "mp4") return false; if (s.format == "flac") return ! s.bitDepth || s.bitDepth == i.bitDepth;
     if (c.megabytes > 0) return i.bitRate > 0 && i.bitRate / 8.0 * i.duration <= c.megabytes * 1048576;
@@ -86,12 +86,12 @@ Converted convert (const juce::File& from, const ConvertSettings& c, const juce:
     if (canCopy (c, p.info)) { e = copySound (from, p.info, s, part, job.part (0.05, 0.9, "Copying")); r.copied = limit <= 0 || (double) e.bytes <= limit; }
     if (! r.copied)
     {
-        const int rate = p.info.sampleRate; if (p.info.bitDepth > 0 && p.info.bitDepth <= s.bitDepth && s.sampleRate == rate && ! s.normalise && p.info.channels <= s.channels) s.dither = false; /* every sample fits as it is */
+        const int rate = p.info.sampleRate; if (p.info.bitDepth > 0 && p.info.bitDepth <= s.bitDepth && s.sampleRate == rate && ! s.normalise && ! c.treat && p.info.channels <= s.channels) s.dither = false; /* every sample fits as it is */
         Source src; double secs = p.info.duration; Job show = job.part (0.05, 0.9); std::function<Encoded (const ExportSettings&)> make = [&] (const ExportSettings& x) { return encodeSurround (from, p.info, x, part, show, true); };
         if (! surround (c, p.info))
         {
             // Each file is decoded at its own rate, so the rate is converted at most once. The result is not kept in the cache, which would fill up with every file that was ever converted.
-            src = decode (from, p.info, rate, temp (".f32"), job.part (0.05, s.normalise ? 0.2 : 0.35, "Decoding"), true); if (s.normalise) src = level (src, rate, s, temp, job.part (0.2, 0.5, "Setting the loudness"));
+            src = decode (from, p.info, rate, temp (".f32"), job.part (0.05, s.normalise ? 0.2 : 0.35, "Decoding"), true); if (c.treat) src = c.treat (src, rate, temp, job.part (0.2, 0.35, "Repairing")); if (s.normalise) src = level (src, rate, s, temp, job.part (0.2, 0.5, "Setting the loudness"));
             secs = (double) src.frames / rate; show = job.part (s.normalise ? 0.5 : 0.35, 0.9); make = [&] (const ExportSettings& x) { return encode (src, rate, x, part, show, true); };
         }
         e = limit > 0 ? encodeInto (limit, secs, s, make) : make (s); if (const int was = p.info.channels, is = e.info.channels; ! c.sound.channels && was != is && was > 2) r.note = (r.note.isEmpty() ? String() : r.note + ". ") + String (was) + (was > is ? " channels were folded into " + String (is) : " channels are stored as " + String (is) + ", and the added ones are silent");
