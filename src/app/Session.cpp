@@ -69,6 +69,7 @@ void Session::timerCallback()
         else if (! std::exchange (autosaveFails, true)) say ("The recovery copy could not be written, so save your project now. Check that there is room on the disk with " + f.getParentDirectory().getFullPathName() + ".", true);
     }
     if (ticks % 36000 == 0) tidyCache(); // every half hour
+    if (ticks % 10 == 0) for (auto& f : plugins.failures()) say (f + ". Your work is all there. Save the project, then start Yosegi again.", true, file != File() ? "Save" : "", [this] { save (file); });
     if (audio.recording() && audio.lostFrames() > 0 && ! std::exchange (toldLost, true)) say ("The disk cannot keep up, so parts of this recording are missing", true);
 }
 
@@ -349,7 +350,7 @@ void Session::separate (const SeparateOptions& o)
 }
 
 /* ---------- notes ---------- */
-void Session::findPlugins() { jobs.start ("Find plugins", [&p = plugins] (const Job& j) { return p.scan (j); }, [this] (int n) { audio.engine().retryPlugins(); audio.sync (*current); say (n ? "Found " + String (n) + " plugins" : "No VST3 plugins were found in the standard folder"); tellMissingPlugins(); notify (projectChange); }); }
+void Session::findPlugins() { jobs.start ("Find plugins", [&p = plugins] (const Job& j) { juce::StringArray no; const int n = p.scan (j, &no); return std::pair { n, no }; }, [this] (const std::pair<int, juce::StringArray>& r) { audio.engine().retryPlugins(); audio.sync (*current); say (r.first ? "Found " + String (r.first) + " plugins" : "No VST3 plugins were found in the standard folder"); if (auto no = r.second; ! no.isEmpty()) { const int more = no.size() - 5; if (more > 0) no.removeRange (5, more); say ("Left out, because they are faulty: " + no.joinIntoString (", ") + (more > 0 ? " and " + String (more) + " more" : String()), true); } tellMissingPlugins(); notify (projectChange); }); }
 void Session::addInstrument (Effect e)
 {
     const bool hosted = e.type == FxType::plugin; const auto fx = e.id; auto name = hosted ? e.pluginName : e.type == FxType::synth ? String (spec (e.type).params[0].options[(size_t) juce::roundToInt (e.get ("sound"))]) : String (spec (e.type).label); auto t = makeTrack (name, (int) current->tracks.size(), Track::Kind::instrument); t.effects.push_back (std::move (e)); edit ([&] (Project& p) { p.add (t); }); selectTrack (t.id); selectClips ({});

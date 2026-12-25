@@ -11,7 +11,7 @@ static std::vector<String> owners (const Project& p) { std::vector<String> v { "
 Project Session::withPluginState() const
 {
     Project p = *current; auto ids = owners (p);
-    for (auto& id : ids) if (const auto* fx = p.effectsOf (id); std::any_of (fx->begin(), fx->end(), [] (auto& e) { return e.type == FxType::plugin; })) for (auto& e : *p.editEffects (id)) if (e.type == FxType::plugin) if (const auto s = Plugins::stateOf (audio.engine().processor (e.id)); s.isNotEmpty()) e.state = s;
+    for (auto& id : ids) if (const auto* fx = p.effectsOf (id); std::any_of (fx->begin(), fx->end(), [] (auto& e) { return e.type == FxType::plugin; })) for (auto& e : *p.editEffects (id)) if (e.type == FxType::plugin) if (const auto s = Plugins::stateOf (audio.engine().processor (e.id)); s.isNotEmpty()) { e.state = s; plugins.trust ({ e }); }
     return p;
 }
 
@@ -56,7 +56,7 @@ void Session::open (const File& f)
 void Session::restore (Project p, const File& f, bool unsaved, const String& was, const File& copy)
 {
     keepOwnCache (p); if (! mayOpen (p.exporting.cover, f)) p.exporting.cover.clear(); struct Result { Project project; juce::StringArray missing, worn; /* damaged, but all there is */ };
-    jobs.start ("Open " + p.name, [p, f] (const Job& job)
+    jobs.start ("Open " + p.name, [p, f, &host = plugins] (const Job& job)
     {
         Result r { p, {}, {} }; auto& q = r.project; int n = 0; for (int pass = 0; pass < 2; ++pass) for (auto& [id, m] : q.media)
         {
@@ -69,7 +69,7 @@ void Session::restore (Project p, const File& f, bool unsaved, const String& was
         std::vector<String> ids; for (auto& t : q.tracks) ids.push_back (t->id);
         for (auto& id : owners (q)) { const auto lostRoom = [] (const Effect& e) { return e.impulse.frames > 0 && ! present (e.impulse); }; if (const auto& fx = *q.effectsOf (id); std::none_of (fx.begin(), fx.end(), lostRoom)) continue; for (auto& e : *q.editEffects (id)) if (lostRoom (e)) { try { e.impulse = importMedia (reachable (e.impulsePath, f), q.sampleRate, job).source; } catch (const Cancelled&) { throw; } catch (const std::exception&) { r.missing.add (File (e.impulsePath).getFileName()); } } }
         for (auto& id : ids) for (auto& c : q.edit (id)->clips) if (const auto m = q.media.find (c.mediaId); m != q.media.end() && present (m->second.source)) { /* found in the cache when nothing has changed, and made again when the recording or the way of editing has */ try { const auto s = renderRecipe (m->second.source, q.sampleRate, { c.speed, c.semitones, c.keepPitch, c.reversed, c.edits }, job); c.source = s.first; c.dry = s.second; } catch (const Cancelled&) { throw; } catch (const std::exception&) {} }
-        return r;
+        host.tryOut (q, job.part (0.99, 1, "Trying the plugins out")); return r;
     }, [this, f, unsaved, before = current, was, copy] (const Result& r)
     {
         auto show = [this, f, unsaved, r, was, copy] { replace (r.project, f, unsaved); onDisk = was; recovered = copy; if (copy != File()) ownCopies.insert (copy.getFullPathName()); if (f != File()) remember (f); if (! r.missing.isEmpty()) { const bool gone = ! missing().empty(); say ((gone ? "Could not find: " : "Changed since last time: ") + r.missing.joinIntoString (", ") + (gone ? ". Those clips stay silent until you show where the files are." : ""), gone, gone ? "Search a folder..." : "", [this] { if (openDialog) openDialog ("search", {}); }); }

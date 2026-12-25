@@ -1,6 +1,7 @@
 #include "Shell.h"
 #include "core/Cache.h"
 #include <BinaryData.h>
+#include <windows.h>
 
 #if JUCE_WINDOWS
  #pragma comment(lib, "dwmapi.lib")
@@ -38,18 +39,20 @@ class App : public juce::JUCEApplication
 public:
     const String getApplicationName() override { return "Yosegi"; }
     const String getApplicationVersion() override { return YOSEGI_VERSION; }
-    bool moreThanOneInstanceAllowed() override { return false; }
+    bool moreThanOneInstanceAllowed() override { return looks(); } // the one that only looks at a plugin is nobody's window
     void initialise (const String& args) override
     {
+        if (looks()) { juce::MessageManager::callAsync ([q = juce::File (args.fromFirstOccurrenceOf (lookAtPluginSwitch, false, false).trim().unquoted())] { TerminateProcess (GetCurrentProcess(), (UINT) lookAtPlugin (q)); }); return; }
         juce::LookAndFeel::setDefaultLookAndFeel (&look); clearTemporary(); // left over only after a crash
         session = std::make_unique<Session>(); window = std::make_unique<MainWindow> (*session); if (const auto e = session->audio.open(); e.isNotEmpty()) session->say (e, true, "Audio settings", [this] { session->openDialog ("audio", {}); });
         trimCache ((int64) (session->cacheGB * 1073741824.0)); const juce::File f (args.unquoted()); if (args.isNotEmpty() && f.existsAsFile()) session->open (f); else if (! session->autosaves().empty()) session->openDialog ("recover", {}); else { try { toolPath ("ffmpeg"); toolPath ("ffprobe"); } catch (const std::exception&) { session->openDialog ("extras", {}); } }
     }
     void anotherInstanceStarted (const String& args) override { if (window) window->toFront (true); if (const juce::File f (args.unquoted()); args.isNotEmpty() && f.existsAsFile()) window->shell->open (f); }
     void systemRequestedQuit() override { if (window) window->closeButtonPressed(); else quit(); }
-    void shutdown() override { window.reset(); session.reset(); juce::LookAndFeel::setDefaultLookAndFeel (nullptr); }
+    void shutdown() override { if (session && session->plugins.stuck()) TerminateProcess (GetCurrentProcess(), 0); /* a plugin holds the sound, and waiting for it would take forever */ window.reset(); session.reset(); juce::LookAndFeel::setDefaultLookAndFeel (nullptr); }
 
 private:
+    static bool looks() { return getCommandLineParameters().startsWith (lookAtPluginSwitch); }
     ui::Look look; std::unique_ptr<Session> session; std::unique_ptr<MainWindow> window;
 };
 } // namespace yosegi

@@ -1,10 +1,32 @@
 #include "Plugins.h"
 #include "Look.h"
+#include "core/Cache.h"
+#include "core/System.h"
+#include <set>
+#include <thread>
+#if JUCE_WINDOWS
+ #include <windows.h>
+#endif
 
 namespace yosegi
 {
 namespace
 {
+/** Calls into a plugin. A fault in there ends in false instead of the end of Yosegi. What the plugin was doing stays half done, so it may not be called again. */
+template <typename F> bool guarded (F&& f)
+{
+   #if JUCE_WINDOWS
+    struct Call { static int judge (unsigned long code) { return code == EXCEPTION_STACK_OVERFLOW || code == EXCEPTION_BREAKPOINT || code == EXCEPTION_SINGLE_STEP ? 0 /* not one to go on after */ : 1; } static void run (void* p) { (*static_cast<std::remove_reference_t<F>*> (p))(); } static bool safely (void* p) { __try { run (p); return true; } __except (judge (GetExceptionCode())) { return false; } } };
+    return Call::safely (&f);
+   #else
+    try { f(); return true; } catch (...) { return false; }
+   #endif
+}
+
+class Hosted;
+/** All plugins that run, in every engine. */
+struct Running { juce::CriticalSection lock; std::set<Hosted*> all; static Running& get() { static Running r; return r; } };
+
 class Hosted final : public Processor
 {
 public:
@@ -13,29 +35,35 @@ public:
         instrument = plugin->getPluginDescription().isInstrument; if (instrument) { auto l = plugin->getBusesLayout(); if (! l.outputBuses.isEmpty()) { l.outputBuses.getReference (0) = juce::AudioChannelSet::stereo(); plugin->setBusesLayout (l); } } else {
         plugin->enableAllBuses(); juce::AudioProcessor::BusesLayout stereo; stereo.inputBuses.add (juce::AudioChannelSet::stereo()); stereo.outputBuses.add (juce::AudioChannelSet::stereo()); plugin->setBusesLayout (stereo); }
         plugin->setRateAndBufferSizeDetails (sr, kBlock); plugin->prepareToPlay (sr, kBlock); delay = plugin->getLatencySamples(); channels = std::max ({ 2, plugin->getTotalNumInputChannels(), plugin->getTotalNumOutputChannels() }); space.setSize (channels, kBlock); notes.ensureSize (1 << 14);
+        name = plugin->getName(); const juce::ScopedLock sl (Running::get().lock); Running::get().all.insert (this);
     }
-    ~Hosted() override { plugin->releaseResources(); }
+    ~Hosted() override { { const juce::ScopedLock sl (Running::get().lock); Running::get().all.erase (this); } if (! usable() || ! guarded ([&] { plugin->releaseResources(); plugin.reset(); })) plugin.release(); /* rather lost than touched again */ }
+    /** False once the plugin has failed, or while it hangs. */
+    bool usable() const { return ! failed && ! hangs(); }
+    bool hangs() const { const auto t = since.load(); return t != 0 && juce::Time::getMillisecondCounter() - t > 4000; }
     int latency() const override { return delay; }
     void update (const FxParams&) override {}
-    void reset() override { plugin->reset(); notes.clear(); }
+    void reset() override { if (! failed && ! guarded ([&] { plugin->reset(); })) failed = true; notes.clear(); }
     void process (float* L, float* R, int n, const float*, const float*) override
     {
+        // What is no number makes the engine go past this effect, with the delay that it had.
+        if (failed) { notes.clear(); L[0] = NAN; return; }
         for (int c = 0; c < channels; ++c) if (c < 2) space.copyFrom (c, 0, c ? R : L, n); else space.clear (c, 0, n);
-        juce::AudioBuffer<float> part (space.getArrayOfWritePointers(), channels, n); plugin->processBlock (part, notes); notes.clear(); const int outs = plugin->getTotalNumOutputChannels(); const float *l = part.getReadPointer (0), *r = part.getReadPointer (outs > 1 ? 1 : 0);
+        juce::AudioBuffer<float> part (space.getArrayOfWritePointers(), channels, n); since = std::max (1u, juce::Time::getMillisecondCounter()); if (! guarded ([&] { plugin->processBlock (part, notes); })) failed = true; since = 0; notes.clear(); if (failed) { L[0] = NAN; return; } const int outs = plugin->getTotalNumOutputChannels(); const float *l = part.getReadPointer (0), *r = part.getReadPointer (outs > 1 ? 1 : 0);
         // A broken plugin must not be able to poison the whole mix.
         for (int i = 0; i < n; ++i) { L[i] = std::isfinite (l[i]) ? l[i] : 0.f; R[i] = std::isfinite (r[i]) ? r[i] : 0.f; }
     }
     bool generates() const override { return instrument; }
     void midi (const MidiBlock& b) override { for (int i = 0; i < b.count; ++i) { const auto& e = b.events[(size_t) i]; const juce::uint8 raw[] { e.status, e.a, e.b }; notes.addEvent (raw, e.status == 0xd0 ? 2 : 3, e.offset); } }
-    void automate (int i, double v) override { if (auto* p = param (i)) p->setValue ((float) v); }
+    void automate (int i, double v) override { if (failed) return; if (auto* p = param (i); p && ! guarded ([&] { p->setValue ((float) v); })) failed = true; }
     int paramCount() const override { return plugin->getParameters().size(); }
     String paramName (int i) const override { auto* p = param (i); return p ? p->getName (60) : String(); }
     double paramValue (int i) const override { auto* p = param (i); return p ? p->getValue() : 0; }
     juce::AudioProcessorParameter* param (int i) const { return plugin->getParameters()[i]; }
-    std::unique_ptr<juce::AudioPluginInstance> plugin;
+    std::unique_ptr<juce::AudioPluginInstance> plugin; String name, lastState; std::atomic<bool> failed { false }; bool told = false;
 
 private:
-    bool instrument = false; int delay = 0, channels = 2; juce::AudioBuffer<float> space; juce::MidiBuffer notes;
+    std::atomic<juce::uint32> since { 0 }; /* when it was asked for the block that it is working on */ bool instrument = false; int delay = 0, channels = 2; juce::AudioBuffer<float> space; juce::MidiBuffer notes;
 };
 } // namespace
 
@@ -45,7 +73,7 @@ struct Plugins::Window : juce::DocumentWindow
     {
         setUsingNativeTitleBar (true); auto* ed = i.hasEditor() ? i.createEditorAndMakeActive() : nullptr; if (ed == nullptr) ed = new juce::GenericAudioProcessorEditor (i); setContentOwned (ed, true); setResizable (ed->isResizable(), false); centreWithSize (getWidth(), getHeight()); setAlwaysOnTop (true); setVisible (true);
     }
-    ~Window() override { clearContentComponent(); }
+    ~Window() override { guarded ([&] { clearContentComponent(); }); }
     void closeButtonPressed() override { juce::MessageManager::callAsync ([o = &owner, i = id] { o->closeWindow (i); }); }
     Plugins& owner; String id;
 };
@@ -54,25 +82,92 @@ Plugins::Plugins()
 {
     formats.addFormat (std::make_unique<juce::VST3PluginFormat>()); if (auto xml = juce::parseXML (listFile())) known.recreateFromXml (*xml);
     // The name of a plugin is only still there when the program ended while that plugin was starting.
-    stopped.addLines (stoppedFile().loadFileAsString()); if (const auto bad = loadingFile().loadFileAsString().trim(); bad.isNotEmpty()) { stopped.addIfNotAlreadyThere (bad); stoppedFile().replaceWithText (stopped.joinIntoString ("\n")); loadingFile().deleteFile(); }
+    tried.addLines (triedFile().loadFileAsString()); stopped.addLines (stoppedFile().loadFileAsString()); if (const auto bad = loadingFile().loadFileAsString().trim(); bad.isNotEmpty()) { stopped.addIfNotAlreadyThere (bad); stoppedFile().replaceWithText (stopped.joinIntoString ("\n")); loadingFile().deleteFile(); }
 }
 Plugins::~Plugins() { closeAll(); }
 
-int Plugins::scan (const Job& job)
+/* ---------- the second Yosegi ---------- */
+int lookAtPlugin (const juce::File& question)
 {
-    stopped.clear(); stoppedFile().deleteFile(); // whoever asks for plugins wants to try them again
-    auto& vst3 = *formats.getFormat (0); const auto pedal = Folders::home().getChildFile ("plugin-scan.txt"); juce::PluginDirectoryScanner s (known, vst3, vst3.getDefaultLocationsToSearch(), true, pedal, true); String name;
-    while (s.scanNextFile (true, name)) job.update (s.getProgress(), juce::File (name).getFileNameWithoutExtension()); if (auto xml = known.createXml()) xml->writeTo (listFile()); return known.getNumTypes();
+   #if JUCE_WINDOWS
+    SetErrorMode (SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX); // nobody is there to read a message
+   #endif
+    const auto q = juce::parseXML (question); if (! q) return 2; juce::AudioPluginFormatManager formats; formats.addFormat (std::make_unique<juce::VST3PluginFormat>()); juce::XmlElement answer ("ANSWER");
+    if (q->hasTagName ("FIND")) { juce::OwnedArray<juce::PluginDescription> found; formats.getFormat (0)->findAllTypesForFile (found, q->getStringAttribute ("file")); for (auto* d : found) if (auto x = d->createXml()) answer.addChildElement (x.release()); }
+    else
+    {
+        juce::PluginDescription d; auto* x = q->getFirstChildElement(); if (x == nullptr || ! d.loadFromXml (*x)) return 2; const double sr = q->getDoubleAttribute ("rate", 48000); String error; auto p = formats.createPluginInstance (d, sr, kBlock, error);
+        if (! p) answer.setAttribute ("problem", error.isEmpty() ? String ("It gave no reason") : error);
+        else
+        {
+            // Everything that will be asked of it later: its settings, a second of sound with a note in it, silence, and its settings once more.
+            juce::MemoryBlock m; if (pluginState (q->getStringAttribute ("state"), m) && m.getSize() > 0) p->setStateInformation (m.getData(), (int) m.getSize()); { Hosted h (std::move (p), sr); juce::Random r (1); std::array<float, kBlock> L, R; MidiBlock on, off; on.add (0, 0x90, 60, 100); off.add (0, 0x80, 60, 0); for (int k = 0; k < (int) sr / kBlock; ++k) { for (size_t i = 0; i < (size_t) kBlock; ++i) { const bool heard = k * kBlock < sr / 2; L[i] = heard ? r.nextFloat() * 0.5f - 0.25f : 0; R[i] = heard ? r.nextFloat() * 0.5f - 0.25f : 0; } if (k == 2) h.midi (on); if (k == 100) h.midi (off); h.process (L.data(), R.data(), kBlock, nullptr, nullptr); if (h.failed) return 3; } h.reset(); if (h.failed) return 3; juce::MemoryBlock now; h.plugin->getStateInformation (now); }
+        }
+    }
+    // The answer appears in one step, so half of one is never read.
+    const auto part = question.withFileExtension (".part"); return answer.writeTo (part) && moveToNew (part, question.withFileExtension (".answer")) ? 0 : 2;
 }
+
+/** Asks a second Yosegi, which ends with everything it has started when the time is up. */
+static std::unique_ptr<juce::XmlElement> ask (const juce::XmlElement& question, int seconds, const Job& job)
+{
+    Temps temp; const auto q = temp (".xml"), a = temp (".answer"); temp (".part"); if (! question.writeTo (q)) throw std::runtime_error ("the question could not be written"); String how; try { runTool ({ juce::File::getSpecialLocation (juce::File::currentExecutableFile).getFullPathName(), lookAtPluginSwitch, q.getFullPathName() }, job, [] (const String&) {}, { seconds, seconds }); }
+    catch (const Cancelled&) { throw; } catch (const ToolFailure& e) { how = e.kind == ToolFailure::silent || e.kind == ToolFailure::tooLong ? "it did not answer within " + String (seconds) + " seconds" : e.kind == ToolFailure::failed ? String ("it crashed") : String::fromUTF8 (e.what()); }
+    // Many fall over their own feet when they are unloaded. By then the answer is there.
+    if (auto x = juce::parseXML (a)) return x; throw std::runtime_error ((how.isEmpty() ? String ("it gave no answer") : how).toStdString());
+}
+
+int Plugins::scan (const Job& job, juce::StringArray* refused, const juce::FileSearchPath* folders)
+{
+    { const juce::ScopedLock sl (lock); stopped.clear(); bad.clear(); stoppedFile().deleteFile(); } known.clearBlacklistedFiles(); // whoever asks for plugins wants to try them again
+    auto& vst3 = *formats.getFormat (0); juce::StringArray files; for (auto& f : vst3.searchPathsForPlugins (folders ? *folders : vst3.getDefaultLocationsToSearch(), true, false)) if (! known.isListingUpToDate (f, vst3)) files.addIfNotAlreadyThere (f);
+    // Several at once, because most of the time goes into waiting for a program to start.
+    std::atomic<int> next { 0 }, done { 0 }; std::atomic<bool> stop { false }; juce::CriticalSection results; std::vector<std::thread> crew; for (int k = 0; k < std::min (4, files.size()); ++k) crew.emplace_back ([&]
+    {
+        for (int i; ! stop && (i = next++) < files.size();)
+        {
+            const auto name = juce::File (files[i]).getFileNameWithoutExtension(); { const juce::ScopedLock sl (results); job.update ((double) done / files.size(), name); }
+            try { juce::XmlElement q ("FIND"); q.setAttribute ("file", files[i]); const auto a = ask (q, 60, { {}, [&] { return stop.load(); } }); const juce::ScopedLock sl (results); for (auto& t : known.getTypes()) if (t.fileOrIdentifier == files[i]) known.removeType (t); for (auto* x : a->getChildIterator()) if (juce::PluginDescription d; d.loadFromXml (*x)) known.addType (d); }
+            catch (const Cancelled&) { return; } catch (const std::exception& e) { const juce::ScopedLock sl (results); if (refused) refused->add (name + " (" + String::fromUTF8 (e.what()) + ")"); } ++done;
+        }
+    });
+    while (done < files.size() && ! stop) { if (job.cancelled && job.cancelled()) stop = true; juce::Thread::sleep (20); } for (auto& t : crew) t.join(); if (auto xml = known.createXml()) xml->writeTo (listFile()); job.check(); return known.getNumTypes();
+}
+
+/** Names a plugin as it is now, and the settings that it is to get. */
+static String trialOf (const juce::PluginDescription& d, const String& state)
+{
+    juce::File f (d.fileOrIdentifier); if (f.isDirectory()) if (const auto in = f.getChildFile ("Contents/x86_64-win").getChildFile (f.getFileName()); in.existsAsFile()) f = in; return fingerprint (d.createIdentifierString() + "|" + f.getFullPathName() + "|" + String (f.getSize()) + "|" + String (f.getLastModificationTime().toMilliseconds()) + "|" + state);
+}
+void Plugins::remember (const String& key) const { const juce::ScopedLock sl (lock); if (tried.contains (key)) return; tried.add (key); if (tried.size() > 2000) tried.removeRange (0, tried.size() - 2000); triedFile().replaceWithText (tried.joinIntoString ("\n")); }
+bool Plugins::survives (const juce::PluginDescription& d, const Effect& e, double sr, String& why_, const Job& job)
+{
+    const auto key = trialOf (d, e.state); { const juce::ScopedLock sl (lock); if (tried.contains (key)) return true; if (const auto b = bad.find (key); b != bad.end()) { why_ = b->second; return false; } }
+    String problem; try { juce::XmlElement q ("TRY"); q.setAttribute ("rate", sr); q.setAttribute ("state", e.state); if (auto x = d.createXml()) q.addChildElement (x.release()); const auto a = ask (q, 60, job); if (a->hasAttribute ("problem")) problem = e.pluginName + " could not be started (" + a->getStringAttribute ("problem") + ")"; } catch (const Cancelled&) { throw; } catch (const std::exception& x) { problem = e.pluginName + " was tried out first, and " + String::fromUTF8 (x.what()); }
+    if (problem.isEmpty()) { remember (key); return true; } why_ = problem; const juce::ScopedLock sl (lock); bad[key] = problem; return false;
+}
+void Plugins::tryOut (const Project& p, const Job& job)
+{
+    std::vector<const Effect*> all; auto look = [&] (const std::vector<Effect>& fx) { for (auto& e : fx) if (e.type == FxType::plugin) all.push_back (&e); }; look (p.master->effects); for (auto& t : p.tracks) { look (t->effects); for (auto& c : t->clips) look (c.effects); }
+    std::atomic<size_t> next { 0 }; std::atomic<bool> stop { false }; std::vector<std::thread> crew; for (size_t k = 0; k < std::min<size_t> (4, all.size()); ++k) crew.emplace_back ([&] { for (size_t i; ! stop && (i = next++) < all.size();) try { String w; juce::MemoryBlock m; const auto& e = *all[i]; if (e.state.isNotEmpty() && ! pluginState (e.state, m)) continue; if (const auto d = find (e, w)) survives (*d, e, p.sampleRate, w, { {}, job.cancelled }); } catch (const Cancelled&) { stop = true; } catch (const std::exception&) {} }); for (auto& t : crew) t.join(); job.check();
+}
+void Plugins::trust (const std::vector<Effect>& fx) const { for (auto& e : fx) if (String w; e.type == FxType::plugin && e.state.isNotEmpty()) if (const auto d = find (e, w)) remember (trialOf (*d, e.state)); }
+
+juce::StringArray Plugins::failures()
+{
+    juce::StringArray r; const juce::ScopedLock sl (Running::get().lock); for (auto* h : Running::get().all) if (! h->told && ! h->usable()) { h->told = true; r.addIfNotAlreadyThere (h->name + (h->failed ? " has crashed and is switched off" : " does not come back, so there is no more sound")); } return r;
+}
+bool Plugins::stuck() const { const juce::ScopedLock sl (Running::get().lock); for (auto* h : Running::get().all) if (h->hangs()) return true; return false; }
 
 Effect Plugins::effectFor (const juce::PluginDescription& d) { auto e = makeEffect (FxType::plugin); e.pluginName = d.name; if (auto x = d.createXml()) e.plugin = x->toString (juce::XmlElement::TextFormat().singleLine().withoutHeader()); return e; }
 
-std::optional<juce::PluginDescription> Plugins::find (const Effect& e)
+std::optional<juce::PluginDescription> Plugins::find (const Effect& e) { return find (e, lastError); }
+std::optional<juce::PluginDescription> Plugins::find (const Effect& e, String& whyNot) const
 {
-    auto no = [&] (const String& why) { lastError = (e.pluginName.isEmpty() ? String ("A plugin") : e.pluginName) + why; return std::nullopt; };
+    auto no = [&] (const String& w) { whyNot = (e.pluginName.isEmpty() ? String ("A plugin") : e.pluginName) + w; return std::nullopt; };
     juce::PluginDescription d; const auto xml = e.plugin.contains ("<!") ? nullptr : juce::parseXML (e.plugin); if (! xml || ! d.loadFromXml (*xml) || (d.uniqueId == 0 && d.deprecatedUid == 0)) return no (" has no plugin information");
     std::optional<juce::PluginDescription> r; for (auto& k : known.getTypes()) if (k.pluginFormatName == d.pluginFormatName && (d.uniqueId != 0 ? k.uniqueId == d.uniqueId : k.deprecatedUid == d.deprecatedUid)) if (! r || k.fileOrIdentifier == d.fileOrIdentifier) r = k;
-    if (! r) return no (" has not been found on this computer"); if (! juce::File (r->fileOrIdentifier).exists()) return no (" is no longer where it was"); if (stopped.contains (r->createIdentifierString())) return no (" stopped Yosegi when it was started last time"); return r;
+    if (! r) return no (" has not been found on this computer"); if (! juce::File (r->fileOrIdentifier).exists()) return no (" is no longer where it was"); const juce::ScopedLock sl (lock); if (stopped.contains (r->createIdentifierString())) return no (" stopped Yosegi when it was started last time"); return r;
 }
 juce::StringArray Plugins::missing (const Project& p, const Engine& e)
 {
@@ -82,19 +177,20 @@ juce::StringArray Plugins::missing (const Project& p, const Engine& e)
 
 std::unique_ptr<Processor> Plugins::create (const Effect& e, double sr)
 {
-    struct Remember { Plugins& p; const String& id; bool ok = false; ~Remember() { if (ok) p.why.erase (id); else p.why[id] = p.lastError; } } remember { *this, e.id };
+    struct Remember { Plugins& p; const String& id; bool ok = false; ~Remember() { if (ok) p.why.erase (id); else p.why[id] = p.lastError; } } known_ { *this, e.id };
     const auto d = find (e); if (! d) return nullptr; juce::MemoryBlock state; if (e.state.isNotEmpty() && ! pluginState (e.state, state)) { lastError = e.pluginName + " has settings that are damaged or too large"; return nullptr; }
+    if (! survives (*d, e, sr, lastError, {})) return nullptr;
     loadingFile().replaceWithText (d->createIdentifierString()); struct Survived { ~Survived() { loadingFile().deleteFile(); } } survived;
-    try { auto p = formats.createPluginInstance (*d, sr, kBlock, lastError); if (! p) { lastError = e.pluginName + " could not be started (" + lastError + ")"; return nullptr; } if (state.getSize() > 0) p->setStateInformation (state.getData(), (int) state.getSize()); auto h = std::make_unique<Hosted> (std::move (p), sr); remember.ok = true; return h; }
+    try { auto p = formats.createPluginInstance (*d, sr, kBlock, lastError); if (! p) { lastError = e.pluginName + " could not be started (" + lastError + ")"; return nullptr; } std::unique_ptr<Hosted> h; if (! guarded ([&] { if (state.getSize() > 0) p->setStateInformation (state.getData(), (int) state.getSize()); h = std::make_unique<Hosted> (std::move (p), sr); }) || ! h) { lastError = e.pluginName + " crashed while it was starting"; p.release(); return nullptr; } h->lastState = e.state; known_.ok = true; return h; }
     catch (...) { lastError = e.pluginName + " failed while it was starting"; return nullptr; }
 }
 
 bool Plugins::showWindow (const Effect& e, Processor* live)
 {
-    auto* h = dynamic_cast<Hosted*> (live); if (h == nullptr) return false;
+    auto* h = dynamic_cast<Hosted*> (live); if (h == nullptr || ! h->usable()) return false;
     if (auto& w = windows[e.id]) w->toFront (true); else w = std::make_unique<Window> (*this, e, *h->plugin); return true;
 }
 void Plugins::closeWindow (const String& id) { windows.erase (id); }
 void Plugins::closeAll() { windows.clear(); }
-String Plugins::stateOf (Processor* live) { auto* h = dynamic_cast<Hosted*> (live); if (h == nullptr) return {}; juce::MemoryBlock m; h->plugin->getStateInformation (m); return m.toBase64Encoding(); }
+String Plugins::stateOf (Processor* live) { auto* h = dynamic_cast<Hosted*> (live); if (h == nullptr) return {}; if (h->usable()) { juce::MemoryBlock m; if (guarded ([&] { h->plugin->getStateInformation (m); })) h->lastState = m.toBase64Encoding(); else h->failed = true; } return h->lastState; }
 } // namespace yosegi
