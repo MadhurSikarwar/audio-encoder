@@ -32,6 +32,17 @@ double fromMedia (const Clip&, int64 mediaFrames, double mediaFrame);
 /** Factor by which speed and pitch move frequencies of a clip. */
 double pitchFactor (const Clip&);
 
+/** Settings for removing silence or splitting at strokes, and what they would do to each chosen clip. The timeline shows it before anything is cut. */
+struct Slicing
+{
+    enum Mode { silence, strokes } mode = silence; double threshold = -45, gap = 0.25, before = 0.02, after = 0.12, sensitivity = 50, shortest = 0.06; bool close = false, picked = false; /* picked: the threshold was chosen by hand */
+    struct Part { String clip; Source source; int64 offset = 0, length = 0; double gain = 0; std::shared_ptr<const SoundMap> map; std::vector<Stretch> kept; std::vector<int64> cuts; }; std::vector<Part> parts;
+    bool ready() const { return ! parts.empty() && std::all_of (parts.begin(), parts.end(), [] (auto& p) { return p.map != nullptr; }); }
+    const Part* of (const String& clip) const { for (auto& p : parts) if (p.clip == clip) return &p; return nullptr; }
+    int pieces() const { size_t n = 0; for (auto& p : parts) n += mode == silence ? p.kept.size() : p.cuts.size() + 1; return (int) n; } int64 removed() const { int64 n = 0; for (auto& p : parts) { n += p.length; for (auto& k : p.kept) n -= k.second - k.first; } return n; }
+    void work (Part&) const;
+};
+
 /** The open project and everything the interface can do with it. Lives on the message thread. */
 class Session : private juce::Timer
 {
@@ -70,6 +81,9 @@ public:
     /** Renders an instrument track to a recording on a new track, and mutes the original. */ void bounceTrack (const String& trackId); const Clip* selectedNotes() const { const auto* c = selectedClip(); return c && c->midi ? c : nullptr; }
     /** While on, letter keys play notes instead of running commands. */ bool typing = false;
 
+    /* ---------- cutting up ---------- */
+    std::optional<Slicing> slicing; /** Listens to the chosen clips, or the selected sound, and shows where it would cut. */ void startSlicing (Slicing::Mode); void changeSlicing (const std::function<void (Slicing&)>&); void applySlicing(); void stopSlicing(); std::function<void()> onShowClip;
+
     /* ---------- effects ---------- */
     /** Effects belong to a track, a bus, the master or a clip. Here "trackId" may name any of them. */
     void editChain (const String& owner, const std::function<void (std::vector<Effect>&)>&, const String& key = {}); /** Whether the effects panel shows the chosen clip rather than its track. */ bool clipScope = false; const Clip* scopedClip() const { const auto* c = selectedClip(); return clipScope && c && ! c->midi ? c : nullptr; } String effectOwner() const { const auto* c = scopedClip(); return c ? c->id : track; } void showEffects (bool ofClip); std::function<void()> onShowEffects; /** Makes the selected sound a clip of its own, ready for effects. */ void effectsOnSelected();
@@ -104,6 +118,6 @@ public:
 private:
     juce::ListenerList<Listener> listeners; ProjectPtr current, saved, autosaved; std::vector<ProjectPtr> past, future; String lastKey; juce::uint32 lastEdit = 0; bool referenceOn = false; TempoMap bars; int noticeId = 0; int64 lastWrite = -1; String writing; bool wasPlaying = false; std::vector<juce::int64> taps; int ticks = 0;
     std::map<String, Recipe> wanted; std::map<String, std::shared_ptr<const Peaks>> peakCache; std::set<String> peakPending; Copied clipboard;
-    void timerCallback() override; void publish (int extra = 0); void replace (Project, const juce::File&, bool asUnsaved); void restore (Project, const juce::File& path, bool asUnsaved); void relink (const std::map<String, juce::File>&, bool lookAround); Project withPluginState() const; void finishRecording(); std::optional<Range> punchRange, loopRange; void remember (const juce::File&); juce::File autosaveFile (const String& id) const; static juce::File presetFile (const char* kind);
+    void timerCallback() override; void followSlicing(); Slicing lastSlicing; void publish (int extra = 0); void replace (Project, const juce::File&, bool asUnsaved); void restore (Project, const juce::File& path, bool asUnsaved); void relink (const std::map<String, juce::File>&, bool lookAround); Project withPluginState() const; void finishRecording(); std::optional<Range> punchRange, loopRange; void remember (const juce::File&); juce::File autosaveFile (const String& id) const; static juce::File presetFile (const char* kind);
 };
 } // namespace yosegi

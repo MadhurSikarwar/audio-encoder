@@ -24,7 +24,7 @@ void Session::publish (int extra)
     bars = TempoMap (*current);
     // Selections must never point at something that is gone.
     std::erase_if (clips, [this] (auto& id) { return current->clip (id).second == nullptr; }); if (current->track (track) == nullptr) track = "master"; std::erase_if (lanes, [this] (auto& l) { return ! lane (l.first, l.second); });
-    audio.sync (*current); notify (projectChange | extra);
+    followSlicing(); audio.sync (*current); notify (projectChange | extra);
 }
 void Session::edit (const std::function<void (Project&)>& fn, const String& key)
 {
@@ -35,7 +35,7 @@ void Session::undo() { if (past.empty()) return; lastKey.clear(); future.push_ba
 void Session::redo() { if (future.empty()) return; lastKey.clear(); past.push_back (current); current = future.back(); future.pop_back(); publish (selectionChange); }
 
 void Session::selectTrack (const String& id) { if (track == id) return; track = id; audio.engine().tapHash = Engine::hash (id); { const auto* t = current->track (id); audio.setKeyboardTrack (id, t && playsNotes (*t)); } notify (selectionChange); }
-void Session::selectClips (std::vector<String> v) { if (clips == v) return; clips = std::move (v); notify (selectionChange); }
+void Session::selectClips (std::vector<String> v) { if (clips == v) return; clips = std::move (v); followSlicing(); notify (selectionChange); }
 bool Session::selected (const String& id) const { return std::find (clips.begin(), clips.end(), id) != clips.end(); }
 void Session::setRange (std::optional<Range> r, std::set<String> on) { if (r && r->end <= r->start) r.reset(); range = r; rangeTracks = r ? std::move (on) : std::set<String>(); notify (viewChange | selectionChange); }
 Selection Session::selection() const
@@ -357,6 +357,38 @@ void Session::bounceTrack (const String& id)
     {
         if (current->id != project) return; m.kind = Media::Kind::recording; auto c = clipFrom (m, a); String made; edit ([&] (Project& q) { q.media[m.id] = m; auto n = makeTrack (name + " audio", (int) q.tracks.size()); if (const auto* o = q.track (id)) { n.volumeDb = o->volumeDb; n.pan = o->pan; n.output = o->output; } n.clips = { c }; made = n.id; q.add (n, q.indexOf (id) + 1); if (auto* o = q.edit (id)) o->mute = true; }); selectTrack (made); selectClips ({ c.id }); say (name + " is now a recording. The instrument is muted, so you can still change it.");
     });
+}
+
+/* ---------- cutting up ---------- */
+void Slicing::work (Part& p) const { if (! p.map) return; p.kept.clear(); p.cuts.clear(); if (mode == silence) p.kept = soundIn (*p.map, threshold - p.gain, gap, before, after); else for (auto f : strokesIn (*p.map, sensitivity, shortest)) if (f > 0 && f < p.length) p.cuts.push_back (f); }
+void Session::followSlicing()
+{
+    if (! slicing) return; std::vector<Slicing::Part> next;
+    for (auto& id : clips)
+    {
+        const auto* c = current->clip (id).second; if (! c || c->midi || ! present (c->source)) continue; Slicing::Part p { id, c->source, c->offset, c->length, c->gainDb, nullptr, {}, {} }; if (const auto* old = slicing->of (id); old && old->source == p.source && old->offset == p.offset && old->length == p.length) { p.map = old->map; if (! p.map) { next.push_back (p); continue; } slicing->work (p); next.push_back (p); continue; }
+        next.push_back (p); jobs.start ("Listen to " + c->name, [span = Span { c->source, c->offset, c->offset + c->length }, rate = current->sampleRate] (const Job& j) { return std::make_shared<const SoundMap> (mapSound (span, rate, j)); }, [this, p] (const std::shared_ptr<const SoundMap>& m)
+        {
+            if (! slicing) return; for (auto& q : slicing->parts) if (q.clip == p.clip && q.source == p.source && q.offset == p.offset && q.length == p.length) q.map = m;
+            // The first guess lies between the quiet moments of the recording and the loud ones.
+            if (! slicing->picked && slicing->parts.front().map == m) { auto l = m->level; if (! l.empty()) { std::sort (l.begin(), l.end()); const double quiet = std::max (-90.f, l[l.size() / 10]), loud = l[l.size() * 95 / 100]; slicing->threshold = juce::jlimit (-70.0, -12.0, std::round (std::max (quiet + 8, quiet + (loud - quiet) * 0.4) + slicing->parts.front().gain)); } }
+            changeSlicing ([] (auto&) {});
+        });
+    }
+    slicing->parts = std::move (next); if (slicing->parts.empty()) slicing.reset();
+}
+void Session::startSlicing (Slicing::Mode m) { if (hasSound()) isolateSelected(); slicing = lastSlicing; slicing->mode = m; slicing->parts.clear(); slicing->picked = false; followSlicing(); if (! slicing) { say ("Select a clip with sound first"); return; } if (onShowClip) onShowClip(); notify (selectionChange); }
+void Session::changeSlicing (const std::function<void (Slicing&)>& f) { if (! slicing) return; f (*slicing); for (auto& p : slicing->parts) slicing->work (p); notify (selectionChange); }
+void Session::stopSlicing() { if (! slicing) return; lastSlicing = *slicing; slicing.reset(); notify (selectionChange); }
+void Session::applySlicing()
+{
+    if (! slicing || ! slicing->ready()) return; const auto z = *slicing; stopSlicing(); std::vector<String> made; edit ([&] (Project& p)
+    {
+        for (auto& part : z.parts)
+        {
+            const auto* c = p.clip (part.clip).second; if (! c) continue; const auto from = c->start; std::vector<String> ids; if (z.mode == Slicing::strokes) { auto at = part.cuts; for (auto& f : at) f += from; ids = splitAt (p, part.clip, at); } else { auto keep = part.kept; for (auto& k : keep) { k.first += from; k.second += from; } ids = keepOnly (p, part.clip, keep); if (z.close) { int64 next = -1; for (auto& id : ids) { auto* q = p.editClip (id).second; if (next >= 0) q->start = next; next = q->end(); } } } made.insert (made.end(), ids.begin(), ids.end());
+        }
+    }); selectClips (made); say (z.mode == Slicing::strokes ? "Split into " + String (z.pieces()) + " pieces" : "Took out " + String ((double) z.removed() / current->sampleRate, 1) + " s of silence");
 }
 
 /* ---------- effects ---------- */
