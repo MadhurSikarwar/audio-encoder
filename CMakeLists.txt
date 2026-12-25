@@ -45,7 +45,8 @@ if(MSVC AND YOSEGI_STRICT)
 endif()
 if(MSVC AND YOSEGI_ANALYSE)
     # What comes from JUCE and Windows is not looked at.
-    target_compile_options(yosegi_checks INTERFACE /analyze /analyze:external- /external:W0 /external:anglebrackets /external:I "${FETCHCONTENT_SOURCE_DIR_JUCE}")
+    # Nor at three kinds that are a matter of style here, or false for functions within functions: 6336, 6262 and 28020.
+    target_compile_options(yosegi_checks INTERFACE /wd6336 /wd6262 /wd28020 /analyze /analyze:external- /external:W0 /external:anglebrackets /external:I "${FETCHCONTENT_SOURCE_DIR_JUCE}")
 endif()
 
 # JUCE is compiled once and shared by the app and the tests.
@@ -109,6 +110,9 @@ juce_add_console_app(yosegi_window_tests PRODUCT_NAME yosegi_window_tests)
 target_sources(yosegi_window_tests PRIVATE tests/window/window.cpp)
 target_include_directories(yosegi_window_tests PRIVATE tests)
 target_link_libraries(yosegi_window_tests PRIVATE yosegi_app)
+if(MSVC AND YOSEGI_ASAN)
+    target_compile_options(yosegi_window_tests PRIVATE /bigobj)
+endif()
 
 # A small effect that halves the level twice and delays by 100 samples, to test plugin hosting.
 juce_add_plugin(yosegi_test_plugin FORMATS VST3 PRODUCT_NAME "Test Attenuator" COMPANY_NAME "Yosegi" PLUGIN_MANUFACTURER_CODE Yosg PLUGIN_CODE Tatt)

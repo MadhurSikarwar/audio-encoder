@@ -17,14 +17,14 @@ bool plain (const String& id) { return safeName (id); }
 void project (const String& text)
 {
     juce::var v; if (juce::JSON::parse (text, v).failed()) return; Project p; try { p = projectFrom (v); } catch (const std::exception&) { return; }
-    std::set<String> ids; auto once = [&ids] (const String& id) { if (! plain (id) || ! ids.insert (id).second) wrong ("an id that is not plain, or there twice"); }; if (! plain (p.id)) wrong ("the id of the project");
+    /* Tracks and clips are looked up together, effects on their own. */ std::set<String> places, effects; auto once = [] (std::set<String>& ids, const String& id) { if (! plain (id) || ! ids.insert (id).second) wrong ("an id that is not plain, or there twice"); }; if (! plain (p.id)) wrong ("the id of the project");
     for (auto& t : p.tracks)
     {
-        once (t->id); if (t->output.isNotEmpty() && p.wouldLoop (t->id, t->output)) wrong ("a circle"); for (auto& s : t->sends) if (! p.track (s.bus) || p.wouldLoop (t->id, s.bus)) wrong ("a circle of sends"); for (auto& e : t->effects) once (e.id);
-        for (auto& c : t->clips) { once (c.id); if (c.start < 0 || c.length < 0 || c.end() > 2 * maxFrames || c.fadeIn + c.fadeOut > c.length || ! std::isfinite (c.gainDb)) wrong ("a clip"); for (auto& e : c.effects) once (e.id); for (auto& x : c.edits) if (x.fftSize < 256 || x.fftSize > 32768 || ! juce::isPowerOfTwo (x.fftSize)) wrong ("an edit"); }
+        once (places, t->id); if (t->output.isNotEmpty() && p.wouldLoop (t->id, t->output)) wrong ("a circle"); for (auto& s : t->sends) if (! p.track (s.bus) || p.wouldLoop (t->id, s.bus)) wrong ("a circle of sends"); for (auto& e : t->effects) once (effects, e.id);
+        for (auto& c : t->clips) { once (places, c.id); if (c.start < 0 || c.length < 0 || c.end() > 2 * maxFrames || c.fadeIn + c.fadeOut > c.length || ! std::isfinite (c.gainDb)) wrong ("a clip"); for (auto& e : c.effects) once (effects, e.id); for (auto& x : c.edits) if (x.fftSize < 256 || x.fftSize > 32768 || ! juce::isPowerOfTwo (x.fftSize)) wrong ("an edit"); }
     }
     const auto saved = juce::JSON::toString (toVar (p)); if (juce::JSON::toString (toVar (projectFrom (juce::JSON::parse (saved)))) != saved) wrong ("saving changes it");
-    if (p.tracks.size() > 40) return; keepOwnCache (p); strangePlaces (p, juce::File ("C:\\a\\b.yosegi")); Engine e (48000); e.setProject (p); float L[kBlock], R[kBlock]; for (const auto at : { (int64) 0, (int64) 48000, maxFrames }) { e.process (at, kBlock, L, R); for (int i = 0; i < kBlock; ++i) if (! std::isfinite (L[i])) wrong ("the sound"); }
+    if (p.tracks.size() > 40) return; keepOwnCache (p); strangePlaces (p, juce::File ("C:\\a\\b.yosegi")); Engine e (p.sampleRate); e.setProject (p); float L[kBlock], R[kBlock]; for (const auto at : { (int64) 0, (int64) 48000, maxFrames }) { e.process (at, kBlock, L, R); for (int i = 0; i < kBlock; ++i) if (! std::isfinite (L[i])) wrong ("the sound"); }
 }
 /** Numbers about a file that is much smaller. */
 void cache (const juce::uint8* d, size_t n)

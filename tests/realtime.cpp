@@ -52,3 +52,7 @@ TEST ("realtime: a value that is no number is gone after its block")
     // From an effect: what came in goes past it for this block.
     { Broken f; f.bad = 100; Project p; auto t = trackOf (makeSource (SR * 2, 2, tone (440))); auto x = makeEffect (FxType::plugin); t.effects = { x, makeEffect (FxType::reverb) }; p.add (t); Engine e (SR, &f); e.setProject (p); const int before = f.resets; float L[kBlock], R[kBlock]; bool fine = true; float top = 0; for (int i = 0; i < 200; ++i) { e.process (i * kBlock, kBlock, L, R); for (int k = 0; k < kBlock; ++k) fine &= std::isfinite (L[k]); if (i == 100 || i > 150) for (int k = 0; k < kBlock; ++k) top = std::max (top, std::abs (L[k])); } CHECK (fine && top > 0.2f && f.resets == before + 1); }
 }
+TEST ("realtime: everything works at every rate a project can have")
+{
+    const auto p = everything(); for (int rate : { 8000, 11025, 16000, 21999, 22050, 44100, 88200, 96000, 192000, 384000 }) { Engine e (rate); auto q = p; q.sampleRate = rate; e.setProject (q); float L[kBlock], R[kBlock], top = 0; bool fine = true; for (int i = 0; i < 600; ++i) { e.process ((int64) i * kBlock, kBlock, L, R); for (int k = 0; k < kBlock; ++k) { fine &= std::isfinite (L[k]) && std::isfinite (R[k]); top = std::max (top, std::abs (L[k])); } if (i == 300) e.reset(); } that (fine && top > 0.001f && top < 8, "sound", String (rate) + " Hz, up to " + String (top, 3), __LINE__); }
+}

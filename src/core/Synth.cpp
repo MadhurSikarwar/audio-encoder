@@ -39,7 +39,7 @@ private:
         const int kind = e.status & 0xf0;
         if (kind == 0x90 && e.b > 0)
         {
-            Voice* v = nullptr; for (auto& x : voices) if (! x.busy()) { v = &x; break; } if (! v) for (auto& x : voices) if (x.released && (! v || x.age < v->age)) v = &x; if (! v) for (auto& x : voices) if (! v || x.age < v->age) v = &x;
+            Voice* v = nullptr; for (auto& x : voices) if (! x.busy()) { v = &x; break; } if (! v) for (auto& x : voices) if (x.released && (! v || x.age < v->age)) v = &x; if (! v) for (auto& x : voices) if (! v || x.age < v->age) v = &x; if (! v) return;
             for (auto& x : voices) if (x.busy() && x.pitch == e.a && ! x.released) { x.stop(); x.released = true; } v->pitch = e.a; v->released = v->waiting = false; v->age = ++count; begin (*v, e.a, e.b / 127.0);
         }
         else if (kind == 0x80 || kind == 0x90) { for (auto& v : voices) if (v.busy() && v.pitch == e.a && ! v.released) { if (pedal) v.waiting = true; else { v.stop(); v.released = true; } } }

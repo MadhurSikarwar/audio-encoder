@@ -29,7 +29,7 @@ static String contentOf (const File& f) { try { return f.existsAsFile() ? conten
 bool Session::save (const File& target, bool anyway)
 {
     auto f = target.withFileExtension ("yosegi"); if (! anyway && f == file && onDisk.isNotEmpty()) if (const auto now = contentOf (f); now.isNotEmpty() && now != onDisk) { say (f.getFileName() + " has been changed by another program or on another computer since this version of it was opened. Saving now replaces that.", true, "Save anyway", [this, f] { save (f, true); }); return false; }
-     Project p = withPluginState(); if (p.name == "Untitled" || file == File()) p.name = f.getFileNameWithoutExtension(); auto v = toVar (p);
+    Project p = withPluginState(); if (p.name == "Untitled" || file == File()) p.name = f.getFileNameWithoutExtension(); auto v = toVar (p);
     // Relative paths let a project folder be moved or copied to another computer.
     if (auto* a = v["media"].getArray()) for (auto& m : *a) if (const auto o = reachable (m["originalPath"].toString(), f); o.existsAsFile() && o.getFullPathName().substring (0, 2) == f.getFullPathName().substring (0, 2)) m.getDynamicObject()->setProperty ("relativePath", o.getRelativePathFrom (f.getParentDirectory()));
     const auto text = juce::JSON::toString (v); const auto done = writeSafely (f, text, f.getSiblingFile (f.getFileName() + ".bak")); if (! done) { say ("Could not save to " + f.getFullPathName() + ". " + done.problem + ". What was saved there before is unchanged.", true); return false; }
