@@ -55,6 +55,12 @@ void CoverPicker::refresh() { const File c (path); image = c.existsAsFile() ? ju
 void CoverPicker::resized() { auto c = getLocalBounds(); box = c.removeFromLeft (76); c.removeFromLeft (16); choose.setBounds (c.removeFromTop (28).removeFromLeft (choose.idealWidth() + 6)); c.removeFromTop (6); clear.setBounds (c.removeFromTop (26).removeFromLeft (70)); }
 void CoverPicker::paint (Graphics& g) { g.setColour (col::well); g.fillRect (box); if (image.isValid()) g.drawImage (image, box.toFloat(), juce::RectanglePlacement::fillDestination); else { g.setFont (type()); g.setColour (col::faint); g.drawText ("No cover", box, Just::centred); } }
 
+void paintDropZone (Graphics& g, juce::Rectangle<int> box, bool over, const String& title, const String& note)
+{
+    g.setColour (col::well); g.fillRect (box); const auto shape = mitre (box.toFloat().reduced (14), 26); g.setColour (over ? col::raised : col::base); g.fillPath (shape); { juce::Path dashes; const float gaps[] { 9, 7 }; juce::PathStrokeType (1.6f).createDashedStroke (dashes, shape, gaps, 2); g.setColour (over ? col::brass : col::frame); g.fillPath (dashes); }
+    const auto mid = box.toFloat().getCentre(); const bool roomy = box.getHeight() > 170; if (roomy) drawMark (g, { mid.x, mid.y - 34 }, 28); const int y = (int) mid.y + (roomy ? 10 : -22); g.setColour (col::skin); g.setFont (type (17, semibold)); g.drawText (title, box.withY (y).withHeight (24), Just::centred); g.setColour (col::dim); g.setFont (type()); g.drawText (note, box.withY (y + 24).withHeight (20), Just::centred);
+}
+
 /* ---------- files that are already there ---------- */
 Existing::Existing() { for (auto [b, a] : { std::pair { &replaceOld, replace }, { &keepBoth, rename }, { &skipOld, skip } }) { addAndMakeVisible (b); b->onClick = [this, a = a] { if (onAnswer) onAnswer (a); }; } replaceOld.setTooltip ("Write over the files that are there"); keepBoth.setTooltip ("Keep the files that are there, and give the new ones a number"); skipOld.setTooltip ("Write only what is not there yet"); }
 int Existing::idealWidth() const { int w = 0; for (auto* b : { &replaceOld, &keepBoth, &skipOld }) w += b->idealWidth() + 8; return w; }

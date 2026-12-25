@@ -50,6 +50,9 @@ private:
     String& path; juce::Image image; juce::Rectangle<int> box; ui::Button choose { "Choose cover..." }, clear { "Remove", ui::Button::Style::quiet }; std::unique_ptr<juce::FileChooser> chooser; void pick (const String&);
 };
 
+/** A place to drop files on, with the app's mark where there is room for it. */
+void paintDropZone (juce::Graphics&, juce::Rectangle<int>, bool over, const String& title, const String& note);
+
 /** What to do about files that are already there. Nothing is written over without this question. */
 class Existing : public juce::Component
 {

@@ -23,9 +23,9 @@ private:
     juce::Rectangle<int> box; ui::Button x { ui::Icon::close, "Close" }; void ask() { if (body->canClose()) onClose(); }
 };
 
-/** Builds a dialog by name: export, convert, separate, align, shortcuts, recover, audio, savechain, extras. */
+/** Builds a dialog by name: export, convert, inspect, separate, align, shortcuts, recover, audio, savechain, extras. */
 std::unique_ptr<DialogBody> makeDialog (Session&, const String& name, const String& arg);
-std::unique_ptr<DialogBody> convertDialog (Session&);
+std::unique_ptr<DialogBody> convertDialog (Session&); std::unique_ptr<DialogBody> inspectDialog (Session&, const String& file);
 /** "Save changes?" with what to do for each answer. */
 std::unique_ptr<DialogBody> saveQuestion (const String& project, std::function<void()> save, std::function<void()> discard);
 struct Shortcut { const char* keys; const char* what; }; const std::vector<Shortcut>& shortcuts();
