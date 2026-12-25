@@ -16,6 +16,30 @@ struct PluginFactory
     virtual std::unique_ptr<Processor> create (const Effect&, double sr) = 0;
 };
 
+/** Several numbers that belong together, handed from one thread to others without either waiting. A reader gets all of them from the same call of set, never some from one and some from another. Only one thread may set. */
+template <typename T> class Published
+{
+public:
+    static_assert (std::is_trivially_copyable_v<T>); Published() { set (T {}); }
+    void set (const T& v)
+    {
+        std::array<juce::uint32, words> w {}; std::memcpy (w.data(), &v, sizeof (T)); const auto n = turn.load (std::memory_order_relaxed);
+        turn.store (n + 1, std::memory_order_relaxed); std::atomic_thread_fence (std::memory_order_release); for (size_t i = 0; i < words; ++i) data[i].store (w[i], std::memory_order_relaxed); turn.store (n + 2, std::memory_order_release);
+    }
+    /** Replaces `v`, unless it is being set right now for longer than a few tries. Then `v` stays what it was, which is right for the audio thread: it must not wait. */
+    bool get (T& v) const
+    {
+        for (int tries = 0; tries < 16; ++tries)
+        {
+            const auto n = turn.load (std::memory_order_acquire); if (n & 1) continue; std::array<juce::uint32, words> w; for (size_t i = 0; i < words; ++i) w[i] = data[i].load (std::memory_order_relaxed);
+            std::atomic_thread_fence (std::memory_order_acquire); if (turn.load (std::memory_order_relaxed) == n) { std::memcpy (&v, w.data(), sizeof (T)); return true; }
+        } return false;
+    }
+
+private:
+    static constexpr size_t words = (sizeof (T) + 3) / 4; std::array<std::atomic<juce::uint32>, words> data {}; std::atomic<juce::uint32> turn { 0 };
+};
+
 /** Level of one channel strip, written by the audio thread and read by the interface. */
 struct Meter
 {
@@ -25,13 +49,25 @@ struct Meter
     void silence() { for (auto& p : peak) p = 0; for (auto& r : rms) r = 0; }
 };
 
-/** The most recent output of one strip, for spectrum displays. */
+/** The most recent output of one strip, for spectrum displays. The samples are atomic, since the audio thread goes on writing while somebody looks. That costs nothing here, and the oldest of them may already be new ones. */
 struct Tap
 {
     static constexpr int size = 1 << 16;
-    std::vector<float> data = std::vector<float> (size); std::atomic<int64> written { 0 };
+    std::vector<std::atomic<float>> data = std::vector<std::atomic<float>> (size); std::atomic<int64> written { 0 };
     void add (const float* L, const float* R, int n);
     void latest (float* dest, int n) const;
+};
+
+/** How the two channels relate: +1 is mono, 0 unrelated, and below 0 parts cancel when played in mono. */
+struct StereoMeter
+{
+    static constexpr int size = 4096; std::vector<std::atomic<float>> l = std::vector<std::atomic<float>> (size), r = std::vector<std::atomic<float>> (size); std::atomic<int64> written { 0 }; std::atomic<float> correlation { 0 }; std::atomic<bool> silent { true };
+    void add (const float* L, const float* R, int n, double sr);
+    /** The latest `n` frames, oldest first. */
+    void latest (float* left, float* right, int n) const;
+
+private:
+    double lr = 0, ll = 0, rr = 0;
 };
 
 /** Gain of a clip at a frame counted from its start, including fades but not gainDb. */

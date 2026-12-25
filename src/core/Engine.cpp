@@ -19,8 +19,17 @@ void Meter::add (const float* L, const float* R, int n, double sr)
     }
     if (over) clipped = true;
 }
-void Tap::add (const float* L, const float* R, int n) { const auto w = written.load(); for (int i = 0; i < n; ++i) data[(size_t) ((w + i) & (size - 1))] = (L[i] + R[i]) * 0.5f; written = w + n; }
-void Tap::latest (float* d, int n) const { const auto w = written.load(); for (int i = 0; i < n; ++i) { const auto k = w - n + i; d[i] = k < 0 ? 0.f : data[(size_t) (k & (size - 1))]; } }
+static constexpr auto relaxed = std::memory_order_relaxed;
+void Tap::add (const float* L, const float* R, int n) { const auto w = written.load (relaxed); for (int i = 0; i < n; ++i) data[(size_t) ((w + i) & (size - 1))].store ((L[i] + R[i]) * 0.5f, relaxed); written.store (w + n, std::memory_order_release); }
+void Tap::latest (float* d, int n) const { const auto w = written.load (std::memory_order_acquire); for (int i = 0; i < n; ++i) { const auto k = w - n + i; d[i] = k < 0 ? 0.f : data[(size_t) (k & (size - 1))].load (relaxed); } }
+
+void StereoMeter::add (const float* L, const float* R, int n, double sr)
+{
+    const double k = std::exp (-1 / (0.25 * sr)); auto w = written.load();
+    for (int i = 0; i < n; ++i) { const double a = L[i], b = R[i]; lr = a * b + (lr - a * b) * k; ll = a * a + (ll - a * a) * k; rr = b * b + (rr - b * b) * k; l[(size_t) ((w + i) & (size - 1))].store (L[i], relaxed); r[(size_t) ((w + i) & (size - 1))].store (R[i], relaxed); }
+    written.store (w + n, std::memory_order_release); const double e = std::sqrt (ll * rr); silent = ll + rr < 1e-9; correlation = e > 1e-12 ? (float) juce::jlimit (-1.0, 1.0, lr / e) : 0.f;
+}
+void StereoMeter::latest (float* a, float* b, int n) const { const auto w = written.load (std::memory_order_acquire); for (int i = 0; i < n; ++i) { const auto k = w - n + i; a[i] = k < 0 ? 0.f : l[(size_t) (k & (size - 1))].load (relaxed); b[i] = k < 0 ? 0.f : r[(size_t) (k & (size - 1))].load (relaxed); } }
 
 static double shape (FadeCurve c, double t) { return c == FadeCurve::linear ? t : c == FadeCurve::equalPower ? std::sin (t * pi / 2) : t * t * (3 - 2 * t); }
 double fadeGain (const Clip& c, int64 i)

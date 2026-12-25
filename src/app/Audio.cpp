@@ -73,12 +73,6 @@ const float* const* Audio::hearInput (const float* const* in, int channels, int 
     for (int c = 0; c < channels; ++c) std::memmove (mic.getWritePointer (c), mic.getReadPointer (c) + used, (size_t) held * sizeof (float)); return heardMic.getArrayOfReadPointers();
 }
 
-void StereoMeter::add (const float* L, const float* R, int n, double sr)
-{
-    const double k = std::exp (-1 / (0.25 * sr)); auto w = written.load();
-    for (int i = 0; i < n; ++i) { const double a = L[i], b = R[i]; lr = a * b + (lr - a * b) * k; ll = a * a + (ll - a * a) * k; rr = b * b + (rr - b * b) * k; l[(size_t) ((w + i) & (size - 1))] = L[i]; r[(size_t) ((w + i) & (size - 1))] = R[i]; }
-    written = w + n; const double e = std::sqrt (ll * rr); silent = ll + rr < 1e-9; correlation = e > 1e-12 ? (float) juce::jlimit (-1.0, 1.0, lr / e) : 0.f;
-}
 void Audio::setReference (const Source* s, double gainDb, bool on)
 {
     if (s != nullptr) { auto f = PcmFile::open (*s); const juce::ScopedLock sl (devices.getAudioCallbackLock()); reference.swap (f); } referenceGain = dbToGain (gainDb); referenceOn = on && reference;

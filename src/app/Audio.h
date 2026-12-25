@@ -8,16 +8,6 @@
 namespace yosegi
 {
 /** The sound card side: playback, monitoring, recording, metronome and previews. */
-/** How the two channels relate: +1 is mono, 0 unrelated, and below 0 parts cancel when played in mono. */
-struct StereoMeter
-{
-    static constexpr int size = 4096; std::vector<float> l = std::vector<float> (size), r = std::vector<float> (size); std::atomic<int64> written { 0 }; std::atomic<float> correlation { 0 }; std::atomic<bool> silent { true };
-    void add (const float* L, const float* R, int n, double sr);
-
-private:
-    double lr = 0, ll = 0, rr = 0;
-};
-
 /** Hands a recording on to a writer that can be full. What did not fit becomes silence of the same length, so that everything after it keeps its place. */
 struct Tape
 {
