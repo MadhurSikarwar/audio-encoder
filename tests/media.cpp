@@ -33,6 +33,31 @@ TEST ("spectral edit: changes its region only")
     const auto [wet, dry] = renderRecipe (s, SR, { 1, 0, true, false, { { "a", SR, SR * 2, 2500, 3500, -96, 2048 } } }, {}); const auto a = load (wet); CHECK (dry == s); CHECK (a.toneDb (3000, SR * 5 / 4, SR * 7 / 4) < -70); CHECK_NEAR (a.toneDb (1000, SR * 5 / 4, SR * 7 / 4), gainToDb (0.3), 0.02); bool same = true; for (int64 i = 0; i < SR * 3; ++i) if (i < SR || i >= SR * 2) same &= a.at (i) == before.at (i); CHECK (same);
     CHECK_NEAR (load (renderRecipe (s, SR, { 1, 0, true, false, { { "a", SR, SR * 2, 2500, 3500, 6, 2048 } } }, {}).first).toneDb (3000, SR * 5 / 4, SR * 7 / 4), gainToDb (0.2) + 6, 0.05);
 }
+TEST ("a painted edit changes what was painted and nothing else")
+{
+    const auto s = makeSource (SR * 3, 2, [] (int64 i, int) { const double t = (double) i / SR; return (float) (0.2 * std::sin (2 * pi * 500 * t) + 0.2 * std::sin (2 * pi * 2000 * t) + 0.2 * std::sin (2 * pi * 6000 * t)); }); const auto before = load (s); const double full = gainToDb (0.2);
+    // A stroke of the brush along 2 kHz from 1 to 2 seconds, a sixth of an octave to each side.
+    SpectralEdit e { "a", SR * 9 / 10, SR * 21 / 10, 1700, 2300, -96, 2048, { { SR, 2000, SR * 0.1, 1 / 6.0, true }, { SR * 2, 2000, SR * 0.1, 1 / 6.0, false } } }; const auto a = load (renderRecipe (s, SR, { 1, 0, true, false, { e } }, {}).first); CHECK (a.toneDb (2000, SR * 11 / 10, SR * 19 / 10) < -65); CHECK_NEAR (a.toneDb (500, SR * 11 / 10, SR * 19 / 10), full, 0.02); CHECK_NEAR (a.toneDb (6000, SR * 11 / 10, SR * 19 / 10), full, 0.02); bool same = true; for (int64 i = 0; i < SR * 3; ++i) if (i < e.start || i >= e.end) same &= a.at (i) == before.at (i) && a.at (i, 1) == before.at (i, 1); CHECK (same);
+    // Two separate dabs leave what lies between them alone.
+    e.path = { { SR, 2000, SR * 0.1, 0.2, true }, { SR * 2, 6000, SR * 0.1, 0.2, true } }; e.high = 7000; const auto b = load (renderRecipe (s, SR, { 1, 0, true, false, { e } }, {}).first); CHECK (b.toneDb (2000, SR * 98 / 100, SR * 102 / 100) < full - 40); CHECK_NEAR (b.toneDb (6000, SR * 98 / 100, SR * 102 / 100), full, 0.1); CHECK (b.toneDb (6000, SR * 198 / 100, SR * 202 / 100) < full - 40); CHECK_NEAR (b.toneDb (2000, SR * 14 / 10, SR * 16 / 10), full, 0.02); CHECK_NEAR (b.toneDb (6000, SR * 14 / 10, SR * 16 / 10), full, 0.02);
+    for (bool heal : { false, true }) { e.heal = heal; Project p; const auto id = p.add (trackOf (s)).id; p.edit (id)->clips[0].edits = { e }; const auto back = projectFrom (juce::JSON::parse (juce::JSON::toString (toVar (p)))); CHECK (back.track (id)->clips[0].edits == std::vector<SpectralEdit> { e }); } // saved and read back
+}
+TEST ("a repair takes a squeak out and leaves the music at its level")
+{
+    // A held chord over hiss, with a squeak that slides from 2 to 4 kHz, and the same without it.
+    for (double crossing : { 0.0, 0.5 })
+    {
+    auto music = [n = noise (0.004, 9), crossing] (int64 i, int c) { const double t = (double) i / SR; return 0.1f * (float) (std::sin (2 * pi * 300 * t) + std::sin (2 * pi * 450 * t) + crossing * std::sin (2 * pi * 2700 * t)) + n (i, c); }; auto squeak = [] (int64 i) { const double u = (double) i / SR - 1; return u < 0 || u > 0.3 ? 0.f : (float) (0.25 * std::sin (pi * u / 0.3) * std::sin (2 * pi * (2000 * u + 2000 / 0.6 * u * u))); };
+    const auto clean = load (makeSource (SR * 3, 2, music)); const auto bad = makeSource (SR * 3, 2, [&] (int64 i, int c) { return music (i, c) + squeak (i); }); const double reach = SR * 0.05; SpectralEdit e { "a", (int64) (SR * 0.93), (int64) (SR * 1.37), 1500, 5200, 0, 2048, { { SR, 2000, reach, 0.3, true }, { SR * 13 / 10, 4000, reach, 0.3, false } }, true };
+    const auto was = load (bad), now = load (renderRecipe (bad, SR, { 1, 0, true, false, { e } }, {}).first); auto left = [&] (const Audio& a, int64 from, int64 to) { double s = 0; for (int64 i = from; i < to; ++i) s += std::pow (a.at (i) - clean.at (i), 2); return 10 * std::log10 (s / (double) (to - from) + 1e-20); }; const double squeaks = left (was, SR, SR * 13 / 10), rest = left (now, SR, SR * 13 / 10); yosegi::test::check (crossing > 0 ? rest < squeaks - 15 : rest < gainToDb (0.004 / std::sqrt (3.0)) + 4, "squeak left over", __FILE__, __LINE__, std::to_string (rest) + " dB"); /* no more than hiss, except for the moment when it crosses a held note */
+    for (double f : { 300., 450. }) CHECK_NEAR (now.toneDb (f, SR, SR * 13 / 10), clean.toneDb (f, SR, SR * 13 / 10), 0.05); CHECK_NEAR (now.toneDb (2700, SR, SR * 13 / 10), clean.toneDb (2700, SR, SR * 13 / 10), 2.5); // a note that runs through the squeak stays
+    }
+    const double reach = SR * 0.05; SpectralEdit e { "a", (int64) (SR * 0.93), 0, 1500, 5200, 0, 2048, {}, true };
+    // Over hiss alone nothing is louder than its surroundings, so a repair hardly changes it.
+    const auto hiss = makeSource (SR * 3, 1, noise (0.05, 3)); e.path = { { SR, 3000, reach, 0.5, true }, { SR * 2, 3000, reach, 0.5, false } }; e.end = (int64) (SR * 2.07); const auto h0 = load (hiss), h1 = load (renderRecipe (hiss, SR, { 1, 0, true, false, { e } }, {}).first); const double drop = h1.level (SR * 11 / 10, SR * 19 / 10) - h0.level (SR * 11 / 10, SR * 19 / 10); yosegi::test::check (drop > -0.6 && drop <= 0.01, "hiss after a repair", __FILE__, __LINE__, std::to_string (drop) + " dB");
+    // At the very beginning there is only one side to listen to.
+    e.path = { { 0, 2000, reach, 0.3, true }, { SR / 5, 2000, reach, 0.3, false } }; e.start = 0; e.end = SR / 4; CHECK (load (renderRecipe (hiss, SR, { 1, 0, true, false, { e } }, {}).first).level (0, SR / 4) > -40);
+}
 static Source hits (const std::vector<double>& at, double secs, int seed = 0, double tune = 1)
 {
     auto rnd = std::make_shared<juce::Random> (seed); std::vector<float> x ((size_t) (secs * SR)); int n = 0; for (double t : at) { const double f = (n++ % 4 ? 420 : 95) * tune; for (int i = 0; i < SR * 3 / 10; ++i) { const auto p = (size_t) (t * SR) + (size_t) i; if (p >= x.size()) break; const double k = (double) i / SR; x[p] += (float) (0.5 * std::exp (-k * 14) * std::sin (2 * pi * f * k) + 0.3 * std::exp (-k * 400) * (rnd->nextFloat() * 2 - 1)); } } return makeSource ((int64) x.size(), 1, [x] (int64 i, int) { return x[(size_t) i]; });

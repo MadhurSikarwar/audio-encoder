@@ -36,8 +36,61 @@ Spectrogram analyse (const PcmFile& f, const SpectrogramRequest& q, const std::f
     return s;
 }
 
+/** How much of a painted edit reaches each frequency at one moment, from 0 to 1. Returns whether any does. */
+static bool painted (const SpectralEdit& e, double t, double sr, int N, std::vector<double>& w)
+{
+    std::fill (w.begin(), w.end(), 0.0); bool any = false; const double bin = sr / N, least = 1.5 * bin; for (size_t i = 0; i < e.path.size(); ++i)
+    {
+        const auto &p = e.path[i], &q = p.begins || i == 0 ? p : e.path[i - 1]; const double reach = std::max (p.reach, N / 8.0), o = std::max (0.01, p.octaves), lead = N / 4.0; // a moment is spread over the window, so frames a little to the side belong to it as well
+        const double t0 = (double) std::min (p.frame, q.frame) - reach - lead, t1 = (double) std::max (p.frame, q.frame) + reach + lead; if (t <= t0 || t >= t1) continue;
+        const double top = std::max (p.hz, q.hz), low = std::min (p.hz, q.hz), bx = (double) (p.frame - q.frame) / reach, by = std::log2 (p.hz / q.hz) / o, bb = bx * bx + by * by, ax = (t - (double) q.frame) / reach; const int k0 = std::max (1, (int) (std::min (low * std::exp2 (-o), low - least) / bin)), k1 = std::min (N / 2, (int) (std::max (top * std::exp2 (o), top + least) / bin) + 1);
+        for (int k = k0; k <= k1; ++k)
+        {
+            const double f = k * bin, ay = std::log2 (f / q.hz) / o, u = bb > 0 ? juce::jlimit (0.0, 1.0, (ax * bx + ay * by) / bb) : 0, hz = q.hz * std::exp2 (u * by * o), half = std::max (least, f > hz ? hz * (std::exp2 (o) - 1) : hz * (1 - std::exp2 (-o)));
+            const double d = std::hypot (std::max (0.0, std::abs (ax - u * bx) - lead / reach), (f - hz) / half); if (d >= 1) continue; const double v = d <= 0.7 ? 1 : 0.5 + 0.5 * std::cos (pi * (d - 0.7) / 0.3); if (v > w[(size_t) k]) { w[(size_t) k] = v; any = true; }
+        }
+    } return any;
+}
+
+/** Edits whose strength changes over time: painted ones, and repairs. */
+static void applyShaped (float* data, int ch, int64 frames, double sr, const SpectralEdit& e, const std::function<bool()>& cancelled)
+{
+    const int N = juce::jlimit (512, 8192, juce::nextPowerOfTwo (e.fftSize)), hop = N / 4; const auto H = (size_t) N / 2 + 1; const int64 a = std::clamp<int64> (e.start, 0, frames), b = std::clamp<int64> (e.end, 0, frames); if (b <= a) return;
+    const double g = (e.gainDb <= -96 ? 0 : dbToGain (e.gainDb)) - 1, soft = 1.5 * sr / N; std::vector<double> box (H), w (H); for (size_t k = 0; k < H; ++k) { const double f = (double) k * sr / N, up = e.low > soft ? juce::jlimit (0.0, 1.0, (f - (e.low - soft)) / soft) : 1, dn = e.high < sr / 2 - soft ? juce::jlimit (0.0, 1.0, (e.high + soft - f) / soft) : 1; box[k] = (0.5 - 0.5 * std::cos (pi * up)) * (0.5 - 0.5 * std::cos (pi * dn)); }
+    constexpr int skip = 3, listen = 6; const int64 k0 = (-N) / hop + 1, k1 = (b - a - 1) / hop + 1, span = b - a, pad = N * 4, from = std::max<int64> (0, a - pad), to = std::min (frames, b + pad); const std::vector<float> src (data + from * ch, data + to * ch);
+    const auto win = makeWindow (Window::hann, N); const FFT fft (N); std::vector<double> re ((size_t) N), im ((size_t) N), power (H), level (H);
+    auto weigh = [&] (int64 k) { if (! e.path.empty()) return painted (e, (double) (a + k * hop + N / 2), sr, N, w); w = box; return true; };
+    auto look = [&] (int64 k) { const int64 at = a + k * hop - from; for (int i = 0; i < N; ++i) { const int64 p = at + i; const bool in = p >= 0 && p < to - from; re[(size_t) i] = in ? src[(size_t) (p * ch)] * win[(size_t) i] : 0; im[(size_t) i] = in && ch > 1 ? src[(size_t) (p * ch + 1)] * win[(size_t) i] : 0; } fft.forward (re.data(), im.data()); };
+    // Power of both channels together, evened out over neighbouring bins, so that hiss does not turn into chirps.
+    auto measure = [&] { for (size_t k = 0; k < H; ++k) { const size_t j = ((size_t) N - k) & (size_t) (N - 1); power[k] = re[k] * re[k] + im[k] * im[k] + re[j] * re[j] + im[j] * im[j]; } for (size_t k = 0; k < H; ++k) { double s = 0, n = 0; for (int d = -2; d <= 2; ++d) if (const auto q = (int64) k + d; q >= 0 && q < (int64) H) { const double v = 3 - std::abs (d); s += v * power[(size_t) q]; n += v; } level[k] = s / n; } };
+    // For a repair: when each bin is painted, and how loud it is shortly before and after.
+    struct Run { int64 first, last; std::array<float, listen> near[2] {}; int heard[2] {}; double side[2] { -1, -1 }; }; std::vector<std::vector<Run>> runs (e.heal ? H : 0);
+    if (e.heal)
+    {
+        for (int64 k = k0; k < k1; ++k) if (weigh (k)) for (size_t i = 0; i < H; ++i) if (w[i] > 0) { auto& r = runs[i]; if (r.empty() || r.back().last < k - 2 * skip - listen) r.push_back ({ k, k }); else r.back().last = k; }
+        for (int64 k = k0 - skip - listen; k < k1 + skip + listen; ++k)
+        {
+            if ((k & 63) == 0 && cancelled && cancelled()) return; const int64 centre = a + k * hop + N / 2; if (centre < N / 4 || centre > frames - N / 4) continue; bool wanted = false; for (auto& v : runs) for (auto& r : v) wanted |= (k <= r.first - skip && k > r.first - skip - listen) || (k >= r.last + skip && k < r.last + skip + listen); if (! wanted) continue; look (k); measure();
+            for (size_t i = 0; i < H; ++i) for (auto& r : runs[i]) { const int side = k <= r.first - skip && k > r.first - skip - listen ? 0 : k >= r.last + skip && k < r.last + skip + listen ? 1 : -1; if (side >= 0) r.near[side][(size_t) r.heard[side]++] = (float) level[i]; }
+        }
+        // The loudest moment on each side is left out, as it may be a stroke.
+        for (auto& v : runs) for (auto& r : v) { for (int s = 0; s < 2; ++s) { const int n = r.heard[s]; if (n == 0) continue; std::sort (r.near[s].begin(), r.near[s].begin() + n); const int use = std::max (1, n - 1); double sum = 0; for (int i = 0; i < use; ++i) sum += r.near[s][(size_t) i]; r.side[s] = sum / use; } if (r.side[0] < 0) r.side[0] = r.side[1]; if (r.side[1] < 0) r.side[1] = r.side[0]; }
+    }
+    std::vector<double> add ((size_t) (span * ch)); std::vector<size_t> at (runs.size());
+    for (int64 k = k0; k < k1; ++k)
+    {
+        if ((k & 63) == 0 && cancelled && cancelled()) return; if (! weigh (k)) continue; look (k);
+        if (! e.heal) for (auto& v : w) v *= g;
+        else { measure(); for (size_t i = 0; i < H; ++i) { if (w[i] <= 0) continue; auto& v = runs[i]; while (at[i] + 1 < v.size() && v[at[i]].last < k) ++at[i]; const auto& r = v[at[i]]; if (r.side[0] < 0) { w[i] = 0; continue; } const double u = (double) (k - r.first + 1) / (double) (r.last - r.first + 2), want = std::exp ((1 - u) * std::log (r.side[0] + 1e-20) + u * std::log (r.side[1] + 1e-20)); w[i] *= std::min (1.0, std::sqrt (want / (level[i] + 1e-20))) - 1; } }
+        for (int i = 0; i < N; ++i) { const double m = w[(size_t) (i <= N / 2 ? i : N - i)]; re[(size_t) i] *= m; im[(size_t) i] *= m; } fft.inverse (re.data(), im.data());
+        for (int i = 0; i < N; ++i) if (const int64 t = k * hop + i; t >= 0 && t < span) { add[(size_t) (t * ch)] += re[(size_t) i] * win[(size_t) i] / 1.5; if (ch > 1) add[(size_t) (t * ch + 1)] += im[(size_t) i] * win[(size_t) i] / 1.5; }
+    }
+    const int64 ramp = std::max<int64> (1, std::min<int64> ((int64) (0.004 * sr), span / 2)); for (int64 t = 0; t < span; ++t) { const int64 edge = std::min (t, span - 1 - t); const double env = edge < ramp ? 0.5 - 0.5 * std::cos (pi * (edge + 0.5) / (double) ramp) : 1; for (int c = 0; c < ch; ++c) data[(a + t) * ch + c] += (float) (add[(size_t) (t * ch + c)] * env); }
+}
+
 void applyEdit (float* data, int ch, int64 frames, double sr, const SpectralEdit& e, const std::function<bool()>& cancelled)
 {
+    if (e.heal || ! e.path.empty()) { applyShaped (data, ch, frames, sr, e, cancelled); return; }
     // out = x + ISTFT ((G - 1) * STFT (x)): audio that is not changed is never resynthesised.
     const int N = juce::jlimit (512, 8192, juce::nextPowerOfTwo (e.fftSize)), hop = N / 4; const int64 a = std::clamp<int64> (e.start, 0, frames), b = std::clamp<int64> (e.end, 0, frames); if (b <= a) return;
     const double g = (e.gainDb <= -96 ? 0 : dbToGain (e.gainDb)) - 1, soft = 1.5 * sr / N; std::vector<double> mask ((size_t) N / 2 + 1);
@@ -107,7 +160,7 @@ std::pair<Source, Source> renderRecipe (const Source& media, int rate, const Rec
     Source base = media, wet = media; const int ch = media.channels;
     if (! r.edits.empty())
     {
-        String key = "edit1|" + media.path + "|" + String (rate); for (auto& e : r.edits) key << "|" << e.start << "," << e.end << "," << String (e.low, 3) << "," << String (e.high, 3) << "," << String (e.gainDb, 3) << "," << e.fftSize;
+        String key = "edit1|" + media.path + "|" + String (rate); for (auto& e : r.edits) key << "|" << e.start << "," << e.end << "," << String (e.low, 3) << "," << String (e.high, 3) << "," << String (e.gainDb, 3) << "," << e.fftSize; for (size_t i = 0; i < r.edits.size(); ++i) if (const auto& e = r.edits[i]; e.heal || ! e.path.empty()) { key << "|shape" << (int) i << (e.heal ? "heal" : ""); for (auto& d : e.path) key << "|" << d.frame << "," << String (d.hz, 2) << "," << String (d.reach, 1) << "," << String (d.octaves, 4) << (d.begins ? "b" : ""); }
         wet = cached (key, ch, [&] (const juce::File& f)
         {
             const auto src = need (media); const auto part = f.getSiblingFile (f.getFileNameWithoutExtension() + "." + newId().substring (0, 6) + ".part"); struct Clean { juce::File f; ~Clean() { f.deleteFile(); } } clean { part };

@@ -53,8 +53,8 @@ std::optional<Effect> effect (const var& v)
     return {};
 }
 
-var toVar (const std::vector<SpectralEdit>& v) { return list (v, [] (auto& e) -> var { return Obj() ("id", e.id) ("start", e.start) ("end", e.end) ("low", e.low) ("high", e.high) ("gainDb", e.gainDb) ("fft", e.fftSize); }); }
-std::vector<SpectralEdit> editsFrom (const var& v) { std::vector<SpectralEdit> r; if (auto* a = v.getArray()) for (auto& e : *a) r.push_back ({ e["id"].toString(), frames (e, "start"), frames (e, "end"), num (e, "low", 0), num (e, "high", 0), num (e, "gainDb", 0), (int) num (e, "fft", 2048) }); return r; }
+var toVar (const std::vector<SpectralEdit>& v) { return list (v, [] (auto& e) -> var { return Obj() ("id", e.id) ("start", e.start) ("end", e.end) ("low", e.low) ("high", e.high) ("gainDb", e.gainDb) ("fft", e.fftSize) ("heal", e.heal) ("path", list (e.path, [] (auto& d) -> var { return juce::Array<var> { d.frame, d.hz, d.reach, d.octaves, d.begins }; })); }); }
+std::vector<SpectralEdit> editsFrom (const var& v) { std::vector<SpectralEdit> r; if (auto* a = v.getArray()) for (auto& e : *a) { r.push_back ({ e["id"].toString(), frames (e, "start"), frames (e, "end"), num (e, "low", 0), num (e, "high", 0), num (e, "gainDb", 0), (int) num (e, "fft", 2048), {}, (bool) e["heal"] }); if (auto* p = e["path"].getArray()) for (auto& d : *p) if (d.size() == 5 && (double) d[1] > 0) r.back().path.push_back ({ (int64) d[0], (double) d[1], (double) d[2], (double) d[3], (bool) d[4] }); } return r; }
 
 var toVar (const Clip& c)
 {

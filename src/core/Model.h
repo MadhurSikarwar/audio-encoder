@@ -31,12 +31,17 @@ struct Media
     String parentId, stem, model; // stems only
 };
 
+/** One point of a brush stroke on the spectrogram. `reach` is half the width of the brush in frames, `octaves` half its height. */
+struct Dab { int64 frame = 0; double hz = 0, reach = 0, octaves = 0; bool begins = false; /* a new stroke */ bool operator== (const Dab&) const = default; };
+
 struct SpectralEdit
 {
     String id;
     int64 start = 0, end = 0; // frames in the unstretched media
     double low = 0, high = 0, gainDb = 0;
     int fftSize = 2048;
+    std::vector<Dab> path; // painted with a brush. Empty for a rectangle, and otherwise start, end, low and high enclose it
+    bool heal = false;     // brings the place down to the level of what surrounds it, instead of changing it by gainDb
     bool operator== (const SpectralEdit&) const = default;
 };
 
