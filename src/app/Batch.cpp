@@ -10,21 +10,24 @@ std::vector<Batch::Ptr> Batch::all (State s) const { std::vector<Ptr> r; for (au
 
 void Batch::add (const juce::StringArray& paths, std::function<void (int, int)> then)
 {
-    struct Found { std::vector<std::pair<File, String>> files; int others = 0; };
+    struct One { File file; String below; juce::uint64 id; }; struct Found { std::vector<One> files; int others = 0; };
     jobs.start ("Look for audio files", [paths] (const Job& job)
     {
         Found r; for (auto& p : paths)
         {
-            const File f (p); if (! f.isDirectory()) { if (isMediaFile (f)) r.files.emplace_back (f, String()); else ++r.others; continue; } std::vector<File> in; for (auto& e : juce::RangedDirectoryIterator (f, true, "*", File::findFiles, File::FollowSymlinks::noCycles)) { job.check(); if (isMediaFile (e.getFile())) in.push_back (e.getFile()); }
-            std::sort (in.begin(), in.end(), [] (auto& a, auto& b) { return a.getFullPathName().compareNatural (b.getFullPathName()) < 0; }); const auto top = f.getParentDirectory(); for (auto& x : in) { const auto below = x.getParentDirectory() == top ? String() : x.getParentDirectory().getRelativePathFrom (top); r.files.emplace_back (x, below == "." ? String() : below); }
+            const File f (p); if (! f.isDirectory()) { if (isMediaFile (f)) r.files.push_back ({ f, {}, f.getFileIdentifier() }); else ++r.others; continue; } std::vector<File> in; for (auto& e : juce::RangedDirectoryIterator (f, true, "*", File::findFiles, File::FollowSymlinks::noCycles)) { job.check(); if (isMediaFile (e.getFile())) in.push_back (e.getFile()); }
+            std::sort (in.begin(), in.end(), [] (auto& a, auto& b) { return a.getFullPathName().compareNatural (b.getFullPathName()) < 0; }); const auto top = f.getParentDirectory(); for (auto& x : in) { const auto below = x.getParentDirectory() == top ? String() : x.getParentDirectory().getRelativePathFrom (top); job.check(); r.files.push_back ({ x, below == "." ? String() : below, x.getFileIdentifier() }); }
         } return r;
     }, [this, then] (const Found& r)
     {
         std::set<String> known; for (auto& i : items) if (i->state == State::added || i->state == State::waiting || i->state == State::running) known.insert (i->from.getFullPathName().toLowerCase()); int n = 0;
-        for (auto& [f, below] : r.files) if (known.insert (f.getFullPathName().toLowerCase()).second) { auto i = std::make_shared<Item>(); i->from = f; i->below = below; items.push_back (i); ++n; } ++version; if (then) then (n, r.others);
+        for (auto& [f, below, id] : r.files) if (known.insert (f.getFullPathName().toLowerCase()).second) { auto i = std::make_shared<Item>(); i->from = f; i->below = below; i->id = id; items.push_back (i); ++n; }
+        // What a running file was to replace is an original from now on, whatever was agreed to before.
+        for (auto& i : items) if (i->state == State::running && i->spare && original (i->to)) *i->spare = true; ++version; if (then) then (n, r.others);
     });
 }
 
+bool Batch::original (const File& f) const { const auto id = f.existsAsFile() ? f.getFileIdentifier() : 0; return std::any_of (items.begin(), items.end(), [&] (auto& i) { return i->from == f || (id != 0 && i->id == id); }); }
 bool Batch::taken (const File& f, const std::vector<Ptr>& except) const { return std::any_of (items.begin(), items.end(), [&] (auto& i) { return i->from == f || ((i->state == State::waiting || i->state == State::running) && i->to == f && std::find (except.begin(), except.end(), i) == except.end()); }); }
 std::vector<File> Batch::targets (const std::vector<Ptr>& which) const
 {
@@ -49,7 +52,9 @@ void Batch::pump()
 }
 void Batch::launch (const Ptr& i)
 {
-    i->state = State::running; i->job = jobs.start ("Convert " + i->from.getFileName(), [from = i->from, with = i->with, to = i->to, replace = i->replace] (const Job& job) { return convert (from, with, to, replace, job); },
+    // The target may have joined the list since it was agreed on. Then it stays, and the new file gets a number.
+    if (const auto was = i->to; original (was)) { for (int k = 2; i->to == was || i->to.exists() || taken (i->to, { i }); ++k) i->to = was.getSiblingFile (was.getFileNameWithoutExtension() + " (" + String (k) + ")" + was.getFileExtension()); i->replace = false; }
+    i->state = State::running; i->spare = std::make_shared<std::atomic<bool>> (false); i->job = jobs.start ("Convert " + i->from.getFileName(), [from = i->from, with = i->with, to = i->to, replace = i->replace, spare = i->spare] (const Job& job) { return convert (from, with, to, replace, job, spare.get()); },
         [this, i] (Converted r) { i->job = nullptr; i->paused = false; i->state = State::done; i->result = std::move (r); ++done; pump(); }, Jobs::files, [this, i] (const String& e) { i->job = nullptr; i->paused = false; i->state = e.isEmpty() ? State::stopped : State::failed; i->error = e; failed += e.isNotEmpty(); pump(); });
 }
 void Batch::pause (Item& i, bool on) { if (i.state != State::waiting && i.state != State::running) return; i.paused = on; pump(); }

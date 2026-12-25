@@ -10,7 +10,7 @@ class Batch
 public:
     explicit Batch (Jobs& j) : jobs (j) {}
     enum class State { added, waiting, running, done, failed, stopped, skipped };
-    struct Item { juce::File from; String below; /* the folder it goes to inside the chosen one */ State state = State::added; bool paused = false /* by the user */, replace = false; juce::File to; String error; std::optional<Converted> result; ConvertSettings with; /* as they were when it was started */ Jobs::Ptr job; };
+    struct Item { juce::File from; juce::uint64 id = 0; /* what Windows knows the file by, whatever path leads to it */ String below; /* the folder it goes to inside the chosen one */ State state = State::added; bool paused = false /* by the user */, replace = false; juce::File to; String error; std::optional<Converted> result; ConvertSettings with; /* as they were when it was started */ Jobs::Ptr job; std::shared_ptr<std::atomic<bool>> spare; /* set when the target joins the list while this runs */ };
     using Ptr = std::shared_ptr<Item>;
     std::vector<Ptr> items; ConvertSettings settings; juce::File folder; int version = 0; /* goes up with every change */ bool watched = false; /* the dialog is open */ int done = 0, failed = 0; /* since it last stood still */ std::function<void()> onFinished;
 
@@ -27,6 +27,6 @@ public:
 
 private:
     static constexpr int wide = 3, most = 6; // files at a time, and those together with paused ones that keep their place
-    Jobs& jobs; bool wasBusy = false; void pump(); void launch (const Ptr&);
+    Jobs& jobs; bool wasBusy = false; bool original (const juce::File&) const; void pump(); void launch (const Ptr&);
 };
 } // namespace yosegi
