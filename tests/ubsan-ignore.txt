@@ -1,0 +1,10 @@
+# UBSan looks at all of Yosegi. Of JUCE it leaves out single files, each for one kind of find, and only where the code is right on every
+# processor that Windows runs on.
+
+[alignment]
+# Reads the two halves of a FILETIME as one number of eight bytes, without it having to begin at a multiple of eight.
+src:*juce_Files_windows.cpp
+
+[signed-integer-overflow]
+# A whole number in a JSON file with more digits than fit wraps around. Whatever comes out, ModelJson.cpp holds it to its range.
+src:*juce_JSON.cpp

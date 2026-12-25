@@ -37,6 +37,9 @@ struct Tap
 /** Gain of a clip at a frame counted from its start, including fades but not gainDb. */
 double fadeGain (const Clip&, int64 frame);
 
+/** What arrives from the sound card and the keyboard for one block. Not inside Engine, because a class cannot use the defaults of one within it before it is complete, and only some compilers let that pass. */
+struct EngineInput { const float* const* channels = nullptr; int count = 0; const MidiMessage* midi = nullptr; int midiCount = 0, midiBase = 0; /* added to offsets that count from an earlier point */ };
+
 /** The mix graph: clips to tracks to buses to the master, with sends, sidechains and latency compensation.
     setProject may be called at any time from one thread while another calls process. */
 class Engine
@@ -53,7 +56,7 @@ public:
     /** Delay in samples between timeline position and output. */
     int latency() const { return totalLatency; }
 
-    struct Input { const float* const* channels = nullptr; int count = 0; const MidiMessage* midi = nullptr; int midiCount = 0, midiBase = 0; /* added to offsets that count from an earlier point */ };
+    using Input = EngineInput;
     /** Renders n <= kBlock frames from pos. With rolling false only live inputs and tails are heard. */
     void process (int64 pos, int n, float* L, float* R, bool rolling = true, Input in = {});
     /** Clears tails and jumps parameters to their targets. Audio thread. */

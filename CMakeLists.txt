@@ -19,7 +19,8 @@ if(YOSEGI_FUZZ)
     add_compile_options(/fsanitize=fuzzer)
 endif()
 if(YOSEGI_UBSAN)
-    add_compile_options(-fsanitize=undefined -fno-sanitize-recover=undefined -fno-sanitize=vptr,function)
+    # What is left out is said in the list, with the reason. UBSAN_OPTIONS=halt_on_error=1 stops at the first find.
+    add_compile_options(-fsanitize=undefined -fno-sanitize=vptr,function "-fsanitize-ignorelist=${CMAKE_SOURCE_DIR}/tests/ubsan-ignore.txt")
 endif()
 
 # Uses a local JUCE checkout when JUCE_DIR is set, otherwise fetches the pinned release.
