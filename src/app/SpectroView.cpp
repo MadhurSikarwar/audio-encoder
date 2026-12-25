@@ -26,7 +26,7 @@ SpectroView::SpectroView (Session& x) : s (x), frames (this, [this] { tick(); })
     tool.setTooltip ("Box selects a rectangle. Brush paints over a squeak, a cough or a single note."); tool.onPick = [this, set] (int i) { set ([i] (SpectroSettings& q) { q.brush = i == 1; }); s.setRegion ({}); }; size.setTitle ("Brush size"); size.setTooltip ("Brush size. Alt+scroll on the spectrogram changes it."); size.setRange (4, 80, 0, "px"); size.onValue = [set] (double v) { set ([v] (SpectroSettings& q) { q.size = v; }); };
     s.add (this); refreshControls();
 }
-SpectroView::~SpectroView() { s.remove (this); ++generation; pool.removeAllJobs (true, 10000); }
+SpectroView::~SpectroView() { s.remove (this); ++generation; pool.removeAllJobs (true, 10000); if (bounced.key.isNotEmpty()) bounced.file.deleteFile(); }
 void SpectroView::refreshControls()
 {
     const auto& q = s.spectro; const double sr = s.project().sampleRate; juce::StringArray f, h; for (int n = 256; n <= 16384; n *= 2) f.add (String (n) + " (" + num (n / sr * 1000, n < 1024 ? 1 : 0) + " ms)"); for (int n = 1; n <= 16; n *= 2) h.add (String (q.fft / n) + " (" + String (juce::roundToInt ((1 - 1.0 / n) * 100)) + "% overlap)"); fft.setItems (f); hop.setItems (h); fft.show ((int) std::log2 (q.fft / 256)); hop.show ((int) std::log2 (q.overlap)); mode.show (q.mode); tool.show (q.brush ? 1 : 0); size.setValue (q.size); size.setVisible (q.brush); tool.setEnabled (q.mode != SpectroSettings::live); scale.show (q.log ? 0 : 1); window.show ((int) q.window); channel.show (q.channel);
