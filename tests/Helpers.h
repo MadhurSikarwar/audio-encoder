@@ -8,7 +8,11 @@ namespace yosegi::test
 constexpr int SR = 48000;
 using Fn = std::function<float (int64 i, int channel)>;
 
-inline juce::File tempDir() { static const auto d = [] { auto f = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("yosegi-tests-" + String (juce::Time::getHighResolutionTicks())); f.createDirectory(); std::atexit ([] { tempDir().deleteRecursively(); }); return f; }(); return d; }
+/** A folder for this run, which goes when the program ends. */
+inline juce::File tempDir()
+{
+    static const struct Dir { juce::File f = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("yosegi-tests-" + String (juce::Time::getHighResolutionTicks())); Dir() { f.createDirectory(); } ~Dir() { f.deleteRecursively(); } } d; return d.f;
+}
 inline Source makeSource (int64 frames, int channels, const Fn& f)
 {
     static int n = 0; const auto file = tempDir().getChildFile ("src" + String (n++) + ".f32"); PcmWriter w (file); std::vector<float> x; x.reserve ((size_t) (frames * channels));
