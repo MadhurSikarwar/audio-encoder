@@ -116,3 +116,16 @@ TEST ("a join is never louder than the sounds that meet there")
     for (int gap : { 1, 20, 47, 48, 60 }) louder ("small gap", [gap] (Project& p, const String& id) { closeSelection (p, { SR, SR * 2, { id }, {} }); p.edit (id)->clips[1].start += gap; });
     louder ("start of a recording", [] (Project& p, const String& id) { auto* t = p.edit (id); t->clips[0].length = SR; auto c = twinOf (t->clips[0]); c.start = SR; t->clips.push_back (c); });
 }
+TEST ("a group is cut and copied as one, and its halves part")
+{
+    const auto s = makeSource (SR * 8, 1, noise (0.2, 4)); Project p; const auto a = p.add (trackOf (s)).id, b = p.add (trackOf (s)).id; const auto x = p.track (a)->clips[0].id, y = p.track (b)->clips[0].id; p.editClip (y).second->start = SR; groupClips (p, { x, y }, true); CHECK (withMates (p, { y }) == (std::vector<String> { y, x }));
+    std::vector<String> right; for (auto& id : { x, y }) { auto [t, c] = p.editClip (id); auto r = *splitClip (*c, SR * 3); right.push_back (r.id); t->clips.push_back (r); } CHECK (withMates (p, { x }) == (std::vector<String> { x, y })); CHECK (withMates (p, { right[1] }) == (std::vector<String> { right[1], right[0] }));
+    const auto made = paste (p, copyClips (p, { x, y }), SR * 20, {}, false); CHECK (made.size() == 2 && withMates (p, { made[0] }).size() == 2 && withMates (p, { x }).size() == 2); const auto back = projectFrom (juce::JSON::parse (juce::JSON::toString (toVar (p)))); CHECK (withMates (back, { y }).size() == 2); groupClips (p, { y }, false); CHECK (withMates (p, { x }).size() == 1);
+}
+TEST ("a locked clip outlasts every change, and the rest goes through")
+{
+    const auto s = makeSource (SR * 8, 1, noise (0.2, 4)); Project p; const auto a = p.add (trackOf (s)).id, b = p.add (trackOf (s)).id; const auto x = p.track (a)->clips[0].id, y = p.track (b)->clips[0].id; p.editClip (x).second->locked = true; const auto whole = [&] (const Project& q) { const auto& v = q.track (a)->clips; int n = 0; for (auto& c : v) n += c.locked; return n == 1 && std::any_of (v.begin(), v.end(), [&] (auto& c) { return c.id == x && c.start == 0 && c.offset == 0 && c.length == SR * 8; }); };
+    auto q = p; clearSelection (q, { SR, SR * 2, { a, b }, {} }); CHECK (keepLocked (p, q) && whole (q) && q.track (a)->clips.size() == 1 && q.track (b)->clips.size() == 2); q = p; cutTime (q, SR, SR * 3); CHECK (keepLocked (p, q) && whole (q) && q.track (b)->clips.size() == 2); q = p; removeClips (q, { x, y }); CHECK (keepLocked (p, q) && whole (q) && q.track (b)->clips.empty());
+    q = p; { auto c = *q.clip (x).second; removeClips (q, { x }); c.start = SR; q.edit (b)->clips.push_back (c); } CHECK (keepLocked (p, q) && whole (q) && q.track (b)->clips.size() == 1); q = p; q.editClip (x).second->gainDb = -6; CHECK (! keepLocked (p, q) && q.clip (x).second->gainDb == -6); q = p; { auto* c = q.editClip (x).second; c->locked = false; c->start = SR; } CHECK (! keepLocked (p, q) && q.clip (x).second->start == SR);
+    q = p; const auto made = paste (q, copyClips (q, { x }), SR * 20, a, false); CHECK (! keepLocked (p, q) && q.track (a)->clips.size() == 2); CHECK (projectFrom (juce::JSON::parse (juce::JSON::toString (toVar (p)))).clip (x).second->locked);
+}

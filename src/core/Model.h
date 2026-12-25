@@ -98,6 +98,8 @@ struct Clip
     int take = 0;
     Source source; // rendered with speed, pitch, reverse and spectral edits
     Source dry;    // same timing without spectral edits, for A/B
+    String group;        // clips with the same one are chosen, moved, trimmed and cut together
+    bool locked = false; // stays where it is, and cannot be cut or deleted
     int64 end() const { return start + length; }
 };
 

@@ -65,8 +65,17 @@ Copied copySelection (const Project&, const Selection&);
 Copied copyClips (const Project&, const std::vector<String>& clipIds);
 /** Puts copied pieces down and replaces what was there, or pushes it to the right. Pieces from one track go onto `onto` when it can hold them, the others back to their own tracks. */
 std::vector<String> paste (Project&, const Copied&, int64 at, const String& onto, bool makeRoom);
-/** The same clip under a new name, for copies. */
+/** The same clip under a new name, for pieces of it and for copies. */
 Clip twinOf (const Clip&);
+/** Lets copies form groups of their own instead of joining those of the originals, and unlocks them. */
+void freeCopies (const std::vector<Clip*>&);
+
+/** These clips, followed by the ones grouped with them. */
+std::vector<String> withMates (const Project&, const std::vector<String>& clipIds);
+/** Ties clips together, or lets the groups they are in go. */
+void groupClips (Project&, const std::vector<String>& clipIds, bool together);
+/** Puts locked clips back as they were, wherever a change moved, cut or removed them. Returns whether it had to. */
+bool keepLocked (const Project& before, Project& after);
 
 /** Removes clips and leaves their places empty. */
 void removeClips (Project&, const std::vector<String>& clipIds);

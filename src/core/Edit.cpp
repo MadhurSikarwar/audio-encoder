@@ -11,7 +11,8 @@ Clip twinOf (const Clip& c) { Clip n = c; n.id = newId(); n.effects = cloneEffec
 std::optional<Clip> splitClip (Clip& c, int64 at)
 {
     const int64 d = at - c.start; if (d <= 0 || d >= c.length) return {};
-    Clip r = twinOf (c); r.start += d; r.offset += d; r.length -= d; r.fadeIn = 0; r.fadeOut = std::min (r.fadeOut, r.length);
+    // Clips of one group that are cut at the same place make one group of what lies before it, and one of what lies after.
+    Clip r = twinOf (c); if (c.group.isNotEmpty()) r.group = String::toHexString ((c.group + ":" + String (at)).hashCode64()); r.start += d; r.offset += d; r.length -= d; r.fadeIn = 0; r.fadeOut = std::min (r.fadeOut, r.length);
     c.length = d; c.fadeOut = 0; c.fadeIn = std::min (c.fadeIn, d); return r;
 }
 
@@ -253,7 +254,24 @@ std::vector<String> paste (Project& p, const Copied& what, int64 at, const Strin
     auto fits = [&] (const String& id, const Clip& c) { const auto* t = p.track (id); return t != nullptr && t->kind == (c.midi ? Track::Kind::instrument : Track::Kind::audio); }; auto goal = [&] (const Copied::Piece& q) { return one && fits (onto, q.clip) ? onto : fits (q.track, q.clip) ? q.track : String(); };
     std::set<String> on; for (auto& q : what.pieces) if (const auto g = goal (q); g.isNotEmpty()) on.insert (g);
     for (auto& id : on) { if (makeRoom) { auto* t = p.edit (id); splitAll (*t, at); for (auto& c : t->clips) if (c.start >= at) c.start += what.length; } else clearSelection (p, { at, at + what.length, { id }, {} }); }
-    for (auto& q : what.pieces) if (const auto g = goal (q); g.isNotEmpty()) { auto n = twinOf (q.clip); n.start += at; made.push_back (n.id); p.edit (g)->clips.push_back (n); } return made;
+    for (auto& q : what.pieces) if (const auto g = goal (q); g.isNotEmpty()) { auto n = twinOf (q.clip); n.start += at; made.push_back (n.id); p.edit (g)->clips.push_back (n); }
+    std::vector<Clip*> copies; for (auto& id : made) copies.push_back (p.editClip (id).second); freeCopies (copies); return made;
+}
+
+void freeCopies (const std::vector<Clip*>& v) { std::map<String, String> own; for (auto* c : v) { c->locked = false; if (c->group.isEmpty()) continue; auto& g = own[c->group]; if (g.isEmpty()) g = newId(); c->group = g; } }
+std::vector<String> withMates (const Project& p, const std::vector<String>& ids)
+{
+    std::set<String> groups, have (ids.begin(), ids.end()); for (auto& id : ids) if (const auto* c = p.clip (id).second; c && c->group.isNotEmpty()) groups.insert (c->group); auto r = ids; if (groups.empty()) return r;
+    for (auto& t : p.tracks) for (auto& c : t->clips) if (c.group.isNotEmpty() && groups.contains (c.group) && have.insert (c.id).second) r.push_back (c.id); return r;
+}
+void groupClips (Project& p, const std::vector<String>& ids, bool together) { const auto name = together ? newId() : String(); for (auto& id : withMates (p, ids)) if (auto* c = p.editClip (id).second) c->group = name; }
+bool keepLocked (const Project& was, Project& now)
+{
+    struct Held { String track; const Clip* clip; }; std::map<String, Held> held; for (auto& t : was.tracks) for (auto& c : t->clips) if (c.locked) held[c.id] = { t->id, &c }; if (held.empty()) return false;
+    // A piece of a locked clip is locked as well, which tells it from a copy.
+    std::set<String> astray; for (auto& t : now.tracks) for (auto& c : t->clips) { const auto h = held.find (c.id); if (h == held.end()) { if (c.locked) astray.insert (c.id); continue; } const auto& o = *h->second.clip; if (! c.locked || (t->id == h->second.track && c.start == o.start && c.offset == o.offset && c.length == o.length && c.speed == o.speed && c.reversed == o.reversed)) held.erase (h); else astray.insert (c.id); }
+    std::erase_if (held, [&] (auto& h) { return now.track (h.second.track) == nullptr; }); if (held.empty() && astray.empty()) return false;
+    removeClips (now, { astray.begin(), astray.end() }); for (auto& [id, h] : held) now.edit (h.track)->clips.push_back (*h.clip); return true;
 }
 
 void removeAndClose (Project& p, const std::vector<String>& ids)

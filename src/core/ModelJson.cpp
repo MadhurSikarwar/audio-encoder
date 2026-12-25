@@ -64,6 +64,8 @@ var toVar (const Clip& c)
     if (! c.effects.empty()) o ("effects", toVar (c.effects));
     if (! c.level.empty()) o ("level", list (c.level, [] (auto& q) -> var { return juce::Array<var> { q.frame, q.value }; }));
     if (c.midi) o ("midi", true) ("notes", list (c.notes, [] (auto& n) -> var { return juce::Array<var> { n.start, n.length, n.pitch, n.velocity }; })) ("controls", list (c.controls, [] (auto& k) -> var { return juce::Array<var> { k.frame, (int) k.status, (int) k.a, (int) k.b }; }));
+    if (c.group.isNotEmpty()) o ("group", c.group);
+    if (c.locked) o ("locked", true);
     if (! c.takes.empty()) o ("takes", list (c.takes, [] (auto& t) -> var { return Obj() ("mediaId", t.mediaId) ("name", t.name) ("shift", t.shift) ("edits", toVar (t.edits)); })) ("take", c.take);
     return o;
 }
@@ -80,7 +82,7 @@ Clip clip (const var& v)
         if (auto* a = v["notes"].getArray()) for (auto& n : *a) if (n.size() == 4) c.notes.push_back ({ (int64) n[0], std::max<int64> (1, (int64) n[1]), juce::jlimit (0, 127, (int) n[2]), juce::jlimit (1, 127, (int) n[3]) });
         if (auto* a = v["controls"].getArray()) for (auto& k : *a) if (k.size() == 4) c.controls.push_back ({ (int64) k[0], (juce::uint8) (int) k[1], (juce::uint8) ((int) k[2] & 127), (juce::uint8) ((int) k[3] & 127) });
     }
-    c.edits = editsFrom (v["edits"]); if (auto* a = v["takes"].getArray(); a && a->size() > 1) { for (auto& t : *a) c.takes.push_back ({ t["mediaId"].toString(), t["name"].toString(), (int64) t["shift"], editsFrom (t["edits"]) }); c.take = juce::jlimit (0, (int) c.takes.size() - 1, (int) num (v, "take", 0)); }
+    c.group = v["group"].toString(); c.locked = (bool) v["locked"]; c.edits = editsFrom (v["edits"]); if (auto* a = v["takes"].getArray(); a && a->size() > 1) { for (auto& t : *a) c.takes.push_back ({ t["mediaId"].toString(), t["name"].toString(), (int64) t["shift"], editsFrom (t["edits"]) }); c.take = juce::jlimit (0, (int) c.takes.size() - 1, (int) num (v, "take", 0)); }
     return c;
 }
 
