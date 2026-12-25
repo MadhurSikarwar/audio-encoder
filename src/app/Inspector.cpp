@@ -197,15 +197,17 @@ Inspector::Inspector (Session& x) : s (x), frames (this, [this] { if (auto* p = 
 }
 Inspector::~Inspector() { s.remove (this); s.onShowEffects = nullptr; s.onShowClip = nullptr; view.setViewedComponent (nullptr, false); }
 void Inspector::showTab (int i) { tab = i; rebuild(); }
+/** Shows which tab is open, and which can be opened for what is chosen now. */
+void Inspector::markTabs (int open) { const auto* t = s.selectedTrack(); for (int i = 0; i < 3; ++i) { tabs[i]->on (i == open); tabs[i]->setEnabled (i == 0 || (i == 1 && t && t->kind != Track::Kind::master) || (i == 2 && s.selectedClip())); } }
 void Inspector::sessionChanged (int what)
 {
-    if (! (what & (projectChange | selectionChange))) return; const auto* t = s.selectedTrack(); const bool clip = s.selectedClip() != nullptr; const int at = tab == 2 && ! clip ? 0 : tab == 1 && (! t || t->kind == Track::Kind::master) ? 0 : tab; const auto want = String (at) + ":" + (at == 2 ? s.clips.front() : at == 0 ? s.effectOwner() : s.track);
+    if (! (what & (projectChange | selectionChange))) return; const auto* t = s.selectedTrack(); const bool clip = s.selectedClip() != nullptr; const int at = tab == 2 && ! clip ? 0 : tab == 1 && (! t || t->kind == Track::Kind::master) ? 0 : tab; const auto want = String (at) + ":" + (at == 2 ? s.clips.front() : at == 0 ? s.effectOwner() : s.track); markTabs (at);
     auto* c = dynamic_cast<ClipPage*> (page.get()); if (want != shown || (c && c->stale())) { juce::MessageManager::callAsync ([w = SafePointer<Inspector> (this)] { if (w) w->rebuild(); }); return; } if (page) page->refresh(); if (const auto* fx = s.project().effectsOf (s.effectOwner())) { const bool all = ! fx->empty() && std::all_of (fx->begin(), fx->end(), [] (auto& e) { return e.bypass; }); bypass.setButtonText (all ? "Turn all on" : "Bypass all"); bypass.setEnabled (! fx->empty()); } { const auto* chosen = s.selectedClip(); const bool two = at == 0 && chosen && ! chosen->midi; if (scope.isVisible() != two) { scope.setVisible (two); resized(); } scope.show (s.scopedClip() ? 1 : 0); } repaint();
 }
 void Inspector::rebuild()
 {
     const auto* t = s.selectedTrack(); if (! t) return; const bool clip = s.selectedClip() != nullptr, master = t->kind == Track::Kind::master; const int at = (tab == 2 && ! clip) || (tab == 1 && master) ? 0 : tab; shown = String (at) + ":" + (at == 2 ? s.clips.front() : at == 0 ? s.effectOwner() : s.track); view.setViewedComponent (nullptr, false); page.reset();
-    if (at == 0) page = std::make_unique<FxPage> (s, *this, s.effectOwner()); else if (at == 1) page = std::make_unique<TrackPage> (s, s.track); else page = std::make_unique<ClipPage> (s, s.clips.front()); view.setViewedComponent (page.get(), false); for (int i = 0; i < 3; ++i) { tabs[i]->on (i == at); tabs[i]->setEnabled (i == 0 || (i == 1 && ! master) || (i == 2 && clip)); } for (auto* b : { &bypass, &presets, &add }) b->setVisible (at == 0); resized(); sessionChanged (projectChange);
+    if (at == 0) page = std::make_unique<FxPage> (s, *this, s.effectOwner()); else if (at == 1) page = std::make_unique<TrackPage> (s, s.track); else page = std::make_unique<ClipPage> (s, s.clips.front()); view.setViewedComponent (page.get(), false); markTabs (at); for (auto* b : { &bypass, &presets, &add }) b->setVisible (at == 0); resized(); sessionChanged (projectChange);
 }
 void Inspector::layoutPage() { if (! page) return; const int h = page->idealHeight(), w = view.getWidth() - (h > view.getHeight() ? 10 : 0); if (page->getWidth() == w && page->getHeight() == h) page->resized(); else page->setSize (w, h); }
 void Inspector::resized()

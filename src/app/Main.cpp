@@ -11,16 +11,17 @@ namespace yosegi
 class MainWindow : public juce::DocumentWindow
 {
 public:
-    explicit MainWindow (Session& s) : DocumentWindow ("Yosegi", ui::col::edge, allButtons), shell (new Shell (s))
+    explicit MainWindow (Session& s) : DocumentWindow ("Yosegi", ui::col::edge, allButtons), shell (new Shell (s)), session (s)
     {
         setUsingNativeTitleBar (true); setIcon (juce::ImageCache::getFromMemory (BinaryData::icon_png, BinaryData::icon_pngSize)); shell->onTitle = [this] (const String& t) { setName (t + " - Yosegi"); }; setContentOwned (shell, false); setResizable (true, false); setResizeLimits (1060, 640, 10000, 10000); const auto& displays = juce::Desktop::getInstance().getDisplays(); auto room = [&] (juce::Rectangle<int> r) { auto* d = displays.getDisplayForRect (r); return d != nullptr ? d->userBounds.toNearestInt() : juce::Rectangle<int> (1540, 940); }; const auto area = room ({}); centreWithSize (std::min (1540, area.getWidth() * 92 / 100), std::min (940, area.getHeight() * 88 / 100));
         const auto saved = place().loadFileAsString(); const auto was = juce::Rectangle<int>::fromString (saved.trimCharactersAtStart ("fs ")), screen = room (was); const bool fits = ! was.isEmpty() && was.getWidth() <= screen.getWidth() && was.getHeight() <= screen.getHeight(); if (! fits || ! restoreWindowStateFromString (saved)) setFullScreen (true); setVisible (true); shell->onTitle (s.project().name); shell->grabKeyboardFocus(); darken();
     }
     ~MainWindow() override { place().replaceWithText (getWindowStateAsString()); }
-    void closeButtonPressed() override { shell->whenSafe ([] { juce::JUCEApplication::quit(); }); }
+    void closeButtonPressed() override { shell->whenSafe ([this] { session.clearAutosave(); juce::JUCEApplication::quit(); }); }
     Shell* shell;
 
 private:
+    Session& session;
     /** Makes the Windows title bar match the app. */
     void darken()
     {

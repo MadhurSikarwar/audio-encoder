@@ -36,7 +36,9 @@ double pitchFactor (const Clip&);
 struct Slicing
 {
     enum Mode { silence, strokes } mode = silence; double threshold = -45, gap = 0.25, before = 0.02, after = 0.12, sensitivity = 50, shortest = 0.06; bool close = false, picked = false; /* picked: the threshold was chosen by hand */
-    struct Part { String clip; Source source; int64 offset = 0, length = 0; double gain = 0; std::shared_ptr<const SoundMap> map; std::vector<Stretch> kept; std::vector<int64> cuts; }; std::vector<Part> parts;
+    /** A clip, or the selected part of one. `offset` counts frames of its source, `kept` and `cuts` count from there. */
+    struct Part { String clip; Source source; int64 offset = 0, length = 0; double gain = 0; std::shared_ptr<const SoundMap> map; std::vector<Stretch> kept; std::vector<int64> cuts; Jobs::Ptr job; }; std::vector<Part> parts;
+    std::map<String, Stretch> only; std::optional<Range> range; std::set<String> tracks; // the sound that was selected, in frames of each source and as it was on the timeline
     bool ready() const { return ! parts.empty() && std::all_of (parts.begin(), parts.end(), [] (auto& p) { return p.map != nullptr; }); }
     const Part* of (const String& clip) const { for (auto& p : parts) if (p.clip == clip) return &p; return nullptr; }
     int pieces() const { size_t n = 0; for (auto& p : parts) n += mode == silence ? p.kept.size() : p.cuts.size() + 1; return (int) n; } int64 removed() const { int64 n = 0; for (auto& p : parts) { n += p.length; for (auto& k : p.kept) n -= k.second - k.first; } return n; }
@@ -56,6 +58,8 @@ public:
     const Project& project() const { return *current; } /** Bars and beats of the project. */ const TempoMap& tempo() const { return bars; } ProjectPtr snapshot() const { return current; }
     juce::File file; std::vector<String> clips; String track = "master"; std::optional<Range> range; std::set<String> rangeTracks; /* empty when the selection was made on the ruler and means every track */ std::optional<Region> region; View view; SpectroSettings spectro; bool splitTool = false, snap = true, follow = true; double tall = 0; /* dB by which waveforms are drawn taller; the sound stays as it is */ void setTall (double db) { tall = juce::jlimit (0.0, 36.0, db); notify (viewChange); } std::map<String, String> lanes; /* the automation shown on each track, named as in Automation.h */ std::vector<Notice> notices; int viewWidth = 1000; juce::Time savedAt;
     std::function<void (const String& name, const String& arg)> openDialog;
+    /** Runs something that replaces the open project, once unsaved work has been saved or given up. The window asks; without one it runs at once. */
+    std::function<void (std::function<void()>)> whenSafe; void safely (std::function<void()> f) { if (whenSafe) whenSafe (std::move (f)); else f(); }
 
     /** Applies an undoable change. Edits with the same key become one step while a drag lasts, or within a second. */
     void edit (const std::function<void (Project&)>&, const String& key = {});
@@ -113,11 +117,11 @@ public:
 
     /* ---------- view ---------- */
     void fit(); void zoom (double factor, double anchorPx = -1); void zoomToRange(); std::shared_ptr<const Peaks> peaks (const Source&);
-    static juce::File recordings();
+    static juce::File recordings(); // a folder in Music, or YOSEGI_RECORDINGS
 
 private:
-    juce::ListenerList<Listener> listeners; ProjectPtr current, saved, autosaved; std::vector<ProjectPtr> past, future; String lastKey; juce::uint32 lastEdit = 0; bool referenceOn = false; TempoMap bars; int noticeId = 0; int64 lastWrite = -1; String writing; bool wasPlaying = false; std::vector<juce::int64> taps; int ticks = 0;
-    std::map<String, Recipe> wanted; std::map<String, std::shared_ptr<const Peaks>> peakCache; std::set<String> peakPending; Copied clipboard;
-    void timerCallback() override; void followSlicing(); Slicing lastSlicing; void publish (int extra = 0); void replace (Project, const juce::File&, bool asUnsaved); void restore (Project, const juce::File& path, bool asUnsaved); void relink (const std::map<String, juce::File>&, bool lookAround); Project withPluginState() const; void finishRecording(); std::optional<Range> punchRange, loopRange; void remember (const juce::File&); juce::File autosaveFile (const String& id) const; static juce::File presetFile (const char* kind);
+    juce::ListenerList<Listener> listeners; ProjectPtr current, saved, autosaved; std::vector<ProjectPtr> past, future; String lastKey; juce::uint32 lastEdit = 0; bool referenceOn = false; TempoMap bars; int noticeId = 0; int64 lastWrite = -1; String writing; bool wasPlaying = false, autosaveFails = false, toldLost = false; std::vector<juce::int64> taps; int ticks = 0;
+    std::map<String, Recipe> wanted; std::map<String, std::shared_ptr<const Peaks>> peakCache; std::set<String> peakPending, chosen; /* the same as `clips`, to look one up quickly */ Copied clipboard;
+    void timerCallback() override; void followSlicing(); void endSlicing(); Slicing lastSlicing; void publish (int extra = 0); void replace (Project, const juce::File&, bool asUnsaved); void restore (Project, const juce::File& path, bool asUnsaved); void relink (const std::map<String, juce::File>&, bool lookAround); Project withPluginState() const; void finishRecording(); std::optional<Range> punchRange, loopRange; void remember (const juce::File&); juce::File autosaveFile (const String& id) const; static juce::File presetFile (const char* kind);
 };
 } // namespace yosegi

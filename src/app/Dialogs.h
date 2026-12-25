@@ -8,7 +8,7 @@ namespace yosegi
 class DialogBody : public juce::Component
 {
 public:
-    String title; int wantWidth = 460, wantHeight = 200; std::function<void()> close; /** Buttons at the bottom right, last one first. */ juce::OwnedArray<ui::Button> footer; virtual bool canClose() const { return true; } /** Does the dialog's work without asking for a file name. Used by the window tests. */ virtual void runTo (const juce::File&) {}
+    String title; int wantWidth = 460, wantHeight = 200; std::function<void()> close; /** Buttons at the bottom right, last one first. */ juce::OwnedArray<ui::Button> footer; virtual bool canClose() const { return true; } /** Does the dialog's work without asking for a file name. Used by the window tests. */ virtual void runTo (const juce::File&) {} /** The same for several files that go into one folder. */ virtual void runInto (const juce::File&) {}
 
 protected:
     ui::Button* button (const String& label, std::function<void()> run, ui::Button::Style = ui::Button::Style::normal);
