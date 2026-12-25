@@ -20,6 +20,7 @@ It handles songs, vocals, drums, podcasts and instrument covers alike, and every
 - **Automate** any setting, by drawing a curve or by moving a control while the song plays.
 - **Master** with loudness, true-peak, spectrum and stereo metering, next to a reference song played at the same loudness.
 - **Export** WAV, FLAC, MP3, AAC, Opus or MIDI, or a video with a still picture, at a loudness you choose, with tags and artwork.
+- **Convert** files and whole folders without opening a project (**File, Convert files**). Each file can be paused, cancelled and tried again, and shows its measured loudness, true peak, bitrate and length. Tags and artwork come along unless you change or remove them, sound that is already in the right format is copied instead of compressed again, and a size limit works out the bitrate. Surround sound stays surround, except in MP3 files or when you set a loudness. M4A files hold only common tags, and WAV files only a few and no artwork.
 
 Projects are saved as `.yosegi` files. Your recordings are never changed, a recovery copy is written every few seconds while you work, and the version before your last save is kept beside the project as `.yosegi.bak`.
 

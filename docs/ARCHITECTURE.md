@@ -40,7 +40,10 @@ Each imported file is decoded once to the project's rate and cached by its conte
 
 - **Time stretching** splits the sound into sustained and percussive layers. Attacks are copied unchanged to their new time, and the sustained layer runs through a phase-locked vocoder between them.
 - **Spectral editing** adds only the difference inside the chosen region, so audio outside its time range stays bit-identical. A painted edit keeps the path of the brush, and weighs every frequency by its distance from it. A repair listens to about a tenth of a second before and after the spot, separately for each frequency, and only ever makes things quieter.
-- **Export** converts from floating point once: sample rate, then dither, then the encoder. A loudness target is reached by measuring, limiting and measuring again. A mono export is folded to one channel before that, because one channel measures 3 LU less than the same sound on two. The figures shown at the end are read back from the finished file.
+- **Export** converts from floating point once: sample rate, then dither, then the encoder. A loudness target is reached by measuring, limiting and measuring again. A mono export is folded to one channel before that, because one channel measures 3 LU less than the same sound on two. The figures shown at the end are read back from the finished file. Exports and conversions are written under another name, read back, and moved to their place by `putInPlace`, which replaces a file only if you agreed to that before it started.
+- **Converting** (`Convert.cpp`) works on files alone. Each one is decoded at its own rate into a temporary file, so the rate changes at most once and the cache does not fill up. Sound is copied when codec, rate, depth and channels already fit and no loudness is set. Compressed sound may take up to 15 % more than the chosen bitrate for that, since a second round of compression would cost more than it saves. Lossless sound that fits its new format is not dithered, so it stays the same to the last bit. More than two channels go straight from FFmpeg to the encoder, because everything else here works on stereo. MP3 and a loudness target fold them, and the file then says so. For a size limit the bitrate is worked out from length, tags and cover, and lowered until the finished file really fits.
+- **Tags** are read by `probe` under one spelling. What describes the old file rather than the music, such as its encoder, is left behind, and so are ReplayGain values when the loudness changes. Copies and encodes write tags and artwork through the same function, `pack`.
+- **The queue** (`Batch.h`) belongs to the session, so it goes on while its dialog is closed. Three files run at a time. A paused one makes room for another, and waits for a place when it is to go on. A new file is written under a temporary name and gets its own at the end, in a way that fails if that name has been taken in the meantime. Which files may be replaced, and with which settings, is settled when the question appears (`Existing::look`). One that turns up later is asked about again. The name of a source in the list is never used.
 - **Joins** (`cutLips` in `Edit.cpp`): where two clips meet, one takes over from the other within a millisecond, with gains that add up to one. A join is therefore never louder than what it joins.
 - **Finding silence and strokes** reads a recording piece by piece, so an hour takes megabytes rather than gigabytes. A stroke is a moment when all pitches together get at least 2 dB louder, which hiss does not do. Its exact beginning is where the next three milliseconds outweigh the last three by the most.
 - **Locked clips** are put back by `Session::edit` after every change that moved, cut or removed them, so no command has to know about them. **Groups** are clips that share a name. A cut gives the right halves a new name made from the old one and the place of the cut, so clips cut together stay together.
@@ -48,6 +51,10 @@ Each imported file is decoded once to the project's rate and cached by its conte
 ## Saving
 
 Projects and recovery copies are written to a new file, flushed to the disk, and only then put in the place of the old one. The version before the last save stays beside the project as `.yosegi.bak`. A recovery copy that fails is reported and tried again every five seconds. Everything that replaces the open project goes through `Session::safely`, which asks about unsaved work first.
+
+## Programs it starts
+
+FFmpeg and Python run through `Process` in `System.cpp`, which reads their output as it comes, so progress and a cancel show at once. Pausing a job suspends the program itself. Every step of a job takes a `Job`, and `Job::check` is where a paused job waits and a cancelled one ends.
 
 ## Recording
 
@@ -60,4 +67,4 @@ A take starts at the timeline frame that was leaving the engine, minus the sound
 | Message | Interface, and all changes to the project |
 | Audio | `Audio::render`, called by the sound card |
 | Read-ahead | Keeps upcoming audio in memory |
-| Jobs | Import, rendering, analysis and export. Separation has its own lane, one at a time, and so does alignment, which holds whole recordings in memory |
+| Jobs | Import, rendering, analysis and export. Files to convert have a lane of their own, so paused ones hold up nothing else. Separation has its own lane, one at a time, and so does alignment, which holds whole recordings in memory |
