@@ -1,4 +1,5 @@
 #include "Session.h"
+#include "core/System.h"
 
 namespace yosegi
 {
@@ -141,15 +142,21 @@ void Session::discard (const Autosaved& a) { a.file.deleteFile(); }
 /* ---------- lists and presets ---------- */
 static File recentFile() { return Folders::home().getChildFile ("recent.txt"); }
 juce::StringArray Session::recent() const { juce::StringArray a; a.addLines (recentFile().loadFileAsString()); for (int i = a.size(); --i >= 0;) if (! File::isAbsolutePath (a[i]) || ! File (a[i]).existsAsFile()) a.remove (i); return a; }
-void Session::remember (const File& f) { auto a = recent(); a.removeString (f.getFullPathName(), true); a.insert (0, f.getFullPathName()); a.removeRange (10, 100); recentFile().replaceWithText (a.joinIntoString ("\n")); }
+void Session::remember (const File& f) { auto a = recent(); a.removeString (f.getFullPathName(), true); a.insert (0, f.getFullPathName()); a.removeRange (10, 100); writeSafely (recentFile(), a.joinIntoString ("\n"), {}, 1); }
 File Session::presetFile (const char* kind) { return Folders::home().getChildFile (String ("presets-") + kind + ".json"); }
 static std::vector<std::pair<String, var>> readPresets (const File& f) { std::vector<std::pair<String, var>> r; const auto v = juce::JSON::parse (f.loadFileAsString()); if (auto* o = v.getDynamicObject()) for (auto& p : o->getProperties()) r.emplace_back (p.name.toString(), p.value); return r; }
-static void writePreset (const File& f, const String& name, const var& value) { auto v = juce::JSON::parse (f.loadFileAsString()); if (! v.isObject()) v = var (new juce::DynamicObject()); if (value.isVoid()) v.getDynamicObject()->removeProperty (name); else v.getDynamicObject()->setProperty (name, value); f.replaceWithText (juce::JSON::toString (v)); }
+/** Changes one preset and keeps the others. A file that cannot be read is put aside, since there may be something in it that somebody wants back. Returns what went wrong. */
+static String writePreset (const File& f, const String& name, const var& value)
+{
+    var v; if (f.existsAsFile()) try { v = readJson (f, 1 << 28); } catch (const std::exception&) {} if (! v.isObject()) { if (f.existsAsFile() && f.getSize() > 0 && moveToFree (f, f.getParentDirectory(), f.getFileNameWithoutExtension() + " (damaged)", f.getFileExtension()) == File()) return "The file with the presets is damaged and cannot be put aside: " + f.getFullPathName(); v = var (new juce::DynamicObject()); }
+    if (value.isVoid()) v.getDynamicObject()->removeProperty (name); else v.getDynamicObject()->setProperty (name, value); const auto w = writeSafely (f, juce::JSON::toString (v)); return w.ok ? String() : "The preset could not be saved. " + w.problem;
+}
+void Session::keepPreset (const char* kind, const String& n, const var& v) { if (const auto e = writePreset (presetFile (kind), n, v); e.isNotEmpty()) say (e, true); }
 std::vector<ChainPreset> Session::chainPresets() const { std::vector<ChainPreset> r; for (auto& [n, v] : readPresets (presetFile ("chain"))) r.push_back ({ n, "Mine", effectsFrom (v) }); return r; }
-void Session::saveChainPreset (const String& n, const std::vector<Effect>& fx) { auto copy = fx; for (auto& e : copy) { e.sidechain.clear(); if (e.type == FxType::plugin) e.state = Plugins::stateOf (audio.engine().processor (e.id)); } writePreset (presetFile ("chain"), n, toVar (copy)); }
-void Session::deletePreset (const char* kind, const String& n) { writePreset (presetFile (kind), n, {}); }
+void Session::saveChainPreset (const String& n, const std::vector<Effect>& fx) { auto copy = fx; for (auto& e : copy) { e.sidechain.clear(); if (e.type == FxType::plugin) e.state = Plugins::stateOf (audio.engine().processor (e.id)); } keepPreset ("chain", n, toVar (copy)); }
+void Session::deletePreset (const char* kind, const String& n) { keepPreset (kind, n, {}); }
 std::vector<std::pair<String, ExportSettings>> Session::exportPresets() const { std::vector<std::pair<String, ExportSettings>> r; for (auto& [n, v] : readPresets (presetFile ("export"))) r.emplace_back (n, exportFrom (v)); return r; }
-void Session::saveExportPreset (const String& n, const ExportSettings& s) { auto c = s; c.tags.clear(); c.cover.clear(); writePreset (presetFile ("export"), n, toVar (c)); }
+void Session::saveExportPreset (const String& n, const ExportSettings& s) { auto c = s; c.tags.clear(); c.cover.clear(); keepPreset ("export", n, toVar (c)); }
 
 void Session::collect()
 {

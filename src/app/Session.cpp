@@ -14,7 +14,7 @@ static std::vector<String> trackIds (const Project& p) { std::vector<String> v; 
 static Recipe recipeOf (const Clip& c) { return { c.speed, c.semitones, c.keepPitch, c.reversed, c.edits }; }
 
 static File prefsFile() { return Folders::home().getChildFile ("prefs.json"); }
-void Session::savePrefs() const { auto* o = new juce::DynamicObject(); const var v (o); o->setProperty ("countBars", countBars); o->setProperty ("cacheGB", cacheGB); if (batch.folder != File()) o->setProperty ("convertTo", batch.folder.getFullPathName()); prefsFile().replaceWithText (juce::JSON::toString (v)); }
+void Session::savePrefs() const { auto* o = new juce::DynamicObject(); const var v (o); o->setProperty ("countBars", countBars); o->setProperty ("cacheGB", cacheGB); if (batch.folder != File()) o->setProperty ("convertTo", batch.folder.getFullPathName()); writeSafely (prefsFile(), juce::JSON::toString (v), {}, 1); }
 
 Session::Session() : current (std::make_shared<const Project>()), saved (current) { jobs.onChange = [this] { notify (jobsChange); }; jobs.onError = [this] (const String& e) { say (e, true); }; audio.sync (*current); const auto v = juce::JSON::parse (prefsFile().loadFileAsString()); countBars = juce::jlimit (0, 4, (int) v["countBars"]); if (v["cacheGB"].isInt() || v["cacheGB"].isDouble()) cacheGB = juce::jlimit (0.0, 100000.0, (double) v["cacheGB"]); startTimerHz (20);
     if (const File to (v["convertTo"].toString()); to.isDirectory()) batch.folder = to; batch.settings.sound.sampleRate = batch.settings.sound.bitDepth = batch.settings.sound.channels = 0;

@@ -56,7 +56,7 @@ std::optional<Effect> effect (const var& v)
             each (v["bands"], 200, "bands in an equaliser", [&e] (const var& x) { auto n = makeBand (pick (x["type"], BandType::notch), num (x, "freq", 10, 96000, 1000), num (x, "gain", -36, 36, 0), num (x, "q", 0.05, 60, 1)); n.slope = number (x, "slope", 6, 96, 24); n.on = flag (x, "on", true); n.channel = number (x, "channel", 0, 4, 0); n.move = num (x, "move", -24, 24, 0); n.threshold = num (x, "threshold", -90, 0, -30); e.bands.push_back (n); });
         }
         if (juce::MemoryOutputStream m; v["noise"].isString() && v["noise"].toString().getNumBytesAsUTF8() < 1 << 17 && juce::Base64::convertFromBase64 (m, v["noise"].toString()))
-        { std::vector<float> f (m.getDataSize() / sizeof (float)); std::memcpy (f.data(), m.getData(), f.size() * sizeof (float)); if (std::all_of (f.begin(), f.end(), [] (float x) { return std::isfinite (x) && std::abs (x) < 1000; })) e.noise = std::make_shared<const std::vector<float>> (std::move (f)); }
+        { std::vector<float> f (m.getDataSize() / sizeof (float)); if (! f.empty()) std::memcpy (f.data(), m.getData(), f.size() * sizeof (float)); if (std::all_of (f.begin(), f.end(), [] (float x) { return std::isfinite (x) && std::abs (x) < 1000; })) e.noise = std::make_shared<const std::vector<float>> (std::move (f)); }
         e.pluginName = words (v["pluginName"]); e.plugin = words (v["plugin"], 1 << 16); if (v["state"].isString()) e.state = v["state"].toString(); e.sidechain = words (v["sidechain"]); if (v["impulse"].isObject()) { e.impulse = source (v["impulse"]); e.impulsePath = path (v["impulsePath"]); }
         return e;
     }

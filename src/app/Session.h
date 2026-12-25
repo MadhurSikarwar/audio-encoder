@@ -119,7 +119,7 @@ public:
     void searchFolder (const juce::File&);
     Range exportRange (const ExportScope&, double tail) const; double exportSeconds (const ExportScope&, double tail) const;
     Jobs::Ptr runExport (const ExportScope&, const ExportSettings&, const std::vector<Target>& targets, std::function<void (std::vector<Exported>)> done, std::function<void (const String&)> ended);
-    std::vector<ChainPreset> chainPresets() const; void saveChainPreset (const String& name, const std::vector<Effect>&); void deletePreset (const char* kind, const String& name); std::vector<std::pair<String, ExportSettings>> exportPresets() const; void saveExportPreset (const String& name, const ExportSettings&);
+    std::vector<ChainPreset> chainPresets() const; void saveChainPreset (const String& name, const std::vector<Effect>&); void deletePreset (const char* kind, const String& name); void keepPreset (const char* kind, const String& name, const juce::var&); std::vector<std::pair<String, ExportSettings>> exportPresets() const; void saveExportPreset (const String& name, const ExportSettings&);
 
     /* ---------- view ---------- */
     void fit(); void zoom (double factor, double anchorPx = -1); void zoomToRange(); std::shared_ptr<const Peaks> peaks (const Source&);
