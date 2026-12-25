@@ -55,7 +55,7 @@ The last step makes the installer. `scripts\install.ps1` copies the app to `Apps
 scripts\build.cmd yosegi_tests yosegi_window_tests
 ```
 
-`yosegi_tests` checks the engine: effects against their theory and FFmpeg's meters, timing to the sample, tuning, repairs, every import and export format, and separation. `yosegi_tests 1/4` runs the first of four parts, so that they can run side by side. `yosegi_window_tests` drives the real interface with a simulated sound card, and leaves pictures in `window-output`. Every group of tests starts from the same fresh project and keeps its files in a temporary folder, so `yosegi_window_tests recording,takes` runs just those, and several can run side by side.
+`yosegi_tests` checks the engine: effects against their theory and FFmpeg's meters, timing to the sample, tuning, repairs, every import and export format, and separation. `yosegi_tests 1/4` runs the first of four parts, so that they can run side by side, and `yosegi_tests speed` then runs those that measure time and need the computer to themselves. `yosegi_window_tests` drives the real interface with a simulated sound card, and leaves pictures in `window-output`. Every group of tests starts from the same fresh project and keeps its files in a temporary folder, so `yosegi_window_tests recording,takes` runs just those, and several can run side by side.
 
 ## Where things are
 

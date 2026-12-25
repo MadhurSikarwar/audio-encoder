@@ -46,6 +46,8 @@ jobs:
           $exe = (Resolve-Path 'build\yosegi_tests_artefacts\Release\yosegi_tests.exe').Path; $here = $PWD.Path
           $bad = 1..4 | ForEach-Object -ThrottleLimit 4 -Parallel { Set-Location $using:here; $text = & scripts\ci-run.ps1 -Log "engine-$_.log" $using:exe "$_/4"; $code = $LASTEXITCODE; foreach ($l in $text) { [Console]::Out.WriteLine($l) }; if ($code) { $_ } }
           if ($bad) { exit 1 }
+      - name: Speed, with nothing beside it
+        run: scripts\ci-run.ps1 -Log speed.log build\yosegi_tests_artefacts\Release\yosegi_tests.exe speed
       - name: Window
         run: scripts\ci-run.ps1 -Log window.log build\yosegi_window_tests_artefacts\Release\yosegi_window_tests.exe
       - name: Keep what was seen

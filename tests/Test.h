@@ -31,6 +31,7 @@ inline int runAll (const juce::String& filter)
     for (auto& c : cases())
     {
         if (! filter.containsIgnoreCase ("stress") && juce::String (c.name).startsWith ("stress")) continue; // takes long, so it has to be asked for
+        if (parts > 0 && juce::String (c.name).startsWith ("speed")) continue; // measures time, so nothing may run beside it: "speed" runs these alone
         if (parts > 0 ? at++ % parts != part - 1 : ! juce::String (c.name).containsIgnoreCase (filter)) continue;
         const int before = failures; const auto t = std::chrono::steady_clock::now(); ++run;
         try { c.run(); } catch (const std::exception& e) { ++failures; std::cout << "    threw: " << e.what() << std::endl; }
