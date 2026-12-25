@@ -123,7 +123,7 @@ void Session::relink (const std::map<String, File>& found, bool lookAround)
 }
 
 /* ---------- recovery ---------- */
-File Session::autosaveFile (const String& id) const { const auto d = Folders::home().getChildFile ("autosave"); d.createDirectory(); return recoveryFile (d, id); }
+File Session::autosaveFile (const String& id) const { const auto d = Folders::home().getChildFile ("autosave"); d.createDirectory(); const auto f = recoveryFile (d, id); if (f.isSymbolicLink()) f.deleteFile(); /* only the link goes, and what it points at is not written to */ return f; }
 void Session::dropCopy() { if (const auto f = autosaveFile (current->id); ownCopies.contains (f.getFullPathName())) f.deleteFile(); if (recovered != File()) recovered.deleteFile(); recovered = File(); }
 void Session::clearAutosave() { dropCopy(); autosaved = current; }
 std::vector<Autosaved> Session::autosaves() const

@@ -5,7 +5,7 @@
 #include <chrono>
 #include <iostream>
 
-extern "C" __declspec(dllimport) struct HINSTANCE__* __stdcall GetModuleHandleW (const wchar_t*); // without the rest of windows.h
+extern "C" { __declspec(dllimport) struct HINSTANCE__* __stdcall GetModuleHandleW (const wchar_t*); __declspec(dllimport) int __stdcall CreateHardLinkW (const wchar_t*, const wchar_t*, struct _SECURITY_ATTRIBUTES*); __declspec(dllimport) unsigned char __stdcall CreateSymbolicLinkW (const wchar_t*, const wchar_t*, unsigned long); } // without the rest of windows.h
 
 using namespace yosegi;
 using juce::File; using juce::Point;
@@ -277,6 +277,9 @@ void untrusted()
 
     // An id that points out of the folder for recovery copies.
     const auto victim = work.getChildFile ("victim.json"), other = work.getChildFile ("home/victim.json"); victim.replaceWithText ("mine"); other.replaceWithText ("mine"); for (auto* id : { "..\\..\\victim", "../../victim", "..\\victim" }) { opened (project (good, {}, id)); check ("a project cannot choose where its recovery copy goes", now().id != id && now().id.length() == 16, now().id); gui ([] { session->newProject(); }); } opened (project (good, {}, victim.getFullPathName().dropLastCharacters (5))); gui ([] { session->newProject(); }); check ("other files are still there", victim.loadFileAsString() == "mine" && other.loadFileAsString() == "mine");
+
+    // A recovery copy that is another name for a file somewhere else. Without the right to make links, Windows only lets the second kind be tried.
+    { const auto copies = work.getChildFile ("home/autosave"), mine = work.getChildFile ("mine.txt"); copies.createDirectory(); for (bool hard : { false, true }) { mine.replaceWithText ("mine"); opened (project (good, {}, hard ? "hardlink" : "softlink")); const auto id = now().id, name = copies.getChildFile (id + ".json").getFullPathName(); const bool made = (hard ? CreateHardLinkW (name.toWideCharPointer(), mine.getFullPathName().toWideCharPointer(), nullptr) : CreateSymbolicLinkW (name.toWideCharPointer(), mine.getFullPathName().toWideCharPointer(), 2)) != 0; if (! made) { std::cout << "     no right to make a " << (hard ? "hard" : "symbolic") << " link here" << std::endl; continue; } gui ([] { session->editTrack (session->project().tracks[0]->id, [] (Track& t) { t.name = "changed"; }); }); until ("a recovery copy is written", [&] { return File (name).existsAsFile() && ! File (name).isSymbolicLink() && File (name).loadFileAsString().contains ("changed"); }, 12000); check (String ("a ") + (hard ? "hard" : "symbolic") + " link does not lead the recovery copy elsewhere", mine.loadFileAsString() == "mine"); gui ([] { session->newProject(); }); } calm(); }
 
     // Sounds outside the cache, and recordings on a computer that nobody mentioned.
     { Project p; p.name = "Far"; Media m; m.id = "far"; m.name = "Far"; m.originalPath = "\\\\nobody.invalid\\music\\take.wav"; m.source = { "\\\\nobody.invalid\\music\\take.f32", SR, 2 }; p.media[m.id] = m; auto t = makeTrack ("Far", 0); Clip c; c.id = "c"; c.mediaId = m.id; c.source = c.dry = m.source; c.length = SR; t.clips = { c }; p.add (t); const auto f = sent.getChildFile ("far.yosegi"); f.replaceWithText (juce::JSON::toString (toVar (p)));
