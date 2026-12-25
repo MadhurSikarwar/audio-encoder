@@ -39,11 +39,17 @@ Each imported file is decoded once to the project's rate and cached by its conte
 
 - **Time stretching** splits the sound into sustained and percussive layers. Attacks are copied unchanged to their new time, and the sustained layer runs through a phase-locked vocoder between them.
 - **Spectral editing** adds only the difference inside the chosen region, so audio outside its time range stays bit-identical.
-- **Export** converts from floating point once: sample rate, then dither, then the encoder. A loudness target is reached by measuring, limiting and measuring again.
+- **Export** converts from floating point once: sample rate, then dither, then the encoder. A loudness target is reached by measuring, limiting and measuring again. A mono export is folded to one channel before that, because one channel measures 3 LU less than the same sound on two. The figures shown at the end are read back from the finished file.
+- **Joins** (`cutLips` in `Edit.cpp`): where two clips meet, one takes over from the other within a millisecond, with gains that add up to one. A join is therefore never louder than what it joins.
+- **Finding silence and strokes** reads a recording piece by piece, so an hour takes megabytes rather than gigabytes.
+
+## Saving
+
+Projects and recovery copies are written to a new file, flushed to the disk, and only then put in the place of the old one. The version before the last save stays beside the project as `.yosegi.bak`. A recovery copy that fails is reported and tried again every five seconds. Everything that replaces the open project goes through `Session::safely`, which asks about unsaved work first.
 
 ## Recording
 
-A take starts at the timeline frame that was leaving the engine, minus the sound card's output and input delay. The window tests check this with a simulated card that plays into its own microphone. A loop is recorded as one long file, and its passes become takes that point into it. Notes from a keyboard are placed where the player heard the song, one output delay earlier than they arrive.
+A take starts at the timeline frame that was leaving the engine, minus the sound card's output and input delay. The window tests check this with a simulated card that plays into its own microphone. If the disk cannot keep up, the missing stretch becomes silence of the same length, so the rest stays in time, and the app says so. A loop is recorded as one long file, and its passes become takes that point into it. Notes from a keyboard are placed where the player heard the song, one output delay earlier than they arrive.
 
 ## Threads
 
@@ -52,4 +58,4 @@ A take starts at the timeline frame that was leaving the engine, minus the sound
 | Message | Interface, and all changes to the project |
 | Audio | `Audio::render`, called by the sound card |
 | Read-ahead | Keeps upcoming audio in memory |
-| Jobs | Import, rendering, analysis and export. Separation has its own lane, one at a time |
+| Jobs | Import, rendering, analysis and export. Separation has its own lane, one at a time, and so does alignment, which holds whole recordings in memory |
