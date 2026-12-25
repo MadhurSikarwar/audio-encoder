@@ -20,6 +20,9 @@ bool canCopy (const ConvertSettings&, const MediaInfo&);
 /** The highest bitrate in kbps at which this much sound fits into so many bytes. Nothing when even the lowest is too much. */
 std::optional<int> bitrateFor (const ExportSettings&, double seconds, double bytes);
 
+/** The same sound at another level. Nothing else about it changes, which a limiter could not promise. */
+Source turned (const Source&, double db, Temps&, const Job&);
+
 /** A finished file and what it measures when it is read back. */
 struct Converted { juce::File file; int64 bytes = 0, clipped = 0; MediaInfo info; std::optional<LoudnessReport> loudness; bool copied = false; String note; };
 /** Converts one file. The target appears only when it is complete, and an existing file is replaced only if `replace` says so. `spare` takes that back while the work goes on. */

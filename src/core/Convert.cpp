@@ -58,6 +58,16 @@ static Source level (const Source& src, int rate, const ExportSettings& s, Temps
     levelFile (flat, src.frames, rate, loud, out, { s.lufs, s.ceiling }, mono, { [&job] (double v) { job.update (0.2 + 0.8 * v); }, [&job] { job.check(); return false; } }); return { out.getFullPathName(), src.frames, 2 };
 }
 
+Source turned (const Source& s, double db, Temps& temp, const Job& job)
+{
+    const auto to = temp (("." + newId().substring (0, 8) + ".turned.f32").toRawUTF8()); const auto in = PcmFile::open (s); if (! in) fail ("The sound is missing"); const float g = (float) dbToGain (db); PcmWriter w (to); std::vector<float> z (1 << 15); const int64 all = in->frames * in->channels;
+    for (int64 at = 0; at < all; at += (int64) z.size()) { const auto n = (size_t) std::min<int64> ((int64) z.size(), all - at); for (size_t i = 0; i < n; ++i) z[i] = in->data()[at + (int64) i] * g; w.write (z.data(), (int64) n); if ((at & 0xfffff) == 0) job.update ((double) at / (double) all); } w.finish(); return { to.getFullPathName(), s.frames, s.channels };
+}
+static double truePeakOf (const Source& s, int rate, const Job& job)
+{
+    const auto in = PcmFile::open (s); if (! in) fail ("The sound is missing"); LoudnessMeter m (rate); constexpr int B = 1 << 14; std::vector<float> L (B), R (B); for (int64 at = 0; at < in->frames; at += B) { const int n = (int) std::min<int64> (B, in->frames - at); in->read (at, n, L.data(), R.data()); m.process (L.data(), R.data(), n); if ((at & 0xfffff) == 0) job.update ((double) at / (double) in->frames); } return m.report().truePeakDb;
+}
+
 /** Encodes at the bitrate that fits, and lower again over the first try if the file still comes out too large, since encoders only come close to what they are asked for. */
 static Encoded encodeInto (double limit, double secs, ExportSettings s, const std::function<Encoded (const ExportSettings&)>& make)
 {
@@ -91,7 +101,10 @@ Converted convert (const juce::File& from, const ConvertSettings& c, const juce:
         if (! surround (c, p.info))
         {
             // Each file is decoded at its own rate, so the rate is converted at most once. The result is not kept in the cache, which would fill up with every file that was ever converted.
-            src = decode (from, p.info, rate, temp (".f32"), job.part (0.05, s.normalise ? 0.2 : 0.35, "Decoding"), true); if (c.treat) src = c.treat (src, rate, temp, job.part (0.2, 0.35, "Repairing")); if (s.normalise) src = level (src, rate, s, temp, job.part (0.2, 0.5, "Setting the loudness"));
+            src = decode (from, p.info, rate, temp (".f32"), job.part (0.05, s.normalise ? 0.2 : 0.35, "Decoding"), true); if (c.treat) src = c.treat (src, rate, temp, job.part (0.2, 0.35, "Repairing"));
+            // Many channels in two add up to more than there is room for. With a loudness target the limiter takes care of that.
+            if (p.info.channels > 2 && ! s.normalise) if (const double tp = truePeakOf (src, rate, job.part (0.3, 0.33, "Measuring")); tp > 0) { const double by = s.ceiling - tp - 0.02; src = turned (src, by, temp, job.part (0.33, 0.35, "Making room")); r.note = (r.note.isEmpty() ? String() : r.note + ". ") + "The fold was turned down by " + String (-by, 1) + " dB so that nothing is cut off"; }
+            if (s.normalise) src = level (src, rate, s, temp, job.part (0.2, 0.5, "Setting the loudness"));
             secs = (double) src.frames / rate; show = job.part (s.normalise ? 0.5 : 0.35, 0.9); make = [&] (const ExportSettings& x) { return encode (src, rate, x, part, show, true); };
         }
         e = limit > 0 ? encodeInto (limit, secs, s, make) : make (s); if (const int was = p.info.channels, is = e.info.channels; ! c.sound.channels && was != is && was > 2) r.note = (r.note.isEmpty() ? String() : r.note + ". ") + String (was) + (was > is ? " channels were folded into " + String (is) : " channels are stored as " + String (is) + ", and the added ones are silent");

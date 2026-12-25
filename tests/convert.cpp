@@ -1,5 +1,6 @@
 #include "Helpers.h"
 #include "core/Convert.h"
+#include "core/Inspect.h"
 
 using namespace yosegi;
 using namespace yosegi::test;
@@ -110,6 +111,16 @@ TEST ("convert: every speaker keeps its place, whatever the layout")
     }
     // What cannot be kept is refused with a way out, rather than mixed together unasked.
     const auto wide = k.make ("7.1(wide)", "FL FR FC LFE BL BR FLC FRC"); const auto why = whyNot ([&] { convert (wide, into ("opus"), d.getChildFile ("wide.opus"), false, {}); }); that (why.contains ("7.1(wide)") && why.contains ("Stereo") && ! d.getChildFile ("wide.opus").exists(), "a layout that does not fit", why, __LINE__); auto c = into ("opus"); c.sound.channels = 2; k.folded (convert (wide, c, d.getChildFile ("wide two.opus"), false, {}).file, "7.1(wide) as stereo", __LINE__);
+}
+TEST ("convert: a stereo fold leaves room for what it adds up")
+{
+    // Six channels with the same loud sound add up to far more than one can hold.
+    const auto d = folder ("fold"); auto six = [&] (const char* name, const char* level, const char* codec) { const auto f = d.getChildFile (name); const auto one = String (level) + "*sin(2*PI*220*t)*(0.7+0.3*sin(2*PI*1.5*t))"; ff ({ "-f", "lavfi", "-i", "aevalsrc=" + (one + "|") + one + "|" + one + "|" + one + "|" + one + "|" + one + ":s=48000:d=4:c=5.1", "-c:a", codec, f.getFullPathName() }); return f; };
+    for (auto* codec : { "pcm_s16le", "pcm_s24le", "pcm_f32le" }) { const auto src = six ((String (codec) + ".wav").toRawUTF8(), "0.8", codec); CHECK (inspect (src, {}).clipped == 0);
+        for (auto* f : { "wav", "flac", "mp3" }) for (int ch : { 2, 1 }) { auto c = into (f); c.sound.channels = ch; const auto r = convert (src, c, d.getChildFile (String (codec) + String (ch) + "." + format (f).ext), false, {}); const auto i = inspect (r.file, {}); that (i.clipped == 0 && r.clipped == 0 && i.loudness.truePeakDb < -0.5 && i.loudness.truePeakDb > -6, "nothing is cut off", String (codec) + " to " + f + " with " + String (ch) + ": " + String (i.clipped) + " clipped, peak " + String (i.loudness.truePeakDb, 2), __LINE__); that (r.note.contains ("turned down by"), "it says so", r.note, __LINE__); }
+        auto c = into ("wav"); c.sound.channels = 2; c.sound.normalise = true; c.sound.lufs = -16; const auto r = convert (src, c, d.getChildFile (String (codec) + " loud.wav"), false, {}); const auto i = inspect (r.file, {}); that (i.clipped == 0 && std::abs (i.loudness.integrated + 16) < 0.2, "with a loudness as well", String (i.clipped) + " clipped, " + String (i.loudness.integrated, 1) + " LUFS", __LINE__); }
+    // What fits is left as loud as it is.
+    auto c = into ("wav"); c.sound.channels = 2; const auto r = convert (six ("quiet.wav", "0.1", "pcm_s24le"), c, d.getChildFile ("quiet two.wav"), false, {}); CHECK_NEAR (r.loudness->samplePeakDb, gainToDb (0.1 * (1 + 3 * 0.7071)), 0.1); CHECK (r.note.isEmpty());
 }
 TEST ("convert: height speakers and more than eight channels")
 {

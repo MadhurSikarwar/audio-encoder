@@ -108,7 +108,7 @@ static String foldOf (const MediaInfo& i)
 Source decode (const juce::File& f, const MediaInfo& info, int rate, const juce::File& to, const Job& job, bool everyone)
 {
     const int ch = std::min (2, info.channels); juce::StringArray a { toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y", "-progress", "pipe:1", "-stats_period", "0.2", "-i", f.getFullPathName(), "-map", "0:a:0", "-vn", "-ac", String (ch) };
-    juce::StringArray filter; if (everyone && info.channels > 2) filter.add (foldOf (info)); if (info.sampleRate != rate) filter.add ("aresample=" + String (rate) + ":resampler=soxr:precision=28"); if (! filter.isEmpty()) a.addArray ({ "-af", filter.joinIntoString (",") }); a.addArray ({ "-f", "f32le", "-c:a", "pcm_f32le", to.getFullPathName() });
+    juce::StringArray filter; if (everyone && info.channels > 2) { filter.add ("aformat=sample_fmts=fltp"); /* whole numbers would be cut off where the sum gets too large */ filter.add (foldOf (info)); } if (info.sampleRate != rate) filter.add ("aresample=" + String (rate) + ":resampler=soxr:precision=28"); if (! filter.isEmpty()) a.addArray ({ "-af", filter.joinIntoString (",") }); a.addArray ({ "-f", "f32le", "-c:a", "pcm_f32le", to.getFullPathName() });
     runTool (a, job, [&] (const String& l) { if (l.startsWith ("out_time_us=") && info.duration > 0) job.update (l.substring (12).getDoubleValue() / 1e6 / info.duration); });
     if (to.getSize() < 4 * ch) fail (f.getFileName() + " contains no audio"); return { to.getFullPathName(), to.getSize() / (4 * ch), ch };
 }
