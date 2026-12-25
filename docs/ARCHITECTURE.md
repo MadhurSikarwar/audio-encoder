@@ -36,11 +36,11 @@ clips or notes -> input gain -> effects -> fader and pan -> bus or master -> eff
 
 ## Audio files
 
-Each imported file is decoded once to the project's rate and cached by its content. Speed, pitch, reversal and spectral edits are rendered to further cached files, so playback never does heavy work. The cache lives in `%USERPROFILE%\.yosegi` and is rebuilt from the originals if it is deleted.
+Each imported file is decoded once to the project's rate and cached by its content. Speed, pitch, reversal and spectral edits are rendered to further cached files, so playback never does heavy work. The cache lives in `%USERPROFILE%\.yosegi` and is rebuilt from the originals if it is deleted. A file in it is found by a name made from everything that decides how it sounds, and that a project mentions it is never enough: `decoded` looks for a recording by its content, `stemFits` for stems by their list, and `renderRecipe` for an edited clip by the recording and the edit. Stems and edited clips together keep to 20 GB, or to `cacheGB` in `prefs.json`; the ones used longest ago go when the program starts. Temporary files lie in a folder of the running program with a lock that Windows lets go of when it ends, so another one can tell what was left behind.
 
 - **Time stretching** splits the sound into sustained and percussive layers. Attacks are copied unchanged to their new time, and the sustained layer runs through a phase-locked vocoder between them.
-- **Spectral editing** adds only the difference inside the chosen region, so audio outside its time range stays bit-identical. A painted edit keeps the path of the brush, and weighs every frequency by its distance from it. A repair listens to about a tenth of a second before and after the spot, separately for each frequency, and only ever makes things quieter.
-- **Export** converts from floating point once: sample rate, then dither, then the encoder. A loudness target is reached by measuring, limiting and measuring again. A mono export is folded to one channel before that, because one channel measures 3 LU less than the same sound on two. The figures shown at the end are read back from the finished file. Exports and conversions are written under another name, read back, and moved to their place by `putInPlace`, which replaces a file only if you agreed to that before it started.
+- **Spectral editing** adds only the difference inside the chosen region, so audio outside its time range stays bit-identical. Windows are added up in a ring and written as soon as no later one reaches them (`Overlap`), so an edit of an hour needs no more memory than one of a second. A painted edit keeps the path of the brush, and weighs every frequency by its distance from it. A repair listens to about a tenth of a second before and after the spot, separately for each frequency, and only ever makes things quieter.
+- **Export** converts from floating point once: sample rate, then dither, then the encoder. A loudness target is reached by measuring, limiting and measuring again. A mono export is folded to one channel before that, because one channel measures 3 LU less than the same sound on two. The figures shown at the end are read back from the finished file. A change of the sample rate and lossy encoders bring peaks back that the limiter took away, so with a loudness target `underCeiling` makes the file again with the limiter set lower, up to three times, and says so. Exports and conversions are written under another name, read back, and moved to their place by `putInPlace`, which replaces a file only if you agreed to that before it started.
 - **Converting** (`Convert.cpp`) works on files alone. Each one is decoded at its own rate into a temporary file, so the rate changes at most once and the cache does not fill up. Sound is copied when codec, rate, depth and channels already fit and no loudness is set. Compressed sound may take up to 15 % more than the chosen bitrate for that, since a second round of compression would cost more than it saves. Lossless sound that fits its new format is not dithered, so it stays the same to the last bit. More than two channels go straight from FFmpeg to the encoder, because everything else here works on stereo. AAC and Opus know only some arrangements, so each channel is put in its place in the smallest one that has room for all (`placed` in `Encode.cpp`), and the rest stay silent: 2.1 becomes 5.1. Nothing is mixed, and what has no place is refused: only WAV holds more than eight channels. MP3 and a loudness target make stereo of everything, and the file then says so. FFmpeg's own fold would leave out the low and the height speakers, so `foldOf` in `Media.cpp` puts each speaker on its own side, or on both. It adds up in floating point, and a fold that goes beyond full scale is turned down as a whole, by an amount that the file tells. For a size limit the bitrate is worked out from length, tags and cover, and lowered until the finished file really fits.
 - **Inspecting** (`Inspect.cpp`) keeps measuring apart from judging, so a new peak ceiling needs no second look at the file. Peaks count as cut off when three samples or more share one level and the wave meets it with a corner, since the round top of a low note can be just as flat. The level itself is the one most of them share, because a click can stand above it. Clicks are what the click remover would take out, and are looked for afterwards because that takes longer.
 - **Repairing** is a conversion with a treatment in the middle (`ConvertSettings::treat`), so tags, artwork and the care about existing files come from there. The two levels a wave off centre was cut off at are made one before its peaks are rebuilt. Rebuilt peaks are higher than full scale, and centring can raise a peak as well, so no repair leaves a file louder than it was or than the ceiling. The repaired sound is the one that was inspected, and a file whose content has changed since is refused. The figures under Repaired are measured from the repaired sound.
@@ -54,9 +54,36 @@ Each imported file is decoded once to the project's rate and cached by its conte
 
 Projects and recovery copies are written to a new file, flushed to the disk, and only then put in the place of the old one. The version before the last save stays beside the project as `.yosegi.bak`. A recovery copy that fails is reported and tried again every five seconds. Everything that replaces the open project goes through `Session::safely`, which asks about unsaved work first.
 
+`writeSafely` gives every file it writes a name of its own, reads it back before it takes the real name, and keeps two programs from saving the same file at once. A project that was changed elsewhere since it was opened is replaced only after asking. Recovery copies that nobody has looked at are never replaced or deleted by opening, saving or leaving a project.
+
+## What a project may do
+
+A project may come from anywhere, so nothing in it is taken on trust (`ModelJson.cpp`).
+
+- **Ids** are plain names and there once. Others are exchanged, and whatever refers to them follows. The recovery copy lies in its folder whatever the id says (`recoveryFile`).
+- **Numbers** are held to what can be worked with, lists to a length that fits in memory, and values of the wrong kind count as missing. Positions stay below `maxFrames`, so sums of them never overflow. Links that feed a track back to itself are dropped.
+- **Plugins** are programs. A project says which one it wants, and `Plugins::find` looks for it among those that a scan of this computer found. The path in the project is not used. One that is not found is left out, with its place in the chain and its settings kept, and starts as soon as it is found. One that ended Yosegi while starting stays off until somebody looks for plugins again.
+- **Sounds** are read only from the cache of this installation (`ownCache`), and only within their real size (`pcmBytes`).
+- **Places on the network** are used when the project lies there itself, or after somebody chose a file there or allowed it (`mayOpen`). Asking another computer for a file already tells it who is asking.
+
+
 ## Programs it starts
 
-FFmpeg and Python run through `Process` in `System.cpp`, which reads their output as it comes, so progress and a cancel show at once. Pausing a job suspends the program itself. Every step of a job takes a `Job`, and `Job::check` is where a paused job waits and a cancelled one ends.
+FFmpeg, Python and the setup run through `Process` in `System.cpp`, which reads their output as it comes, so progress and a cancel show at once. They start by their full path, in their own folder and without a shell, and inherit nothing but their pipe. Each forms a group with whatever it starts (a Windows job object). Pausing suspends all of it, stopping ends all of it, and it ends with Yosegi. A program that gets no further for ten minutes is given up (`YOSEGI_TOOL_PATIENCE` in seconds). FFmpeg reads one file and nothing else (`onlyFile`), so a list of other files that calls itself a recording is refused. Every step of a job takes a `Job`, and `Job::check` is where a paused job waits and a cancelled one ends.
+
+**Separation** (`Separate.cpp`, `helper/separate.py`) runs once at a time on the whole computer. The script reads and writes in pieces and keeps what lies between on the disk. When the graphics card runs full, the processor goes on from the same place. Its models are pickles, which can run programs when they are opened, so their SHA-256 is compared first. The stems get the name of their folder in one step, together with a list of what they were made from.
+
+## Finding mistakes
+
+| Option for CMake | What it does |
+|---|---|
+| `YOSEGI_ASAN` | Stops at the first access outside of memory |
+| `YOSEGI_UBSAN` | Stops at undefined operations. Needs clang-cl |
+| `YOSEGI_FUZZ` | Builds `yosegi_fuzz`, which reads damaged projects, plugin settings, caches and MIDI files |
+| `YOSEGI_ANALYSE` | The compiler's own analysis of Yosegi's files |
+| `YOSEGI_STRICT` | Warnings are errors |
+
+`yosegi_tests stress` handles an hour of sound from import to export and prints time, memory and disk. `docs/HARDENING.md` tells what was found and what remains.
 
 ## Recording
 

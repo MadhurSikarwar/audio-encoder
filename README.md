@@ -23,13 +23,13 @@ It handles songs, vocals, drums, podcasts and instrument covers alike, and every
 - **Export** WAV, FLAC, MP3, AAC, Opus or MIDI, or a video with a still picture, at a loudness you choose, with tags and artwork.
 - **Convert** files and whole folders without opening a project (**File, Convert files**). Each file can be paused, cancelled and tried again, and shows its measured loudness, true peak, bitrate and length. Tags and artwork come along unless you change or remove them, sound that is already in the right format is copied instead of compressed again, and a size limit works out the bitrate. Surround sound stays surround, except in MP3 files or when you set a loudness. AAC and Opus know fewer arrangements, so a 2.1 file becomes 5.1 with silent extra channels. More than eight channels, as in 7.1.4, fit only into WAV files. M4A files hold only common tags, and WAV files only a few and no artwork.
 
-Projects are saved as `.yosegi` files. Your recordings are never changed, a recovery copy is written every few seconds while you work, and the version before your last save is kept beside the project as `.yosegi.bak`.
+Projects are saved as `.yosegi` files. Your recordings are never changed, a recovery copy is written every few seconds while you work, and the version before your last save is kept beside the project as `.yosegi.bak`. A project from somebody else runs no plugin that was not found on your computer, and looks at no network folder unless you allow it.
 
 ## Install
 
 `scripts\package.ps1` builds `YosegiSetup.exe`, a single file that installs Yosegi for the current user on Windows 10 or 11. It needs no administrator rights, and Yosegi can be removed again in the Windows settings. The file is not signed, so Windows asks before it runs one from the internet.
 
-Yosegi uses FFmpeg to read and write audio files, and Demucs for separation. **File, Set up extras** installs both.
+Yosegi uses FFmpeg to read and write audio files, and Demucs for separation. **File, Set up extras** installs both. The Python packages for separation are checked against the checksums in `helper/requirements*.txt` first. `YOSEGI_HOME` moves the folder for the cache and for Demucs, and `YOSEGI_PYTHON` names a Python of your own to run it in.
 
 ## Build and run
 
@@ -66,7 +66,7 @@ scripts\build.cmd yosegi_tests yosegi_window_tests
 | `src/setup` | The installer |
 | `helper` | The Python script that runs Demucs, and the script that installs FFmpeg and Demucs |
 | `tests` | Engine tests, window tests and a small test plugin |
-| `docs` | How it works inside |
+| `docs` | How it works inside, what was hardened, and what Yosegi is made of (`sbom.cdx.json`) |
 
 ## Licences
 
