@@ -34,7 +34,7 @@ std::optional<int> bitrateFor (const ExportSettings& s, double secs, double byte
 /** Finds out the length and bitrate of the sound alone from its packets. Films and some other containers tell only those of the whole file, and their sound may end earlier. */
 static void measureSound (const juce::File& f, MediaInfo& i, const Job& job)
 {
-    double bytes = 0, from = INFINITY, to = -INFINITY; for (auto& l : juce::StringArray::fromLines (runTool ({ toolPath ("ffprobe"), "-v", "error", "-select_streams", "a:0", "-show_entries", "packet=pts_time,duration_time,size", "-of", "csv=p=0", f.getFullPathName() }, job)))
+    juce::StringArray a { toolPath ("ffprobe"), "-v", "error", "-select_streams", "a:0", "-show_entries", "packet=pts_time,duration_time,size", "-of", "csv=p=0" }; a.addArray (onlyFile (f)); double bytes = 0, from = INFINITY, to = -INFINITY; for (auto& l : juce::StringArray::fromLines (runTool (a, job)))
     {
         const auto v = juce::StringArray::fromTokens (l, ",", {}); if (v.size() < 3) continue; bytes += v[2].getDoubleValue(); if (v[0] == "N/A") continue; const double at = v[0].getDoubleValue(); from = std::min (from, at); to = std::max (to, at + (v[1] == "N/A" ? 0.0 : v[1].getDoubleValue()));
     }
@@ -82,13 +82,13 @@ static Encoded encodeInto (double limit, double secs, ExportSettings s, const st
 Converted convert (const juce::File& from, const ConvertSettings& c, const juce::File& to, bool replace, const Job& job, const std::atomic<bool>* spare)
 {
     if (! from.existsAsFile()) fail ("File not found: " + from.getFullPathName()); if (from == to || (to.exists() && from.getFileIdentifier() == to.getFileIdentifier())) fail ("A file cannot be converted into itself");
-    if (to.exists() && ! replace) fail (to.getFileName() + " is already there"); job.update (0, "Reading"); auto p = probe (from); if (p.info.bitRate <= 0 && ((p.info.codec == c.sound.format && format (c.sound.format).lossy) || surround (c, p.info))) measureSound (from, p.info, job); auto s = settingsFor (c, p.info); Converted r; Temps temp;
+    if (to.exists() && ! replace) fail (to.getFileName() + " is already there"); job.update (0, "Reading"); auto p = probe (from, job); if (p.info.bitRate <= 0 && ((p.info.codec == c.sound.format && format (c.sound.format).lossy) || surround (c, p.info))) measureSound (from, p.info, job); auto s = settingsFor (c, p.info); Converted r; Temps temp;
     const auto given = std::exchange (s.tags, {}); if (c.tags != ConvertSettings::drop) s.tags = p.tags; if (c.tags == ConvertSettings::change) for (auto& [k, v] : given) if (v.trim().isNotEmpty()) s.tags[k] = v.trim();
     if (s.normalise) std::erase_if (s.tags, [] (auto& t) { return t.first.startsWithIgnoreCase ("replaygain_") || t.first.startsWithIgnoreCase ("r128_"); }); // they describe the old loudness
     if (const auto chosen = std::exchange (s.cover, {}); s.format != "wav" && c.cover != ConvertSettings::drop)
     {
         const auto jpg = temp (".cover.jpg"); if (c.cover == ConvertSettings::change && chosen.isNotEmpty()) { if (! juce::File (chosen).existsAsFile()) fail ("Cover image not found: " + chosen); coverJpeg (chosen, jpg, job); s.cover = jpg.getFullPathName(); }
-        else if (p.cover >= 0) try { const auto old = temp (".cover"); runTool ({ toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y", "-i", from.getFullPathName(), "-map", "0:" + String (p.cover), "-c", "copy", "-frames:v", "1", "-f", "image2", "-update", "1", old.getFullPathName() }, job); coverJpeg (old, jpg, job); s.cover = jpg.getFullPathName(); if (p.info.codec == "opus" && p.info.duration > 0) p.info.bitRate -= (int) ((double) old.getSize() * 4 / 3 * 8 / p.info.duration); /* Ogg only tells the rate of the whole file */ }
+        else if (p.cover >= 0) try { const auto old = temp (".cover"); juce::StringArray a { toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y" }; a.addArray (onlyFile (from)); a.addArray ({ "-map", "0:" + String (p.cover), "-c", "copy", "-frames:v", "1", "-f", "image2", "-update", "1", old.getFullPathName() }); runTool (a, job); coverJpeg (old, jpg, job); s.cover = jpg.getFullPathName(); if (p.info.codec == "opus" && p.info.duration > 0) p.info.bitRate -= (int) ((double) old.getSize() * 4 / 3 * 8 / p.info.duration); /* Ogg only tells the rate of the whole file */ }
         catch (const Cancelled&) { throw; } catch (const std::exception&) { r.note = "The artwork could not be read, so it was left out"; }
     }
     if (const auto d = to.getParentDirectory(); ! d.isDirectory() && d.createDirectory().failed()) fail ("Could not make the folder " + d.getFullPathName());

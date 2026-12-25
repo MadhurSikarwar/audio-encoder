@@ -31,24 +31,36 @@ String toolPath (const String& name)
     fail (name + " was not found. Choose Set up extras in the File menu to install FFmpeg.");
 }
 
+static bool isProgress (const String& l) { return l.containsChar ('=') && l.upToFirstOccurrenceOf ("=", false, false).trim().containsOnly ("abcdefghijklmnopqrstuvwxyz0123456789_"); }
+int toolPatience() { const auto env = juce::SystemStats::getEnvironmentVariable ("YOSEGI_TOOL_PATIENCE", {}).getIntValue(); return env > 0 ? env : 600; }
+
 String runTool (const juce::StringArray& args, const Job& job, const std::function<void (const String&)>& onLine)
 {
-    Process p (args); if (! p.started()) fail ("Could not start " + juce::File (args[0]).getFileName());
-    juce::MemoryOutputStream all, line; char buf[4096]; auto follow = [&] { if (! job.paused || ! job.paused()) return; p.hold (true); job.check(); p.hold (false); }; // the program itself stands still while the job is paused
+    using Bad = ToolFailure; const auto name = juce::File (args[0]).getFileNameWithoutExtension(); Process p (args); if (! p.started()) throw ToolFailure (Bad::notStarted, "Could not start " + name);
+    juce::MemoryOutputStream all, line; char buf[4096]; auto heard = juce::Time::getMillisecondCounter(); String place; const auto patience = (juce::uint32) toolPatience() * 1000u; auto follow = [&] { if (! job.paused || ! job.paused()) return; p.hold (true); job.check(); p.hold (false); heard = juce::Time::getMillisecondCounter(); }; // the program itself stands still while the job is paused
+    // FFmpeg goes on reporting while it waits for a disk that does not answer. Only a report that has moved on counts as a sign of life.
+    auto sign = [&] (const String& l) { const auto k = l.upToFirstOccurrenceOf ("=", false, false); if (k == "out_time_us") { if (l != place) { place = l; heard = juce::Time::getMillisecondCounter(); } } else if (! isProgress (l)) heard = juce::Time::getMillisecondCounter(); };
     for (;;)
     {
-        follow(); if (job.cancelled && job.cancelled()) { p.kill(); throw Cancelled(); } const int n = p.read (buf, sizeof (buf), 50); if (n < 0) break; if (n == 0) continue; follow();
-        all.write (buf, (size_t) n); if (! onLine) continue;
-        for (int i = 0; i < n; ++i) if (buf[i] == '\n' || buf[i] == '\r') { if (line.getDataSize()) onLine (line.toUTF8()); line.reset(); } else line.writeByte (buf[i]);
+        follow(); if (job.cancelled && job.cancelled()) { p.kill(); throw Cancelled(); } const int n = p.read (buf, sizeof (buf), 50); if (n < 0) break; follow();
+        if (juce::Time::getMillisecondCounter() - heard > patience) { p.kill(); throw ToolFailure (Bad::silent, name + " has not got any further for " + (patience >= 120000 ? String (patience / 60000) + " minutes" : String (patience / 1000) + " seconds") + ", so it was stopped"); } if (n == 0) continue;
+        all.write (buf, (size_t) n); if (all.getDataSize() > mostToolOutput) { p.kill(); throw ToolFailure (Bad::tooMuch, name + " said far more than there can be to say, so it was stopped"); }
+        for (int i = 0; i < n; ++i) if (buf[i] == '\n' || buf[i] == '\r') { if (line.getDataSize()) { const auto l = line.toUTF8(); sign (l); if (onLine) onLine (l); } line.reset(); } else line.writeByte (buf[i]);
     }
     const auto text = all.toUTF8();
     if (p.exitCode (30000) != 0)
     {
         job.check(); auto lines = juce::StringArray::fromLines (text.trimEnd());
-        for (int i = lines.size(); --i >= 0;) if (lines[i].trim().isEmpty() || lines[i].upToFirstOccurrenceOf ("=", false, false).containsOnly ("abcdefghijklmnopqrstuvwxyz0123456789_")) lines.remove (i); // progress lines, not messages
-        fail (lines.isEmpty() ? "The program stopped unexpectedly" : lines[lines.size() - 1].substring (0, 400));
+        for (int i = lines.size(); --i >= 0;) if (lines[i].trim().isEmpty() || isProgress (lines[i])) lines.remove (i); // progress lines, not messages
+        throw ToolFailure (Bad::failed, lines.isEmpty() ? String ("The program stopped unexpectedly") : lines[lines.size() - 1].substring (0, 400));
     }
     return text;
+}
+
+juce::StringArray onlyFile (const juce::File& f, bool picture)
+{
+    static const String sound ("wav,w64,aiff,flac,mp3,aac,loas,ogg,mov,matroska,asf,avi,mpeg,mpegts,caf,au,ac3,eac3,ac4,dts,dtshd,truehd,mlp,amr,ape,wv,tta,tak,dsf,iff,flv,mpc,mpc8,rm,voc,wtv,mxf,gxf,nut,sox,oma,qcp,shn,ivf,dv,r3d,av1"), pictures ("image2,jpeg_pipe,png_pipe,mjpeg,webp_pipe,bmp_pipe,tiff_pipe,gif,gif_pipe,apng");
+    return { "-protocol_whitelist", "file", "-format_whitelist", picture ? pictures : sound, "-i", f.getFullPathName() };
 }
 
 static const juce::StringArray audioExt { ".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg", ".opus", ".aif", ".aiff", ".wma" }, videoExt { ".mp4", ".mov", ".mkv", ".avi", ".webm" };
@@ -87,9 +99,9 @@ static void readTags (std::map<String, String>& to, const var& from)
     if (auto* o = from.getDynamicObject()) for (auto& p : o->getProperties()) { const auto name = p.name.toString(), low = name.toLowerCase(); if (old.contains (low) || low.startsWith ("_statistics") || low.startsWith ("id3v2_priv")) continue; to[known.contains (low) ? low : name] = p.value.toString(); }
 }
 
-Probe probe (const juce::File& f)
+Probe probe (const juce::File& f, const Job& job)
 {
-    String text; try { text = runTool ({ toolPath ("ffprobe"), "-v", "error", "-print_format", "json", "-show_format", "-show_streams", f.getFullPathName() }, {}); } catch (const std::exception& e) { if (String (e.what()).contains ("not found")) throw; fail (f.getFileName() + " is not a readable media file"); }
+    String text; try { juce::StringArray a { toolPath ("ffprobe"), "-v", "error", "-print_format", "json", "-show_format", "-show_streams" }; a.addArray (onlyFile (f)); text = runTool (a, job); } catch (const Cancelled&) { throw; } catch (const ToolFailure& e) { if (e.kind != ToolFailure::failed) throw; fail (f.getFileName() + " is not a readable media file"); }
     const auto d = juce::JSON::parse (text.fromFirstOccurrenceOf ("{", true, false)); const auto& fmt = d["format"]; Probe p; const var* a = nullptr;
     if (auto* st = d["streams"].getArray()) for (auto& s : *st) { if (s["codec_type"] == "audio" && a == nullptr) a = &s; if (s["codec_type"] != "video") continue; if ((int) s["disposition"]["attached_pic"] == 0) p.video = true; else if (p.cover < 0 || s["tags"]["comment"].toString().startsWithIgnoreCase ("Cover (front)")) p.cover = (int) s["index"]; }
     if (a == nullptr) fail (f.getFileName() + " has no audio stream");
@@ -127,7 +139,7 @@ static String foldOf (const MediaInfo& i)
 
 Source decode (const juce::File& f, const MediaInfo& info, int rate, const juce::File& to, const Job& job, bool everyone)
 {
-    const int ch = std::min (2, info.channels); juce::StringArray a { toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y", "-progress", "pipe:1", "-stats_period", "0.2", "-i", f.getFullPathName(), "-map", "0:a:0", "-vn", "-ac", String (ch) };
+    const int ch = std::min (2, info.channels); juce::StringArray a { toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y", "-progress", "pipe:1", "-stats_period", "0.2" }; a.addArray (onlyFile (f)); a.addArray ({ "-map", "0:a:0", "-vn", "-ac", String (ch) });
     juce::StringArray filter; if (everyone && info.channels > 2) { filter.add ("aformat=sample_fmts=fltp"); /* whole numbers would be cut off where the sum gets too large */ filter.add (foldOf (info)); } if (info.sampleRate != rate) filter.add ("aresample=" + String (rate) + ":resampler=soxr:precision=28"); if (! filter.isEmpty()) a.addArray ({ "-af", filter.joinIntoString (",") }); a.addArray ({ "-f", "f32le", "-c:a", "pcm_f32le", to.getFullPathName() });
     runTool (a, job, [&] (const String& l) { if (l.startsWith ("out_time_us=") && info.duration > 0) job.update (l.substring (12).getDoubleValue() / 1e6 / info.duration); });
     if (to.getSize() < 4 * ch) fail (f.getFileName() + " contains no audio"); return { to.getFullPathName(), to.getSize() / (4 * ch), ch };
@@ -136,7 +148,7 @@ Source decode (const juce::File& f, const MediaInfo& info, int rate, const juce:
 Media importMedia (const juce::File& f, int rate, const Job& job)
 {
     if (! f.existsAsFile()) fail ("File not found: " + f.getFullPathName());
-    const auto p = probe (f); job.update (0.02, "Reading"); Media m; m.id = newId(); m.name = f.getFileNameWithoutExtension(); m.originalPath = f.getFullPathName(); m.kind = p.video ? Media::Kind::video : Media::Kind::audio; m.info = p.info; m.hash = contentHash (f, job);
+    const auto p = probe (f, job); job.update (0.02, "Reading"); Media m; m.id = newId(); m.name = f.getFileNameWithoutExtension(); m.originalPath = f.getFullPathName(); m.kind = p.video ? Media::Kind::video : Media::Kind::audio; m.info = p.info; m.hash = contentHash (f, job);
     const auto out = Folders::cache ("pcm").getChildFile (m.hash + "_" + String (rate) + ".f32"); const int ch = std::min (2, p.info.channels);
     if (! out.existsAsFile())
     {
@@ -150,6 +162,6 @@ juce::File extractOriginal (const juce::File& f, const juce::File& folder, const
 {
     const auto codec = probe (f).info.codec; static const std::map<String, String> ext { { "aac", ".m4a" }, { "alac", ".m4a" }, { "mp3", ".mp3" }, { "opus", ".opus" }, { "vorbis", ".ogg" }, { "flac", ".flac" }, { "ac3", ".ac3" }, { "eac3", ".eac3" } };
     const auto it = ext.find (codec); const auto out = folder.getNonexistentChildFile (f.getFileNameWithoutExtension() + " (original audio)", codec.startsWith ("pcm_") ? ".wav" : it == ext.end() ? ".mka" : it->second);
-    try { runTool ({ toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y", "-i", f.getFullPathName(), "-map", "0:a:0", "-vn", "-c:a", "copy", out.getFullPathName() }, job); } catch (...) { out.deleteFile(); throw; } return out;
+    try { juce::StringArray a { toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y" }; a.addArray (onlyFile (f)); a.addArray ({ "-map", "0:a:0", "-vn", "-c:a", "copy", out.getFullPathName() }); runTool (a, job); } catch (...) { out.deleteFile(); throw; } return out;
 }
 } // namespace yosegi

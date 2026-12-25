@@ -26,7 +26,7 @@ static juce::File script() { return helperFile ("separate.py"); }
 SeparationSupport separationSupport()
 {
     SeparationSupport s; if (! python().existsAsFile() || ! script().existsAsFile()) { s.problem = "Separation is not set up yet. Choose Set it up to install it."; return s; }
-    try { const auto t = runTool ({ python().getFullPathName(), "-c", "import torch, soxr, demucs.pretrained; print('gpu=' + (torch.cuda.get_device_name(0) if torch.cuda.is_available() else ''))" }, {}); s.ready = true; s.gpu = t.fromLastOccurrenceOf ("gpu=", false, false).trim(); }
+    try { const auto t = runTool ({ python().getFullPathName(), "-I", "-c", "import torch, soxr, demucs.pretrained; print('gpu=' + (torch.cuda.get_device_name(0) if torch.cuda.is_available() else ''))" }, {}); s.ready = true; s.gpu = t.fromLastOccurrenceOf ("gpu=", false, false).trim(); }
     catch (const std::exception& e) { s.problem = String ("Separation cannot start: ") + e.what(); } return s;
 }
 
@@ -39,7 +39,7 @@ Separation separate (const Source& src, int rate, const String& model, Device de
     dir.createDirectory(); job.update (0.01, "Starting Demucs"); const char* names[] { "auto", "cuda", "cpu" };
     try
     {
-        runTool ({ python().getFullPathName(), "-u", script().getFullPathName(), src.path, String (src.channels), String (rate), model, names[(int) device], String (passes), dir.getFullPathName() }, job, [&] (const String& l)
+        runTool ({ python().getFullPathName(), "-I", "-u", script().getFullPathName(), src.path, String (src.channels), String (rate), model, names[(int) device], String (passes), dir.getFullPathName() }, job, [&] (const String& l)
         { if (! l.startsWithChar ('@')) return; const auto v = juce::JSON::parse (l.substring (1)); if (v["device"].isString()) r.device = v["device"].toString(); job.update ((double) v["progress"], v["message"].toString()); });
     }
     catch (...) { dir.deleteRecursively(); throw; }

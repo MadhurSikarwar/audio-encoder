@@ -32,13 +32,21 @@ bool writeSafely (const juce::File& target, const String& text, const juce::File
 
 /** Finds ffmpeg or ffprobe next to the app, then on PATH. */
 String toolPath (const String& name);
+/** Why a program did not do its work. Somebody who stopped it gets Cancelled instead. */
+struct ToolFailure : std::runtime_error { enum Kind { notStarted, failed, silent, tooMuch } kind; ToolFailure (Kind k, const String& m) : std::runtime_error (m.toStdString()), kind (k) {} };
+/** Seconds without any progress after which a program is given up. Ten minutes, or YOSEGI_TOOL_PATIENCE. A program that gets on may take as long as it likes. */
+int toolPatience();
+/** Bytes after which a program is stopped for talking too much. A day of packets, one line each, stays far below. */
+inline size_t mostToolOutput = 256 << 20;
+/** What FFmpeg and ffprobe are told in order to read one media file and nothing else. A list of other files or addresses that calls itself a recording is refused. */
+juce::StringArray onlyFile (const juce::File&, bool picture = false);
 /** Runs a program without a window and returns its output. Throws with the program's own message on failure. */
 String runTool (const juce::StringArray& args, const Job&, const std::function<void (const String& line)>& onLine = {});
 
 bool isMediaFile (const juce::File&);
 /** What a file holds. Tags leave out what only describes the old file, such as the program that made it. `cover` is the number of the stream with the front cover, or -1. */
 struct Probe { MediaInfo info; bool video = false; std::map<String, String> tags; int cover = -1; };
-Probe probe (const juce::File&);
+Probe probe (const juce::File&, const Job& = {});
 /** Where each channel stands, in FFmpeg's names. Files that do not say get the usual arrangement for their number of channels. Empty for one that is not known here. */
 juce::StringArray placesOf (const MediaInfo&);
 /** Decodes the sound of a file to raw floats, folding more than two channels into two. The usual fold leaves out the low and the height speakers. With `everyone`, each speaker is heard on its own side or on both. */

@@ -1,0 +1,55 @@
+#include "Helpers.h"
+#include "core/Encode.h"
+#include "core/System.h"
+#include <thread>
+#include <windows.h>
+
+using namespace yosegi;
+using namespace yosegi::test;
+using juce::File;
+
+/** Programs that run beside Yosegi, and files that must survive whatever happens while they are written. */
+namespace
+{
+void that (bool ok, const String& what, const String& info, int line) { yosegi::test::check (ok, what.toRawUTF8(), __FILE__, line, info.toStdString()); }
+String whyNot (const std::function<void()>& f) { try { f(); } catch (const Cancelled&) { return "cancelled"; } catch (const std::exception& e) { return String::fromUTF8 (e.what()); } return {}; }
+File folder (const char* name) { auto d = tempDir().getChildFile (name); d.deleteRecursively(); d.createDirectory(); return d; }
+String windows (const char* path) { return File::getSpecialLocation (File::windowsSystemDirectory).getChildFile (path).getFullPathName(); }
+String shell() { return windows ("cmd.exe"); } String power() { return windows ("WindowsPowerShell\\v1.0\\powershell.exe"); }
+void ff (juce::StringArray a) { a.insert (0, toolPath ("ffmpeg")); for (auto* x : { "-y", "error", "-v" }) a.insert (1, x); runTool (a, {}); }
+struct Patience { explicit Patience (const char* s) { _putenv_s ("YOSEGI_TOOL_PATIENCE", s); } ~Patience() { _putenv_s ("YOSEGI_TOOL_PATIENCE", ""); } };
+juce::uint32 now() { return juce::Time::getMillisecondCounter(); }
+}
+
+TEST ("files: programs end together with everything they started")
+{
+    Process p ({ shell(), "/c", "ping", "-n", "60", "127.0.0.1" }); CHECK (p.started()); const auto t = now(); while (p.members() < 2 && now() - t < 5000) juce::Thread::sleep (10); CHECK (p.members() >= 2);
+    // ping says something every second, unless it is held as well.
+    char b[4096]; auto said = [&] (int ms) { int n = 0; const auto s = now(); while (now() - s < (juce::uint32) ms) if (const int k = p.read (b, sizeof (b), 50); k > 0) n += k; return n; }; CHECK (said (2500) > 0); p.hold (true); said (200); CHECK (said (2500) == 0); p.hold (false); CHECK (said (2500) > 0);
+    p.hold (true); const auto k = now(); p.kill(); that (p.members() == 0 && now() - k < 2000, "ends while it is held", String (now() - k) + " ms", __LINE__); CHECK (p.exitCode (0) != 0);
+    { Process gone ({ shell(), "/c", "ping", "-n", "60", "127.0.0.1" }); } // must not wait for it
+    CHECK (! Process ({ "cmd.exe", "/c", "exit" }).started()); CHECK (! Process ({ "cmd", "/c", "exit" }).started()); CHECK (! Process ({ "C:\\nowhere\\x.exe" }).started()); CHECK (! Process (juce::StringArray()).started());
+}
+TEST ("files: programs get nothing they were not given")
+{
+    const auto f = folder ("given").getChildFile ("held.txt"); SECURITY_ATTRIBUTES open { sizeof (SECURITY_ATTRIBUTES), nullptr, TRUE }; HANDLE h = CreateFileW (f.getFullPathName().toWideCharPointer(), GENERIC_WRITE, 0, &open, CREATE_ALWAYS, 0, nullptr); CHECK (h != INVALID_HANDLE_VALUE);
+    Process p ({ shell(), "/c", "ping", "-n", "20", "127.0.0.1" }); CHECK (p.started()); CloseHandle (h); CHECK (f.deleteFile()); // a program that had inherited the file would still hold it
+    // Arguments arrive as they were given. No shell looks at them.
+    const auto odd = String::fromUTF8 ("a b\"c\\ %PATH% & echo x > y | \xe0\xa4\xa4\xe0\xa4\xac\xe0\xa4\xb2\xe0\xa4\xbe \\"); const auto d = folder ("odd names & %TEMP% (1)"); const auto wav = d.getChildFile (String::fromUTF8 ("\xe0\xa4\xa4\xe0\xa4\xac\xe0\xa4\xb2\xe0\xa4\xbe ^& $x 'y' .wav")); ff ({ "-f", "lavfi", "-i", "sine=duration=0.2", "-metadata", "title=" + odd, wav.getFullPathName() }); CHECK (probe (wav).tags["title"] == odd);
+}
+TEST ("files: programs that stop saying anything are given up")
+{
+    const Patience one ("1"); ToolFailure::Kind kind = ToolFailure::failed; auto t = now(); try { runTool ({ power(), "-NoProfile", "-Command", "Start-Sleep 30" }, {}); } catch (const ToolFailure& e) { kind = e.kind; } that (kind == ToolFailure::silent && now() - t < 5000, "silence", String (now() - t) + " ms", __LINE__);
+    // Reports that say the same thing over and over are no progress, and time in which the job is paused does not count.
+    kind = ToolFailure::failed; t = now(); try { runTool ({ shell(), "/c", "for /l %i in (1,1,60) do @(echo out_time_us=5& echo progress=continue& ping -n 2 127.0.0.1 >nul)" }, {}); } catch (const ToolFailure& e) { kind = e.kind; } that (kind == ToolFailure::silent && now() - t < 8000, "the same again", String (now() - t) + " ms", __LINE__);
+    { const auto start = now(); Job j; j.paused = [start] { const auto ms = now() - start; return ms > 300 && ms < 2600; }; const auto text = runTool ({ shell(), "/c", "for /l %i in (1,1,4) do @(echo line %i& ping -n 1 -w 400 127.0.0.1 >nul)" }, j); CHECK (text.contains ("line 4")); }
+    CHECK (whyNot ([] { Job j; const auto s = now(); j.cancelled = [s] { return now() - s > 300; }; runTool ({ shell(), "/c", "ping", "-n", "60", "127.0.0.1" }, j); }) == "cancelled"); CHECK (whyNot ([] { runTool ({ shell(), "/c", "echo that went wrong& exit 3" }, {}); }) == "that went wrong"); CHECK (whyNot ([] { runTool ({ "ffmpeg", "-version" }, {}); }).contains ("Could not start"));
+    const auto was = std::exchange (mostToolOutput, (size_t) 100000); kind = ToolFailure::failed; try { runTool ({ shell(), "/c", "for /l %i in (1,1,1000000) do @echo a line that comes again and again" }, {}); } catch (const ToolFailure& e) { kind = e.kind; } mostToolOutput = was; CHECK (kind == ToolFailure::tooMuch);
+}
+TEST ("files: a list of other files is no recording")
+{
+    const auto d = folder ("lists"); const auto wav = d.getChildFile ("secret.wav"), list = d.getChildFile ("list.wav"), song = d.getChildFile ("song.mp3"); ff ({ "-f", "lavfi", "-i", "sine=duration=0.5", wav.getFullPathName() }); list.replaceWithText ("ffconcat version 1.0\nfile 'secret.wav'\n"); song.replaceWithText ("#EXTM3U\n#EXT-X-TARGETDURATION:9\n#EXTINF:1,\nhttp://127.0.0.1:9/a.ts\n#EXT-X-ENDLIST\n");
+    for (auto& f : { list, song }) { CHECK (whyNot ([&] { probe (f); }).contains ("not a readable media file")); CHECK (whyNot ([&] { importMedia (f, 48000, {}); }).contains ("not a readable media file")); } MediaInfo i; i.channels = 1; i.sampleRate = 44100; Temps t; CHECK (whyNot ([&] { decode (list, i, 48000, t (".f32"), {}); }).isNotEmpty()); CHECK (probe (wav).info.codec == "pcm_s16le");
+    // Everything that could be opened before still can be.
+    for (auto* e : { "mp3", "wav", "flac", "aac", "m4a", "ogg", "opus", "aif", "aiff", "wma", "mp4", "mov", "mkv", "avi", "webm", "caf", "ac3", "mka", "w64" }) { const auto f = d.getChildFile (String ("kind.") + e); juce::StringArray a { "-i", wav.getFullPathName(), "-ar", "48000" }; if (String (e) == "ogg" || String (e) == "webm") a.addArray ({ "-c:a", "libopus" }); a.add (f.getFullPathName()); ff (a); that (whyNot ([&] { importMedia (f, 48000, {}); }).isEmpty(), "still opens", String (e) + " " + whyNot ([&] { importMedia (f, 48000, {}); }), __LINE__); }
+}

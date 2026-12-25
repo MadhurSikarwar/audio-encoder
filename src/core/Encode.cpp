@@ -54,7 +54,7 @@ static String pictureBlock (const juce::File& jpg)
 void coverJpeg (const juce::File& from, const juce::File& jpg, const Job& job)
 {
     juce::MemoryBlock d; from.loadFileAsData (d); if (const auto [w, h] = jpegSize (d); w > 0 && h > 0 && std::max (w, h) <= 1600 && jpg.replaceWithData (d.getData(), d.getSize())) return;
-    try { runTool ({ toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y", "-i", from.getFullPathName(), "-frames:v", "1", "-vf", "scale='min(1600,iw)':'min(1600,ih)':force_original_aspect_ratio=decrease", "-pix_fmt", "yuvj420p", "-q:v", "2", jpg.getFullPathName() }, job); } catch (const Cancelled&) { throw; } catch (...) { throw std::runtime_error ("The cover image could not be read"); }
+    try { juce::StringArray a { toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y" }; a.addArray (onlyFile (from, true)); a.addArray ({ "-frames:v", "1", "-vf", "scale='min(1600,iw)':'min(1600,ih)':force_original_aspect_ratio=decrease", "-pix_fmt", "yuvj420p", "-q:v", "2", jpg.getFullPathName() }); runTool (a, job); } catch (const Cancelled&) { throw; } catch (...) { throw std::runtime_error ("The cover image could not be read"); }
 }
 
 void putInPlace (const juce::File& part, const juce::File& to, bool replace)
@@ -72,7 +72,7 @@ static std::function<void (const String&)> progressOf (const Job& job, double lo
 static Encoded pack (const juce::StringArray& sound, const juce::StringArray& codec, const ExportSettings& s, double secs, const juce::File& out, Temps& temp, const Job& job, double from, bool replace)
 {
     Encoded r; const bool video = s.format == "mp4", opus = s.format == "opus", art = s.cover.isNotEmpty() && s.format != "wav" && ! video; juce::StringArray a { toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y", "-progress", "pipe:1", "-stats_period", "0.2" }; const auto jpg = temp (".jpg"), meta = temp (".txt");
-    if (video) a.addArray ({ "-loop", "1", "-framerate", "10", "-i", s.cover }); else if (art) { coverJpeg (s.cover, jpg, job); r.art = opus ? jpg.getSize() * 4 / 3 : jpg.getSize(); }
+    if (video) { a.addArray ({ "-loop", "1", "-framerate", "10" }); a.addArray (onlyFile (s.cover, true)); } else if (art) { coverJpeg (s.cover, jpg, job); r.art = opus ? jpg.getSize() * 4 / 3 : jpg.getSize(); }
     String tags = ";FFMETADATA1\n"; for (auto& [k, v] : s.tags) if (v.isNotEmpty() && k.isNotEmpty()) tags << metaEscape (k) << "=" << metaEscape (v) << "\n"; if (art && opus) tags << "METADATA_BLOCK_PICTURE=" << metaEscape (pictureBlock (jpg)) << "\n"; meta.replaceWithText (tags, false, false, "\n");
     a.addArray (sound); a.addArray ({ "-f", "ffmetadata", "-i", meta.getFullPathName() }); const int audio = video ? 1 : 0, metaIn = audio + 1;
     if (art && ! opus) a.addArray ({ "-i", jpg.getFullPathName(), "-map", "0:a:0", "-map", String (metaIn + 1) + ":v", "-c:v", "copy", "-disposition:v", "attached_pic", "-metadata:s:v", "title=Cover", "-metadata:s:v", "comment=Cover (front)" });
@@ -80,7 +80,7 @@ static Encoded pack (const juce::StringArray& sound, const juce::StringArray& co
     else a.addArray ({ "-map", "0:a:0" });
     a.addArray ({ "-map_metadata", String (metaIn) }); if (opus) a.addArray ({ "-map_metadata:s:a", String (metaIn) + ":g" }); a.addArray (codec); if (s.format == "wav") a.addArray ({ "-rf64", "auto" }); else if (s.format == "mp3") a.addArray ({ "-id3v2_version", "3" }); else if (video || s.format == "aac") a.addArray ({ "-movflags", "+faststart" });
     const auto part = temp.add (out.getSiblingFile (out.getFileNameWithoutExtension() + "." + temp.id.substring (0, 6) + ".part" + out.getFileExtension())); a.add (part.getFullPathName());
-    runTool (a, job, progressOf (job, from, 0.98, secs, "Encoding")); job.update (0.98, "Checking"); r.info = probe (part).info; r.bytes = part.getSize(); job.check(); putInPlace (part, out, replace);
+    runTool (a, job, progressOf (job, from, 0.98, secs, "Encoding")); job.update (0.98, "Checking"); r.info = probe (part, job).info; r.bytes = part.getSize(); job.check(); putInPlace (part, out, replace);
     r.file = out; if (opus && r.info.duration > 0) r.info.bitRate -= (int) ((double) r.art * 8 / r.info.duration); /* only the whole file is known, and the picture is not sound */ return r;
 }
 
@@ -111,7 +111,7 @@ Encoded encode (const Source& src, int rate, const ExportSettings& s, const juce
     }
     auto r = pack ({ "-f", bits == 16 ? "s16le" : bits == 24 ? "s32le" : "f32le", "-ar", String (s.sampleRate), "-ac", String (ch), "-i", raw.getFullPathName() }, codecArgs (s), s, secs, out, temp, job, 0.4, replace); r.clipped = clipped; return r;
 }
-Encoded copySound (const juce::File& from, const MediaInfo& info, const ExportSettings& s, const juce::File& out, const Job& job, bool replace) { checkTarget (s, out, replace); Temps temp; return pack ({ "-i", from.getFullPathName() }, { "-c:a", "copy" }, s, std::max (0.01, info.duration), out, temp, job, 0, replace); }
+Encoded copySound (const juce::File& from, const MediaInfo& info, const ExportSettings& s, const juce::File& out, const Job& job, bool replace) { checkTarget (s, out, replace); Temps temp; return pack (onlyFile (from), { "-c:a", "copy" }, s, std::max (0.01, info.duration), out, temp, job, 0, replace); }
 
 /** Puts each channel where it belongs in the smallest arrangement the format knows, without mixing any. Side and rear speakers stand in for each other where only one kind exists. Empty when there is no room for all. */
 static String placed (const String& kind, const juce::StringArray& from)
@@ -126,19 +126,19 @@ static String placed (const String& kind, const juce::StringArray& from)
 Encoded encodeSurround (const juce::File& from, const MediaInfo& info, const ExportSettings& s, const juce::File& out, const Job& job, bool replace)
 {
     checkTarget (s, out, replace); Temps temp; juce::StringArray f; const bool fewer = ! format (s.format).lossy && s.bitDepth < 32 && s.dither; if (s.sampleRate != info.sampleRate || fewer) f.add ("aresample=" + String (s.sampleRate) + (s.sampleRate != info.sampleRate ? ":resampler=soxr:precision=28" : "") + (fewer ? String (s.bitDepth == 16 ? ":osf=s16" : ":osf=s32:output_sample_bits=24") + ":dither_method=triangular" : String())); const bool lossy = format (s.format).lossy; const auto p = lossy ? placed (s.format, placesOf (info)) : String(); if (lossy ? p.isEmpty() : s.format == "flac" && info.channels > 8) throw std::runtime_error ((String (format (s.format).label) + " has no place for some channels of this file (" + (info.layout.isEmpty() ? String (info.channels) + " channels" : info.layout) + "). Choose " + (info.channels > 8 ? "WAV" : "FLAC or WAV") + ", or Stereo as the channels.").toStdString()); if (lossy) f.add (p);
-    juce::StringArray codec; if (! f.isEmpty()) codec.addArray ({ "-af", f.joinIntoString (",") }); codec.addArray (codecArgs (s)); if (s.format == "opus") codec.addArray ({ "-mapping_family", "1" }); /* the encoder leaves the channels in the wrong order unless it is told that they stand for speakers */ return pack ({ "-i", from.getFullPathName() }, codec, s, std::max (0.01, info.duration), out, temp, job, 0, replace);
+    juce::StringArray codec; if (! f.isEmpty()) codec.addArray ({ "-af", f.joinIntoString (",") }); codec.addArray (codecArgs (s)); if (s.format == "opus") codec.addArray ({ "-mapping_family", "1" }); /* the encoder leaves the channels in the wrong order unless it is told that they stand for speakers */ return pack (onlyFile (from), codec, s, std::max (0.01, info.duration), out, temp, job, 0, replace);
 }
 
 /** The loudness of more than two channels, from FFmpeg's meter. It knows what the rear channels weigh, and ours is made for stereo. */
 static LoudnessReport measureSurround (const juce::File& f, const MediaInfo& info, const Job& job)
 {
-    const auto text = runTool ({ toolPath ("ffmpeg"), "-hide_banner", "-nostdin", "-nostats", "-progress", "pipe:1", "-stats_period", "0.2", "-i", f.getFullPathName(), "-map", "0:a:0", "-af", "ebur128=peak=true:framelog=quiet", "-f", "null", "-" }, job, progressOf (job, 0, 1, std::max (0.01, info.duration), "")).fromLastOccurrenceOf ("Summary:", false, false); if (! text.contains ("I:")) throw std::runtime_error (("Could not measure " + f.getFileName()).toStdString());
+    juce::StringArray a { toolPath ("ffmpeg"), "-hide_banner", "-nostdin", "-nostats", "-progress", "pipe:1", "-stats_period", "0.2" }; a.addArray (onlyFile (f)); a.addArray ({ "-map", "0:a:0", "-af", "ebur128=peak=true:framelog=quiet", "-f", "null", "-" }); const auto text = runTool (a, job, progressOf (job, 0, 1, std::max (0.01, info.duration), "")).fromLastOccurrenceOf ("Summary:", false, false); if (! text.contains ("I:")) throw std::runtime_error (("Could not measure " + f.getFileName()).toStdString());
     auto value = [&text] (const char* name) { const auto v = text.fromFirstOccurrenceOf (name, false, false).trimStart(); return v.startsWith ("-inf") ? -INFINITY : v.getDoubleValue(); }; LoudnessReport r; r.integrated = value ("I:"); if (r.integrated <= -70) r.integrated = -INFINITY; r.range = value ("LRA:"); r.truePeakDb = r.samplePeakDb = value ("Peak:"); return r;
 }
 
 LoudnessReport measureFile (const juce::File& f, const Job& job)
 {
-    const auto info = probe (f).info; if (info.channels > 2) return measureSurround (f, info, job); Temps temp; const auto s = decode (f, info, info.sampleRate, temp (".f32"), job.part (0, 0.5));
+    const auto info = probe (f, job).info; if (info.channels > 2) return measureSurround (f, info, job); Temps temp; const auto s = decode (f, info, info.sampleRate, temp (".f32"), job.part (0, 0.5));
     const auto pcm = PcmFile::open (s); if (! pcm) throw std::runtime_error (("Could not read " + f.getFileName() + " back").toStdString()); LoudnessMeter m (info.sampleRate); constexpr int B = 1 << 14; std::vector<float> L (B), R (B); const std::vector<float> none (B);
     for (int64 at = 0; at < pcm->frames; at += B) { const int n = (int) std::min<int64> (B, pcm->frames - at); pcm->read (at, n, L.data(), R.data()); m.process (L.data(), pcm->channels == 1 ? none.data() : R.data(), n); if ((at & 0xfffff) == 0) job.update (0.5 + 0.5 * (double) at / (double) pcm->frames); } return m.report();
 }
