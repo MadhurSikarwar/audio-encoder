@@ -29,3 +29,11 @@ TEST ("what is left after removing silence stays in its order")
     // Sound at seconds 1, 3 and 5, and silence at the very beginning.
     const auto s = makeSource (SR * 7, 1, [] (int64 i, int) { return i / SR % 2 ? 0.1f * (float) (i / SR) : 0.f; }); Project p; const auto id = p.add (trackOf (s)).id; const auto left = keepOnly (p, p.track (id)->clips[0].id, { { SR, SR * 2 }, { SR * 3, SR * 4 }, { SR * 5, SR * 6 } }); CHECK (left.size() == 3); int64 last = -1; for (auto& x : left) { const auto* c = p.clip (x).second; CHECK (c != nullptr && c->start > last); if (c) last = c->start; }
 }
+TEST ("hiss, hum and swelling notes hold no strokes, while soft notes and strokes in noise are found")
+{
+    auto count = [] (const Source& s) { return (int) mapSound ({ s, 0, s.frames }, SR, {}).strokes.size(); }; const auto hiss = noise (1, 5);
+    CHECK (count (makeSource (SR * 10, 1, noise (0.2, 5))) == 0); CHECK (count (makeSource (SR * 10, 1, noise (0.0005, 5))) == 0); CHECK (count (makeSource (SR * 10, 1, [&] (int64 i, int c) { return 0.3f * (float) std::sin (2 * pi * 100 * (double) i / SR) + 0.001f * hiss (i, c); })) == 0); CHECK (count (makeSource (SR * 10, 1, [] (int64 i, int) { const double t = (double) i / SR; return (float) (0.3 * std::pow (std::sin (pi * t / 2), 2) * std::sin (2 * pi * 220 * t)); })) == 0);
+    // Notes that take 30 ms to rise, twice a second. The first lies at the very beginning.
+    CHECK (count (makeSource (SR * 10, 1, [&] (int64 i, int c) { const double t = (double) i / SR, u = std::fmod (t, 0.5); const int k = (int) (t / 0.5); return (float) (0.3 * std::min (1.0, u / 0.03) * std::exp (-u * 3) * std::sin (2 * pi * (220 + 30 * (k % 5)) * t)) + 0.001f * hiss (i, c); })) == 19);
+    juce::Random r (8); std::vector<Hit> hits; for (double t = 0.4; t < 9; t += 0.2 + r.nextDouble() * 0.4) hits.push_back ({ t, 0.2 + r.nextDouble() * 0.5, r.nextBool() ? 100.0 : 440.0 }); const auto n = count (drum (hits, 10, 0.02)); yosegi::test::check (std::abs (n - (int) hits.size()) <= 1, "strokes in noise", __FILE__, __LINE__, std::to_string (n) + " of " + std::to_string (hits.size()));
+}

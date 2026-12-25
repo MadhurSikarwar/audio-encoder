@@ -26,7 +26,7 @@ static std::vector<float> decimate (const std::vector<float>& x, int k, const Jo
 }
 
 /** Spectral flux on 40 mel bands, one value per hop, with the slow trend removed. */
-template <typename Read> static std::vector<double> onsets (Read&& read, int64 size, double sr, int N, int hop, const Job& job)
+template <typename Read> static std::vector<double> onsets (Read&& read, int64 size, double sr, int N, int hop, const Job& job, double* unit = nullptr)
 {
     const FFT fft (N); const auto win = makeWindow (Window::hann, N); constexpr int bands = 40; auto mel = [] (double f) { return 2595 * std::log10 (1 + f / 700); }; const double top = mel (std::min (sr / 2, 11000.0));
     std::vector<int> band ((size_t) N / 2 + 1); std::vector<double> width (bands); for (int k = 0; k <= N / 2; ++k) { const double m = mel (k * sr / N); band[(size_t) k] = m >= top || k == 0 ? -1 : (int) (m / top * bands); if (band[(size_t) k] >= 0) ++width[(size_t) band[(size_t) k]]; }
@@ -39,7 +39,7 @@ template <typename Read> static std::vector<double> onsets (Read&& read, int64 s
     for (int64 t = 0; t < n; ++t) { double s = 0; for (int b = 0; b < bands; ++b) { const double db = std::max (-80.0, 10 * std::log10 (levels[(size_t) (t * bands + b)] / peak + 1e-12)); if (t > 0) s += std::max (0.0, db - last[(size_t) b]); last[(size_t) b] = db; } out[(size_t) t] = s / bands; }
     const auto w = std::max<int64> (1, (int64) (0.4 * sr / hop)); std::vector<double> sum ((size_t) n + 1); for (size_t i = 0; i < out.size(); ++i) sum[i + 1] = sum[i] + out[i];
     for (int64 t = 0; t < n; ++t) { const int64 a = std::max<int64> (0, t - w / 2), b = std::min (n, t + w / 2 + 1); out[(size_t) t] = std::max (0.0, out[(size_t) t] - 0.6 * (sum[(size_t) b] - sum[(size_t) a]) / (double) (b - a)); }
-    double e = 0; for (double v : out) e += v * v; const double k = 1 / std::sqrt (e / (double) n + 1e-18); for (auto& v : out) v *= k; return out;
+    double e = 0; for (double v : out) e += v * v; const double k = 1 / std::sqrt (e / (double) n + 1e-18); for (auto& v : out) v *= k; if (unit) *unit = 1 / k; return out;
 }
 
 /** Lag at which b matches a, and how far that peak stands above the next one. */
@@ -90,7 +90,7 @@ SoundMap mapSound (const Span& s, int rate, const Job& job, bool strokes)
     const auto f = PcmFile::open (s.source); if (! f) throw std::runtime_error ("The audio for this clip is missing"); SoundMap m; m.rate = rate; m.frames = s.end - s.start; m.hop = std::max (1, rate / 500); job.update (0.05, "Listening");
     std::vector<float> l ((size_t) m.hop), r (l); for (int64 a = 0; a < m.frames; a += m.hop) { if ((m.level.size() & 0xfff) == 0) job.update (0.05 + (strokes ? 0.1 : 0.9) * (double) a / (double) std::max<int64> (1, m.frames)); const int n = (int) std::min<int64> (m.hop, m.frames - a); f->read (s.start + a, n, l.data(), r.data()); float top = 0; for (int i = 0; i < n; ++i) top = std::max ({ top, std::abs (l[(size_t) i]), std::abs (r[(size_t) i]) }); m.level.push_back ((float) std::max (-120.0, gainToDb (top))); } job.check(); if (! strokes) return m;
     // Strokes: moments where many bands get louder at once. The place found this way is a few milliseconds rough.
-    Pieces x (s); const int hop = std::max (16, juce::nextPowerOfTwo (rate / 400)), N = hop * 8; const auto e = onsets (x, x.size, rate, N, hop, job); job.update (0.8, "Finding strokes"); const int n = (int) e.size(), wide = std::max (1, (int) (0.025 * rate / hop)); const int ms = std::max (1, rate / 1000);
+    Pieces x (s); const int hop = std::max (16, juce::nextPowerOfTwo (rate / 400)), N = hop * 8; double unit = 0; const auto e = onsets (x, x.size, rate, N, hop, job, &unit); job.update (0.8, "Finding strokes"); const int n = (int) e.size(), wide = std::max (1, (int) (0.025 * rate / hop)); const int ms = std::max (1, rate / 1000);
     // Energy of the sound, of its first difference and of its second, summed up. A low note that is still ringing hardly shows in the last, where the attack of a stroke stands out. A soft low stroke under a high tone shows best in the first.
     // Only the 28 ms on both sides of a stroke are looked at.
     const int reach = 28 * ms, span = reach * 2; std::array<std::vector<double>, 3> sum; for (auto& q : sum) q.resize ((size_t) span + 1); std::vector<float> close ((size_t) span + 2); int64 base = 0;
@@ -98,14 +98,14 @@ SoundMap mapSound (const Span& s, int rate, const Job& job, bool strokes)
     auto within = [&] (size_t k, int64 from, int64 to) { return sum[k][(size_t) std::clamp<int64> (to - base, 0, span)] - sum[k][(size_t) std::clamp<int64> (from - base, 0, span)]; };
     for (int i = 0; i < n; ++i)
     {
-        const double v = e[(size_t) i]; if (v < 0.25) continue; bool top = true; for (int k = std::max (0, i - wide); k <= std::min (n - 1, i + wide) && top; ++k) top = e[(size_t) k] < v || (e[(size_t) k] == v && k >= i); if (! top) continue;
+        const double v = e[(size_t) i]; if (v < 0.25 || v * unit < 2) continue; /* hiss alone flickers by up to 1.4 dB */ bool top = true; for (int k = std::max (0, i - wide); k <= std::min (n - 1, i + wide) && top; ++k) top = e[(size_t) k] < v || (e[(size_t) k] == v && k >= i); if (! top) continue;
         // The exact beginning: where the three milliseconds that follow outweigh the three before by the most.
         const int64 mid = (int64) i * hop, lo = mid - 25 * ms, hi = mid + 25 * ms; if (mid < N || mid > m.frames - N) continue; /* the ends of the recording look like events themselves */ look (mid); const int step = std::max (1, ms / 8); int64 at = mid; double best = 0; for (size_t k = 0; k < 3; ++k)
         {
             double most = 0; for (int64 a = lo; a <= hi; a += step) most = std::max (most, within (k, a, a + 3 * ms)); if (most < 1e-14) continue;
             for (int64 a = lo; a <= hi; a += step) if (const double jump = (within (k, a, a + 3 * ms) + most * 0.003) / (within (k, a - 3 * ms, a) + most * 0.003); jump > best) { best = jump; at = a; }
         } if (best <= 0) continue; at = std::clamp<int64> (at - ms / 4, 0, m.frames - 1);
-        if (! m.strokes.empty() && at - m.strokes.back().frame < 8 * ms) { if ((float) v > m.strokes.back().strength) m.strokes.back() = { at, (float) v }; } else m.strokes.push_back ({ at, (float) v });
+        if (! m.strokes.empty() && at - m.strokes.back().frame < 8 * ms) { if ((float) v > m.strokes.back().strength) m.strokes.back() = { at, (float) v, (float) (v * unit) }; } else m.strokes.push_back ({ at, (float) v, (float) (v * unit) });
     } m.complete = true; return m;
 }
 

@@ -15,7 +15,7 @@ Beats findBeats (const Span&, int rate, const Job&);
 struct SoundMap
 {
     int rate = 48000; int64 frames = 0; std::vector<float> level; /* peak in dB, every two milliseconds */ int hop = 96;
-    struct Stroke { int64 frame; float strength; }; std::vector<Stroke> strokes; bool complete = false; // every possible beginning of a sound, weak ones included, once they have been looked for
+    struct Stroke { int64 frame; float strength; float rise = 0; /* how many dB louder it gets, on average over all pitches */ }; std::vector<Stroke> strokes; bool complete = false; // every possible beginning of a sound, weak ones included, once they have been looked for
 };
 /** Looking for strokes takes much longer than following the level, and finding silence does not need them. Memory stays small however long the recording is. */
 SoundMap mapSound (const Span&, int rate, const Job&, bool strokes = true);
