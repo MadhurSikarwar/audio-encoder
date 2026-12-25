@@ -50,6 +50,10 @@ jobs:
         run: scripts\ci-run.ps1 -Log speed.log build\yosegi_tests_artefacts\Release\yosegi_tests.exe speed
       - name: Window
         run: scripts\ci-run.ps1 -Log window.log build\yosegi_window_tests_artefacts\Release\yosegi_window_tests.exe
+      - name: Installer
+        run: |
+          scripts\ci-run.ps1 -Log setup-build.log scripts\ci-build.cmd YosegiSetup; if ($LASTEXITCODE) { exit 1 }
+          scripts\ci-run.ps1 -Log installer.log pwsh -NoProfile -File tests\installer.ps1 "$PWD\build"
       - name: Keep what was seen
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -133,6 +137,12 @@ jobs:
           scripts\ci-run.ps1 -Log helper.log python -m unittest discover -s tests/helper; if ($LASTEXITCODE) { exit 1 }
       - name: The setup says what it would do
         run: scripts\ci-run.ps1 -Log plan.log powershell -NoProfile -ExecutionPolicy Bypass -File helper\setup.ps1 -Plan -Cpu
+      - name: The setup installs FFmpeg
+        run: |
+          # For real, and once more over a download that was broken off.
+          $env:YOSEGI_HOME = "$env:RUNNER_TEMP\yosegi home"; New-Item -ItemType Directory $env:YOSEGI_HOME | Out-Null; [IO.File]::WriteAllBytes("$env:YOSEGI_HOME\ffmpeg-8.1.1.zip", [byte[]]::new(1000))
+          scripts\ci-run.ps1 -Log ffmpeg.log powershell -NoProfile -ExecutionPolicy Bypass -File helper\setup.ps1 -Part ffmpeg; if ($LASTEXITCODE) { exit 1 }
+          (& "$env:YOSEGI_HOME\ffmpeg\ffmpeg.exe" -hide_banner -version)[0]; if ((Get-ChildItem $env:YOSEGI_HOME).Name -ne 'ffmpeg') { throw 'Something was left behind' }
       - name: Known problems of the packages
         run: |
           scripts\ci-run.ps1 -Log known.log python scripts/lock.py --check

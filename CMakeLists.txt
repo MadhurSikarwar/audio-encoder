@@ -5,6 +5,10 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>") # no separate runtime to install
 
+if(MSVC)
+    add_link_options(/Brepro) # no time of building in the programs
+endif()
+
 # Other ways to build, for finding mistakes. Each needs a build folder of its own.
 option(YOSEGI_ASAN "Stop at the first access outside of memory (AddressSanitizer)" OFF)
 option(YOSEGI_UBSAN "Stop at the first undefined operation. Needs clang-cl" OFF)
@@ -83,7 +87,8 @@ juce_add_gui_app(Yosegi PRODUCT_NAME "Yosegi" COMPANY_NAME "Yosegi" VERSION ${PR
 target_sources(Yosegi PRIVATE src/app/Main.cpp)
 target_link_libraries(Yosegi PRIVATE yosegi_app)
 target_compile_definitions(Yosegi PRIVATE YOSEGI_VERSION="${PROJECT_VERSION}")
-add_custom_command(TARGET Yosegi POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/helper $<TARGET_FILE_DIR:Yosegi>/helper)
+file(GLOB HELPER_FILES ${CMAKE_SOURCE_DIR}/helper/*.py ${CMAKE_SOURCE_DIR}/helper/*.ps1 ${CMAKE_SOURCE_DIR}/helper/requirements*.txt)
+add_custom_command(TARGET Yosegi POST_BUILD COMMAND ${CMAKE_COMMAND} -E rm -rf $<TARGET_FILE_DIR:Yosegi>/helper COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:Yosegi>/helper COMMAND ${CMAKE_COMMAND} -E copy ${HELPER_FILES} $<TARGET_FILE_DIR:Yosegi>/helper)
 
 # The installer. scripts/package.ps1 adds the program itself to its end.
 juce_add_gui_app(YosegiSetup PRODUCT_NAME "YosegiSetup" COMPANY_NAME "Yosegi" VERSION ${PROJECT_VERSION} ICON_BIG assets/icon.png)

@@ -63,11 +63,16 @@ Written writeNow (const juce::File& target, const String& text, const juce::File
 String toolPath (const String& name)
 {
     const auto exe = name + (juce::SystemStats::getOperatingSystemType() & juce::SystemStats::Windows ? ".exe" : ""), beside = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getSiblingFile (exe).getFullPathName();
-    if (juce::File (beside).existsAsFile()) return beside;
+    if (juce::File (beside).existsAsFile()) return beside; if (const auto own = Folders::home().getChildFile ("ffmpeg").getChildFile (exe); own.existsAsFile()) return own.getFullPathName(); // where the setup puts the version that Yosegi is tested with
     for (auto& dir : juce::StringArray::fromTokens (juce::SystemStats::getEnvironmentVariable ("PATH", {}), ";", "\"")) if (juce::File::isAbsolutePath (dir)) if (auto f = juce::File (dir).getChildFile (exe); f.existsAsFile()) return f.getFullPathName();
     // Where winget puts it. Programs that were already running do not see it on PATH yet.
     if (const auto f = juce::File::getSpecialLocation (juce::File::windowsLocalAppData).getChildFile ("Microsoft\\WinGet\\Links").getChildFile (exe); f.existsAsFile()) return f.getFullPathName();
     fail (name + " was not found. Choose Set up extras in the File menu to install FFmpeg.");
+}
+
+bool ffmpegWorks()
+{
+    try { toolPath ("ffprobe"); const auto said = runTool ({ toolPath ("ffmpeg"), "-hide_banner", "-version" }, {}, {}, { 0, 60 }); for (auto* l : { "soxr", "mp3lame", "opus" }) if (! said.contains ("--enable-lib" + String (l))) return false; return true; } catch (const std::exception&) { return false; }
 }
 
 static bool isProgress (const String& l) { return l.containsChar ('=') && l.upToFirstOccurrenceOf ("=", false, false).trim().containsOnly ("abcdefghijklmnopqrstuvwxyz0123456789_"); }

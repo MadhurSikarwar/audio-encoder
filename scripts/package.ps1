@@ -1,17 +1,31 @@
 # Builds YosegiSetup.exe, one file that installs Yosegi on any Windows 10 or 11 computer.
-# Usage: powershell -ExecutionPolicy Bypass -File scripts\package.ps1
-$ErrorActionPreference = 'Stop'
-& "$PSScriptRoot\build.cmd" Yosegi YosegiSetup; if ($LASTEXITCODE -ne 0) { throw 'The build failed' }
-$out = Join-Path $env:USERPROFILE 'build\yosegi'; $app = Join-Path $out 'Yosegi_artefacts\Release'; $stub = Join-Path $out 'YosegiSetup_artefacts\Release\YosegiSetup.exe'; $target = Join-Path $out 'YosegiSetup.exe'
+# Usage: powershell -ExecutionPolicy Bypass -File scripts\package.ps1 [-Built folder] [-Out folder]
+#   -Built takes programs that are built already. The same programs always give the same file.
+# With a certificate, all programs in it are signed, and so is the file itself. docs/RELEASE.md says how.
+param([string]$Built, [string]$Out)
+$ErrorActionPreference = 'Stop'; $root = Split-Path $PSScriptRoot
+if (-not $Built) { & "$PSScriptRoot\build.cmd" Yosegi YosegiSetup; if ($LASTEXITCODE -ne 0) { throw 'The build failed' }; $Built = Join-Path $env:USERPROFILE 'build\yosegi' }
+if (-not $Out) { $Out = $Built }
+$stub = Join-Path $Built 'YosegiSetup_artefacts\Release\YosegiSetup.exe'; $target = Join-Path $Out 'YosegiSetup.exe'; $made = "$target.part"
 $stage = Join-Path ([IO.Path]::GetTempPath()) ('yosegi-package-' + [guid]::NewGuid().ToString('N').Substring(0, 8)); $zip = "$stage.zip"
 try {
     New-Item -ItemType Directory (Join-Path $stage 'helper') -Force | Out-Null
-    Copy-Item (Join-Path $app 'Yosegi.exe') $stage; Copy-Item "$PSScriptRoot\..\helper\separate.py", "$PSScriptRoot\..\helper\setup.ps1", "$PSScriptRoot\..\helper\requirements*.txt" (Join-Path $stage 'helper'); Copy-Item "$PSScriptRoot\..\README.md" (Join-Path $stage 'Read me.md')
-    Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, 'Optimal', $false)
-    # The program finds its files at its own end: the archive, its length, and a mark.
-    $data = [IO.File]::ReadAllBytes($zip); $f = [IO.File]::Create($target)
-    try { $s = [IO.File]::ReadAllBytes($stub); $f.Write($s, 0, $s.Length); $f.Write($data, 0, $data.Length); $n = [BitConverter]::GetBytes([int64]$data.Length); $f.Write($n, 0, 8); $m = [Text.Encoding]::ASCII.GetBytes('YOSEGI01'); $f.Write($m, 0, 8) } finally { $f.Close() }
+    Copy-Item (Join-Path $Built 'Yosegi_artefacts\Release\Yosegi.exe') $stage; Copy-Item $stub (Join-Path $stage 'Remove Yosegi.exe'); Copy-Item "$root\README.md" (Join-Path $stage 'Read me.md')
+    Copy-Item "$root\helper\separate.py", "$root\helper\setup.ps1", "$root\helper\requirements*.txt" (Join-Path $stage 'helper')
+    & "$PSScriptRoot\sign.ps1" (Join-Path $stage 'Yosegi.exe'), (Join-Path $stage 'Remove Yosegi.exe'); if ($LASTEXITCODE) { throw 'Signing failed' }
+
+    # Always in the same order and with the same date, so that two people who build the same get the same.
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $a = [IO.Compression.ZipFile]::Open($zip, 'Create')
+    try { foreach ($f in Get-ChildItem $stage -Recurse -File | Sort-Object { $_.FullName.ToLowerInvariant() }) { $e = $a.CreateEntry($f.FullName.Substring($stage.Length + 1).Replace('\', '/'), 'Optimal'); $e.LastWriteTime = [DateTimeOffset]::new(2020, 1, 1, 0, 0, 0, [TimeSpan]::Zero); $w = $e.Open(); try { $b = [IO.File]::ReadAllBytes($f.FullName); $w.Write($b, 0, $b.Length) } finally { $w.Dispose() } } }
+    finally { $a.Dispose() }
+
+    # The program finds the archive at its own end: the archive, its SHA-256, its length, and a mark. A signature comes after that and begins at a multiple of eight.
+    $data = [IO.File]::ReadAllBytes($zip); $s = [IO.File]::ReadAllBytes($stub); $sha = [Security.Cryptography.SHA256]::Create().ComputeHash($data); $gap = (8 - ($s.Length + $data.Length) % 8) % 8
+    $f = [IO.File]::Create($made); try { foreach ($part in $s, [byte[]]::new($gap), $data, $sha, [BitConverter]::GetBytes([int64]$data.Length), [Text.Encoding]::ASCII.GetBytes('YOSEGI02')) { $f.Write($part, 0, $part.Length) } } finally { $f.Close() }
+    & "$PSScriptRoot\sign.ps1" $made; if ($LASTEXITCODE) { throw 'Signing failed' }
+    Move-Item $made $target -Force
 }
-finally { foreach ($p in $stage, $zip) { if (Test-Path $p) { Remove-Item $p -Recurse -Force } } }
+finally { foreach ($p in $stage, $zip, $made) { if (Test-Path $p) { Remove-Item $p -Recurse -Force } } }
 "$((Get-FileHash $target -Algorithm SHA256).Hash.ToLower())  YosegiSetup.exe" | Out-File "$target.sha256" -Encoding ascii # to be published next to the file
-"$target, $([math]::Round((Get-Item $target).Length / 1MB, 1)) MB"
+"$target, $([math]::Round((Get-Item $target).Length / 1MB, 1)) MB, $(if ((Get-AuthenticodeSignature $target).SignerCertificate) { 'signed' } else { 'not signed' })"

@@ -17,9 +17,29 @@ function Install-Package([string]$what, [string]$id) {
     Invoke-Step "Installing $what" 'winget' @('install', '--id', $id, '--exact', '--silent', '--scope', 'user', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
 }
 
+$data = if ($env:YOSEGI_HOME) { $env:YOSEGI_HOME } else { Join-Path $env:USERPROFILE '.yosegi' }
+
+# FFmpeg is taken as it is if there is one that can do all that Yosegi asks of it. Otherwise the version that Yosegi is tested with is downloaded, and used only if it is that file to the last bit.
+$version = '8.1.1'; $sha = '49b28c5f16addd40239a66949973458769b7056fb7752c30ac0d53389d09a552'
+function Test-FFmpeg([string]$exe) { if (-not (Test-Path $exe) -or -not (Test-Path (Join-Path (Split-Path $exe) 'ffprobe.exe'))) { return $false }; $said = (& $exe -hide_banner -version 2>$null) -join ' '; [bool]($LASTEXITCODE -eq 0 -and -not ('soxr', 'mp3lame', 'opus' | Where-Object { $said -notmatch "--enable-lib$_" })) }
+function Install-FFmpeg {
+    $to = Join-Path $data 'ffmpeg'; $new = "$to.new"; $zip = Join-Path $data "ffmpeg-$version.zip"; $url = "https://github.com/GyanD/codexffmpeg/releases/download/$version/ffmpeg-$version-full_build.zip"
+    "Downloading FFmpeg $version, 240 MB..."; if ($Plan) { "  would download: $url"; return }
+    $drive = Get-PSDrive -Name (Split-Path $data -Qualifier).TrimEnd(':') -ErrorAction SilentlyContinue; if ($drive -and $drive.Free -lt 1GB) { "There is not enough room on drive $($drive.Name). FFmpeg needs about 1 GB while it is installed."; exit 1 }
+    New-Item -ItemType Directory -Force $data | Out-Null; $right = { (Test-Path $zip) -and (Get-FileHash $zip -Algorithm SHA256).Hash -eq $sha }
+    if (-not (& $right)) {
+        # curl is part of Windows. It goes on where an earlier try was broken off.
+        for ($i = 0; $i -lt 2 -and -not (& $right); $i++) { if ($i) { Remove-Item $zip -ErrorAction SilentlyContinue }; & "$env:SystemRoot\System32\curl.exe" -sSfL --proto '=https' --retry 5 --retry-delay 2 -C - -o $zip $url 2>&1 | ForEach-Object { "$_" } }
+        if (-not (& $right)) { Remove-Item $zip -ErrorAction SilentlyContinue; 'FFmpeg could not be downloaded, or it was not the file that was expected. Check the connection, then try again.'; exit 1 }
+    }
+    'Unpacking FFmpeg...'; if (Test-Path $new) { Remove-Item $new -Recurse -Force }; New-Item -ItemType Directory $new | Out-Null; Add-Type -AssemblyName System.IO.Compression.FileSystem; $a = [IO.Compression.ZipFile]::OpenRead($zip)
+    try { foreach ($n in 'bin/ffmpeg.exe', 'bin/ffprobe.exe', 'LICENSE') { $e = $a.GetEntry("ffmpeg-$version-full_build/$n"); if ($e) { [IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path $new (Split-Path $n -Leaf))) } } } finally { $a.Dispose() }
+    if (-not (Test-FFmpeg (Join-Path $new 'ffmpeg.exe'))) { 'FFmpeg does not run on this computer'; exit 1 }
+    if (Test-Path $to) { Remove-Item $to -Recurse -Force -ErrorAction SilentlyContinue }; try { Rename-Item $new $to -ErrorAction Stop } catch { "FFmpeg could not be put in its place: $($_.Exception.Message)"; exit 1 }; Remove-Item $zip -ErrorAction SilentlyContinue; 'FFmpeg is ready'
+}
 if ($Part -ne 'separation') {
-    $links = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\ffmpeg.exe'
-    if ((Test-Tool ffmpeg) -or (Test-Path $links)) { 'FFmpeg is ready' } else { Install-Package 'FFmpeg' 'Gyan.FFmpeg'; if (-not $Plan) { 'FFmpeg is ready' } }
+    $found = @((Join-Path $data 'ffmpeg\ffmpeg.exe')) + @(Get-Command ffmpeg.exe -CommandType Application -All -ErrorAction SilentlyContinue | ForEach-Object Source) + @(Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\ffmpeg.exe')
+    if ($found | Where-Object { Test-FFmpeg $_ } | Select-Object -First 1) { 'FFmpeg is ready' } else { Install-FFmpeg }
 }
 if ($Part -eq 'ffmpeg') { exit 0 }
 
@@ -31,7 +51,6 @@ if ($env:YOSEGI_PYTHON) {
     if ($gpu) { 'Separation is ready, in the Python that YOSEGI_PYTHON names'; exit 0 }
     "YOSEGI_PYTHON names $($env:YOSEGI_PYTHON), which cannot run Demucs. Yosegi does not change a Python of your own. Remove the variable, then try again."; exit 1
 }
-$data = if ($env:YOSEGI_HOME) { $env:YOSEGI_HOME } else { Join-Path $env:USERPROFILE '.yosegi' }
 $folder = Join-Path $data 'python'; $gpu = Test-Python (Join-Path $folder 'Scripts\python.exe')
 if ($gpu -and -not $Update) { "Separation is ready, graphics card $(if ("$gpu" -eq 'True') { 'in use' } else { 'not used' })"; exit 0 }
 

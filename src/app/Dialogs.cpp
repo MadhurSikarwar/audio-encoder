@@ -127,7 +127,7 @@ private:
     struct Part { ui::Button go { "Install" }; bool ready = false, busy = false, failed = false, renew = false; String note; }; std::array<Part, 2> part; Session& s; juce::Rectangle<int> row (size_t i) const { return getLocalBounds().withTrimmedTop (16 + (int) i * 84).withHeight (70); }
     void look()
     {
-        s.jobs.start ("Check extras", [] (const Job&) { bool f = true; try { toolPath ("ffmpeg"); toolPath ("ffprobe"); } catch (const std::exception&) { f = false; } return std::pair (f, separationSupport()); }, [w = SafePointer<ExtrasDialog> (this)] (const std::pair<bool, SeparationSupport>& r)
+        s.jobs.start ("Check extras", [] (const Job&) { const bool f = ffmpegWorks(); return std::pair (f, separationSupport()); }, [w = SafePointer<ExtrasDialog> (this)] (const std::pair<bool, SeparationSupport>& r)
         { if (! w) return; const bool ok[] { r.first, r.second.ready }; for (size_t i = 0; i < 2; ++i) { auto& q = w->part[i]; q.ready = ok[i]; if (ok[i]) { q.failed = false; q.note = i ? (r.second.gpu.isNotEmpty() ? "Ready, on " + r.second.gpu : String ("Ready, on the processor. A recent NVIDIA card would be many times faster.")) + (r.second.old ? ". A newer version of PyTorch than " + r.second.torch + " can be installed." : String()) : String ("Ready"); } q.renew = i && ok[i] && r.second.old; q.go.setButtonText (q.renew ? "Update" : ok[i] ? "Installed" : "Install"); q.go.setEnabled ((! ok[i] || q.renew) && ! q.busy); } w->repaint(); });
     }
     void run (size_t i)
