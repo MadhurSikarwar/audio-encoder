@@ -29,4 +29,11 @@ private:
 
 /** Gives a file its final name, and fails when something with that name is already there. */
 bool moveToNew (const juce::File& from, const juce::File& to);
+/** Puts a finished file in the place of another in one step, so that there is always a whole one. Tries again while a virus scanner or a cloud folder holds it. Returns 0, or what Windows says is wrong. */
+juce::uint32 moveOver (const juce::File& from, const juce::File& to, int tries = 5);
+/** Gives a finished file a name that nothing else has: "name.ext", "name (2).ext" and so on. Returns no file when none can be made in that folder. */
+juce::File moveToFree (const juce::File& from, const juce::File& folder, const juce::String& name, const juce::String& ext);
+/** What an error of Windows about a file means, in words. */
+juce::String fileProblem (juce::uint32 error);
+juce::uint32 lastFileError();
 } // namespace yosegi

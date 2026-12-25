@@ -61,4 +61,31 @@ void Process::kill()
 juce::uint32 Process::exitCode (int ms) { DWORD code = 1; if (WaitForSingleObject (process, (DWORD) ms) != WAIT_OBJECT_0) return 1; GetExitCodeProcess (process, &code); return code; }
 
 bool moveToNew (const juce::File& from, const juce::File& to) { return MoveFileExW (from.getFullPathName().toWideCharPointer(), to.getFullPathName().toWideCharPointer(), MOVEFILE_WRITE_THROUGH) != FALSE; }
+juce::uint32 lastFileError() { return GetLastError(); }
+juce::uint32 moveOver (const juce::File& from, const juce::File& to, int tries)
+{
+    const auto a = from.getFullPathName(), b = to.getFullPathName(); juce::uint32 e = 0;
+    for (int i = 0; i < std::max (1, tries); ++i)
+    {
+        // ReplaceFile keeps who may read the file and when it was made. Not every network drive knows it, and there has to be a file already.
+        if (i > 0) Sleep (100); juce::uint32 first = 0; if (to.existsAsFile()) { if (ReplaceFileW (b.toWideCharPointer(), a.toWideCharPointer(), nullptr, REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr)) return 0; first = GetLastError(); }
+        if (MoveFileExW (a.toWideCharPointer(), b.toWideCharPointer(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return 0; e = GetLastError(); if (first == ERROR_SHARING_VIOLATION) e = first; /* moving only says that it is not allowed */ if (! from.existsAsFile()) break;
+    }
+    return e ? e : 1;
+}
+juce::File moveToFree (const juce::File& from, const juce::File& folder, const juce::String& name, const juce::String& ext)
+{
+    // Looking first and writing then would leave a moment in which somebody else can take the name.
+    for (int i = 1; i < 10000; ++i) { const auto to = folder.getChildFile (name + (i > 1 ? " (" + juce::String (i) + ")" : juce::String()) + ext); if (moveToNew (from, to)) return to; const auto e = GetLastError(); if (e != ERROR_ALREADY_EXISTS && e != ERROR_FILE_EXISTS && ! to.exists()) { SetLastError (e); break; } } return {};
+}
+juce::String fileProblem (juce::uint32 e)
+{
+    switch (e)
+    {
+        case ERROR_DISK_FULL: case ERROR_HANDLE_DISK_FULL: case ERROR_DISK_QUOTA_EXCEEDED: return "The disk is full"; case ERROR_SHARING_VIOLATION: case ERROR_LOCK_VIOLATION: case ERROR_USER_MAPPED_FILE: return "Another program is using the file";
+        case ERROR_ACCESS_DENIED: return "Windows does not allow writing there, or the file is read-only"; case ERROR_WRITE_PROTECT: return "The disk is write-protected"; case ERROR_PATH_NOT_FOUND: case ERROR_FILE_NOT_FOUND: case ERROR_INVALID_DRIVE: case ERROR_NOT_READY: return "The folder is not there"; case ERROR_FILENAME_EXCED_RANGE: return "The name is too long"; case ERROR_INVALID_NAME: return "Windows does not allow this name";
+        case ERROR_BAD_NETPATH: case ERROR_BAD_NET_NAME: case ERROR_NETNAME_DELETED: case ERROR_NETWORK_UNREACHABLE: case ERROR_UNEXP_NET_ERR: return "The network drive does not answer"; default: break;
+    }
+    if (e >= 358 && e <= 404) return "The cloud folder does not let go of the file"; /* ERROR_CLOUD_FILE_... */ return e > 1 ? "Windows reports error " + juce::String ((int) e) : juce::String ("The file could not be written");
+}
 } // namespace yosegi

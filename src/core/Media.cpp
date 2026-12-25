@@ -12,13 +12,16 @@ juce::File Folders::home()
     static const auto f = [] { const auto env = juce::SystemStats::getEnvironmentVariable ("YOSEGI_HOME", {}); auto d = env.isNotEmpty() ? juce::File (env) : juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile (".yosegi"); d.createDirectory(); return d; }(); return f;
 }
 
-bool writeSafely (const juce::File& target, const String& text, const juce::File& backup, int tries)
+Written writeSafely (const juce::File& target, const String& text, const juce::File& backup, int tries)
 {
-    const auto part = target.getSiblingFile (target.getFileName() + ".part"); part.deleteFile(); const auto size = text.getNumBytesAsUTF8();
-    { juce::FileOutputStream o (part); bool ok = o.openedOk() && o.write (text.toRawUTF8(), size); o.flush(); if (! ok || o.getStatus().failed()) { part.deleteFile(); return false; } }
-    if (part.getSize() != (int64) size) { part.deleteFile(); return false; } if (backup != juce::File() && target.existsAsFile()) target.copyFileTo (backup);
-    // Virus scanners and cloud folders can hold a file for a moment.
-    for (int i = 0; i < tries; ++i) { if (i > 0) juce::Thread::sleep (100); if (part.replaceFileIn (target)) return true; } part.deleteFile(); return false;
+    // Whoever writes the same file at the same time, in this program or in another, waits for the other to finish.
+    juce::InterProcessLock lock ("yosegi-" + cacheKey (target.getFullPathName().toLowerCase())); if (! lock.enter (std::max (1, tries) * 1000)) return { false, true, "Another program is saving the same file" };
+    Temps temp; Written r; const auto size = text.getNumBytesAsUTF8(); auto beside = [&temp] (const juce::File& f) { return temp.add (f.getSiblingFile (f.getFileName() + "." + temp.id.substring (0, 8) + ".part")); }; const auto part = beside (target);
+    { juce::FileOutputStream o (part); bool ok = o.openedOk(); if (! ok) return { false, true, fileProblem (lastFileError()) }; ok = o.write (text.toRawUTF8(), size); o.flush(); if (! ok || o.getStatus().failed()) return { false, true, fileProblem (lastFileError()) }; }
+    if (juce::MemoryBlock back; ! part.loadFileAsData (back) || back.getSize() != size || std::memcmp (back.getData(), text.toRawUTF8(), size) != 0) return { false, true, "What was written cannot be read back" };
+    // The version before is copied first and gets its name last. So a save that fails leaves the one before that alone, and a copy that fails halfway never gets the name.
+    const bool keep = backup != juce::File() && target.existsAsFile(); const auto copy = keep ? beside (backup) : juce::File(); if (keep) { r.backup = target.copyFileTo (copy) && copy.hasIdenticalContentTo (target); copy.setReadOnly (false); }
+    if (const auto e = moveOver (part, target, tries)) { r.problem = fileProblem (e); return r; } r.ok = true; if (keep) r.backup = r.backup && moveOver (copy, backup, tries) == 0; return r;
 }
 
 String toolPath (const String& name)
@@ -153,15 +156,18 @@ Media importMedia (const juce::File& f, int rate, const Job& job)
     if (! out.existsAsFile())
     {
         const auto temp = out.getSiblingFile (out.getFileNameWithoutExtension() + "." + newId().substring (0, 6) + ".part"); struct Clean { juce::File f; ~Clean() { f.deleteFile(); } } clean { temp };
-        decode (f, p.info, rate, temp, job.part (0.05, 0.95, "Decoding")); if (! temp.moveFileTo (out)) fail ("Could not write to " + out.getParentDirectory().getFullPathName());
+        decode (f, p.info, rate, temp, job.part (0.05, 0.95, "Decoding")); if (! moveToNew (temp, out) && ! out.existsAsFile() /* the same sound may have been read twice at once */) fail ("Could not write to " + out.getParentDirectory().getFullPathName());
     }
     m.source = { out.getFullPathName(), out.getSize() / (4 * ch), ch }; return m;
 }
 
 juce::File extractOriginal (const juce::File& f, const juce::File& folder, const Job& job)
 {
-    const auto codec = probe (f).info.codec; static const std::map<String, String> ext { { "aac", ".m4a" }, { "alac", ".m4a" }, { "mp3", ".mp3" }, { "opus", ".opus" }, { "vorbis", ".ogg" }, { "flac", ".flac" }, { "ac3", ".ac3" }, { "eac3", ".eac3" } };
-    const auto it = ext.find (codec); const auto out = folder.getNonexistentChildFile (f.getFileNameWithoutExtension() + " (original audio)", codec.startsWith ("pcm_") ? ".wav" : it == ext.end() ? ".mka" : it->second);
-    try { juce::StringArray a { toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y" }; a.addArray (onlyFile (f)); a.addArray ({ "-map", "0:a:0", "-vn", "-c:a", "copy", out.getFullPathName() }); runTool (a, job); } catch (...) { out.deleteFile(); throw; } return out;
+    const auto p = probe (f, job); const auto codec = p.info.codec; static const std::map<String, String> ext { { "aac", ".m4a" }, { "alac", ".m4a" }, { "mp3", ".mp3" }, { "opus", ".opus" }, { "vorbis", ".ogg" }, { "flac", ".flac" }, { "ac3", ".ac3" }, { "eac3", ".eac3" } };
+    const auto it = ext.find (codec); const String end = codec.startsWith ("pcm_") ? ".wav" : it == ext.end() ? ".mka" : it->second; const auto name = f.getFileNameWithoutExtension() + " (original audio)"; if (! folder.isDirectory()) fail ("The folder does not exist: " + folder.getFullPathName());
+    // It gets its name once it is whole. Until then only this file is written, and only this one is deleted if something goes wrong.
+    Temps temp; const auto part = temp.add (folder.getChildFile (name + "." + temp.id.substring (0, 8) + ".part" + end)); juce::StringArray a { toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-n", "-progress", "pipe:1", "-stats_period", "0.2" }; a.addArray (onlyFile (f)); a.addArray ({ "-map", "0:a:0", "-vn", "-c:a", "copy", part.getFullPathName() });
+    runTool (a, job, [&] (const String& l) { if (l.startsWith ("out_time_us=") && p.info.duration > 0) job.update (l.substring (12).getDoubleValue() / 1e6 / p.info.duration); }); job.check();
+    const auto out = moveToFree (part, folder, name, end); if (out == juce::File()) fail ("Could not write to " + folder.getFullPathName() + ". " + fileProblem (lastFileError())); return out;
 }
 } // namespace yosegi

@@ -27,8 +27,9 @@ struct Temps
     juce::File operator() (const char* ext) { return add (Folders::cache ("bounces").getChildFile (id + ext)); } ~Temps() { for (auto& f : files) f.deleteFile(); }
 };
 
-/** Writes a file so that the old one stays whole until the new one is complete and on the disk. The version before can be kept in `backup`. */
-bool writeSafely (const juce::File& target, const String& text, const juce::File& backup = {}, int tries = 5);
+struct Written { bool ok = false, backup = true; /* false when the version before could not be kept */ String problem; explicit operator bool() const { return ok; } };
+/** Writes a file so that the old one stays whole until the new one is complete, on the disk and read back. The version before can be kept in `backup`. */
+Written writeSafely (const juce::File& target, const String& text, const juce::File& backup = {}, int tries = 5);
 
 /** Finds ffmpeg or ffprobe next to the app, then on PATH. */
 String toolPath (const String& name);

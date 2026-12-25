@@ -59,7 +59,7 @@ void coverJpeg (const juce::File& from, const juce::File& jpg, const Job& job)
 
 void putInPlace (const juce::File& part, const juce::File& to, bool replace)
 {
-    if (replace ? part.replaceFileIn (to) : moveToNew (part, to)) return; if (! replace && to.exists()) throw std::runtime_error ((to.getFileName() + " is already there").toStdString()); throw std::runtime_error (("Could not write " + to.getFullPathName() + ". It may be open in another program.").toStdString());
+    juce::uint32 e = 0; if (replace) e = moveOver (part, to); else if (! moveToNew (part, to)) e = std::max (1u, lastFileError()); if (e == 0) return; if (! replace && to.exists()) throw std::runtime_error ((to.getFileName() + " is already there").toStdString()); throw std::runtime_error (("Could not write " + to.getFullPathName() + ". " + fileProblem (e) + ".").toStdString());
 }
 static void checkTarget (const ExportSettings& s, const juce::File& out, bool replace)
 {

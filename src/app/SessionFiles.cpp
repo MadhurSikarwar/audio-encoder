@@ -18,18 +18,23 @@ Project Session::withPluginState() const
 void Session::replace (Project p, const File& f, bool unsaved)
 {
     // Only now is the old project really gone, and its recovery copy with it.
-    if (! unsaved || current->id != p.id) autosaveFile (current->id).deleteFile(); slicing.reset(); audio.player().stop(); if (audio.recording()) audio.stopRecording(); plugins.closeAll(); wanted.clear(); if (referenceOn) { referenceOn = false; audio.setReference (nullptr, 0, false); } past.clear(); future.clear(); lastKey.clear(); clips.clear(); chosen.clear(); range.reset(); rangeTracks.clear(); region.reset(); lanes.clear(); peakCache.clear(); current = std::make_shared<const Project> (std::move (p)); saved = unsaved ? nullptr : current; autosaved = nullptr; file = f; savedAt = {}; track = current->tracks.empty() ? "master" : current->tracks[0]->id; bars = TempoMap (*current);
+    if (! unsaved || current->id != p.id) dropCopy(); slicing.reset(); audio.player().stop(); if (audio.recording()) audio.stopRecording(); plugins.closeAll(); wanted.clear(); if (referenceOn) { referenceOn = false; audio.setReference (nullptr, 0, false); } past.clear(); future.clear(); lastKey.clear(); clips.clear(); chosen.clear(); range.reset(); rangeTracks.clear(); region.reset(); lanes.clear(); peakCache.clear(); current = std::make_shared<const Project> (std::move (p)); saved = unsaved ? nullptr : current; autosaved = nullptr; file = f; savedAt = {}; track = current->tracks.empty() ? "master" : current->tracks[0]->id; bars = TempoMap (*current);
     { const auto* t = current->track (track); audio.setKeyboardTrack (track, t && playsNotes (*t)); } audio.sync (*current); audio.engine().tapHash = Engine::hash (track); audio.player().seek (0); fit(); notify (everything);
 }
 void Session::newProject() { replace (Project(), {}, false); }
 
-bool Session::save (const File& target)
+/** Stands for what a file holds, or is empty when it cannot be read. */
+static String contentOf (const File& f) { try { return f.existsAsFile() ? contentHash (f, {}) : String(); } catch (const std::exception&) { return {}; } }
+
+bool Session::save (const File& target, bool anyway)
 {
-    auto f = target.withFileExtension ("yosegi"); Project p = withPluginState(); if (p.name == "Untitled" || file == File()) p.name = f.getFileNameWithoutExtension(); auto v = toVar (p);
+    auto f = target.withFileExtension ("yosegi"); if (! anyway && f == file && onDisk.isNotEmpty()) if (const auto now = contentOf (f); now.isNotEmpty() && now != onDisk) { say (f.getFileName() + " has been changed by another program or on another computer since this version of it was opened. Saving now replaces that.", true, "Save anyway", [this, f] { save (f, true); }); return false; }
+     Project p = withPluginState(); if (p.name == "Untitled" || file == File()) p.name = f.getFileNameWithoutExtension(); auto v = toVar (p);
     // Relative paths let a project folder be moved or copied to another computer.
     if (auto* a = v["media"].getArray()) for (auto& m : *a) if (const auto o = reachable (m["originalPath"].toString(), f); o.existsAsFile() && o.getFullPathName().substring (0, 2) == f.getFullPathName().substring (0, 2)) m.getDynamicObject()->setProperty ("relativePath", o.getRelativePathFrom (f.getParentDirectory()));
-    if (! writeSafely (f, juce::JSON::toString (v), f.getSiblingFile (f.getFileName() + ".bak"))) { say ("Could not save to " + f.getFullPathName() + ". What was saved there before is unchanged.", true); return false; }
-    current = std::make_shared<const Project> (std::move (p)); saved = current; file = f; savedAt = juce::Time::getCurrentTime(); lastKey.clear(); clearAutosave(); remember (f); notify (projectChange | saveChange); return true;
+    const auto text = juce::JSON::toString (v); const auto done = writeSafely (f, text, f.getSiblingFile (f.getFileName() + ".bak")); if (! done) { say ("Could not save to " + f.getFullPathName() + ". " + done.problem + ". What was saved there before is unchanged.", true); return false; }
+    if (! done.backup) say ("Saved, but the version before could not be kept as " + f.getFileName() + ".bak", true);
+    current = std::make_shared<const Project> (std::move (p)); saved = current; file = f; onDisk = contentOf (f); savedAt = juce::Time::getCurrentTime(); lastKey.clear(); clearAutosave(); remember (f); notify (projectChange | saveChange); return true;
 }
 
 /** Far more than the notes, curves and plugin settings of any song take. */
@@ -39,14 +44,14 @@ void Session::open (const File& f)
 {
     try
     {
-        auto v = readJson (f, mostBytes); if (auto* a = v["media"].getArray()) for (auto& m : *a) if (auto* o = m.getDynamicObject(); o && ! reachable (m["originalPath"].toString(), f).existsAsFile()) if (const auto r = m["relativePath"].toString(); r.isNotEmpty()) if (const auto x = reachable (f.getParentDirectory().getChildFile (r).getFullPathName(), f); x.existsAsFile()) o->setProperty ("originalPath", x.getFullPathName());
-        restore (projectFrom (v), f, false);
+        const auto was = contentOf (f); auto v = readJson (f, mostBytes); if (auto* a = v["media"].getArray()) for (auto& m : *a) if (auto* o = m.getDynamicObject(); o && ! reachable (m["originalPath"].toString(), f).existsAsFile()) if (const auto r = m["relativePath"].toString(); r.isNotEmpty()) if (const auto x = reachable (f.getParentDirectory().getChildFile (r).getFullPathName(), f); x.existsAsFile()) o->setProperty ("originalPath", x.getFullPathName());
+        restore (projectFrom (v), f, false, was);
     }
     catch (const std::exception& e) { say (f.existsAsFile() ? f.getFileName() + ": " + e.what() : "File not found: " + f.getFullPathName(), true); }
 }
 
 /** Rebuilds whatever the cache no longer holds, then shows the project. */
-void Session::restore (Project p, const File& f, bool unsaved)
+void Session::restore (Project p, const File& f, bool unsaved, const String& was, const File& copy)
 {
     keepOwnCache (p); if (! mayOpen (p.exporting.cover, f)) p.exporting.cover.clear(); struct Result { Project project; juce::StringArray missing; };
     jobs.start ("Open " + p.name, [p, f] (const Job& job)
@@ -61,11 +66,11 @@ void Session::restore (Project p, const File& f, bool unsaved)
         for (auto& id : owners (q)) { const auto lostRoom = [] (const Effect& e) { return e.impulse.frames > 0 && ! present (e.impulse); }; if (const auto& fx = *q.effectsOf (id); std::none_of (fx.begin(), fx.end(), lostRoom)) continue; for (auto& e : *q.editEffects (id)) if (lostRoom (e)) { try { e.impulse = importMedia (reachable (e.impulsePath, f), q.sampleRate, job).source; } catch (const Cancelled&) { throw; } catch (const std::exception&) { r.missing.add (File (e.impulsePath).getFileName()); } } }
         for (auto& id : ids) for (auto& c : q.edit (id)->clips) if (const auto m = q.media.find (c.mediaId); m != q.media.end()) { if (present (c.source) && present (c.dry)) continue; try { const auto s = renderRecipe (m->second.source, q.sampleRate, { c.speed, c.semitones, c.keepPitch, c.reversed, c.edits }, job); c.source = s.first; c.dry = s.second; } catch (const Cancelled&) { throw; } catch (const std::exception&) {} }
         return r;
-    }, [this, f, unsaved, was = current] (const Result& r)
+    }, [this, f, unsaved, before = current, was, copy] (const Result& r)
     {
-        auto show = [this, f, unsaved, r] { replace (r.project, f, unsaved); if (f != File()) remember (f); if (! r.missing.isEmpty()) { const bool gone = ! missing().empty(); say ((gone ? "Could not find: " : "Changed since last time: ") + r.missing.joinIntoString (", ") + (gone ? ". Those clips stay silent until you show where the files are." : ""), gone, gone ? "Search a folder..." : "", [this] { if (openDialog) openDialog ("search", {}); }); }
+        auto show = [this, f, unsaved, r, was, copy] { replace (r.project, f, unsaved); onDisk = was; recovered = copy; if (copy != File()) ownCopies.insert (copy.getFullPathName()); if (f != File()) remember (f); if (! r.missing.isEmpty()) { const bool gone = ! missing().empty(); say ((gone ? "Could not find: " : "Changed since last time: ") + r.missing.joinIntoString (", ") + (gone ? ". Those clips stay silent until you show where the files are." : ""), gone, gone ? "Search a folder..." : "", [this] { if (openDialog) openDialog ("search", {}); }); }
             if (const auto far = strangePlaces (r.project, f); ! far.isEmpty() && ! r.missing.isEmpty()) askForPlaces (far, [this, f] { if (f != File()) open (f); }); tellMissingPlugins(); };
-        if (current == was) show(); else safely (show); // the old project was changed while this one loaded
+        if (current == before) show(); else safely (show); // the old project was changed while this one loaded
     });
 }
 
@@ -112,14 +117,15 @@ void Session::relink (const std::map<String, File>& found, bool lookAround)
 
 /* ---------- recovery ---------- */
 File Session::autosaveFile (const String& id) const { const auto d = Folders::home().getChildFile ("autosave"); d.createDirectory(); return recoveryFile (d, id); }
-void Session::clearAutosave() { autosaveFile (current->id).deleteFile(); autosaved = current; }
+void Session::dropCopy() { if (const auto f = autosaveFile (current->id); ownCopies.contains (f.getFullPathName())) f.deleteFile(); if (recovered != File()) recovered.deleteFile(); recovered = File(); }
+void Session::clearAutosave() { dropCopy(); autosaved = current; }
 std::vector<Autosaved> Session::autosaves() const
 {
     // One that cannot be read is left alone. Another program may be holding it, and somebody may still get something out of it.
     std::vector<Autosaved> r; for (auto& f : Folders::home().getChildFile ("autosave").findChildFiles (File::findFiles, false, "*.json")) try { if (f.isSymbolicLink()) continue; const auto v = readJson (f, mostBytes); if (v["project"].isObject()) r.push_back ({ f, v["project"]["name"].toString(), v["path"].toString(), juce::Time ((int64) v["saved"]) }); } catch (const std::exception&) {}
     std::sort (r.begin(), r.end(), [] (auto& a, auto& b) { return a.saved > b.saved; }); return r;
 }
-void Session::recover (const Autosaved& a) { try { restore (projectFrom (readJson (a.file, mostBytes)["project"]), File::isAbsolutePath (a.path) ? File (a.path) : File(), true); } catch (const std::exception& e) { say (e.what(), true); } }
+void Session::recover (const Autosaved& a) { try { const auto f = File::isAbsolutePath (a.path) ? File (a.path) : File(); restore (projectFrom (readJson (a.file, mostBytes)["project"]), f, true, f.getLastModificationTime() > a.saved ? "newer than the copy" : contentOf (f), a.file); } catch (const std::exception& e) { say (e.what(), true); } }
 void Session::discard (const Autosaved& a) { a.file.deleteFile(); }
 
 /* ---------- lists and presets ---------- */
