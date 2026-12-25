@@ -17,7 +17,10 @@ const Track* Project::track (const String& trackId) const
 Track* Project::edit (const String& trackId)
 {
     const int i = indexOf (trackId); if (i < 0 && trackId != "master") return nullptr;
-    auto& slot = i < 0 ? master : tracks[(size_t) i]; auto copy = std::make_shared<Track> (*slot); auto* p = copy.get(); slot = std::move (copy); return p;
+    auto& slot = i < 0 ? master : tracks[(size_t) i];
+    // A track that belongs to this project alone has not been published yet. Every track is made as a changeable one.
+    if (slot.use_count() == 1) { std::atomic_thread_fence (std::memory_order_acquire); return const_cast<Track*> (slot.get()); }
+    auto copy = std::make_shared<Track> (*slot); auto* p = copy.get(); slot = std::move (copy); return p;
 }
 
 Track& Project::add (Track t, int index)

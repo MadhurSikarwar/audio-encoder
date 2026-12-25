@@ -87,7 +87,7 @@ struct Engine::ClipPlan
     std::vector<SlotPlan> chain; int late = 0; int64 tail = 0; std::shared_ptr<bool> running; // effects of its own, their delay, how long they ring on, and whether they were heard last time
     /** Level at a frame counted from the clip's start, which may lie a little outside it. */
     double level (int64 i) const { return edge (i) * lineGain (clip, i); }
-    double edge (int64 i) const { if (i < 0) return gain * (0.5 - 0.5 * std::cos (pi * (double) (i + lips.before + 1) / (lips.before + 1))); if (i >= clip.length) return gain * (0.5 + 0.5 * std::cos (pi * (double) (i - clip.length + 1) / (lips.after + 1))); return i < clip.fadeIn || clip.length - i <= clip.fadeOut ? gain * fadeGain (clip, i) : gain; }
+    double edge (int64 i) const { const double g = gain * lipIn (lips, i) * (tail > 0 ? 1 : lipOut (lips, clip.length, i)); return i >= 0 && i < clip.length && (i < clip.fadeIn || clip.length - i <= clip.fadeOut) ? g * fadeGain (clip, i) : g; } // with effects that ring on, the end fades on its way into them instead
     int64 from() const { return clip.start - lips.before; } int64 to() const { return clip.end() + lips.after; }
 };
 struct Engine::Edge { int from; bool pre, main; double gain; std::shared_ptr<DelayLine> delay; std::shared_ptr<Smooth> smooth; std::vector<AutoPoint> points; };
@@ -231,13 +231,14 @@ void Engine::run (NodePlan& p, int64 pos, int n, bool rolling, bool dry, Input i
             // Effects hear half a second of what comes before the clip, so that they have settled when it starts, and are fed ahead by their own delay.
             const int64 fed = out + c.late, warm = c.from() - (int64) (sr * 0.5); if (fed + n <= warm || out >= c.to() + c.tail) { *c.running = false; continue; } if (! std::exchange (*c.running, true)) for (auto& s : c.chain) s.slot->reset();
             std::fill_n (a.data(), n, 0.f); std::fill_n (b.data(), n, 0.f); const auto& file = dry ? c.dry : c.wet; if (const int64 s = std::max (fed, warm), e = std::min (fed + n, c.to()); file && e > s) file->read (c.clip.offset + s - c.clip.start, (int) (e - s), a.data() + (s - fed), b.data() + (s - fed));
+            if (c.tail > 0) for (int i = 0; i < n; ++i) if (const int64 at = fed + i - c.clip.start; at >= c.clip.length - c.lips.out && at < c.clip.length + c.lips.after) { const double g = lipOut (c.lips, c.clip.length, at); a[(size_t) i] = (float) (a[(size_t) i] * g); b[(size_t) i] = (float) (b[(size_t) i] * g); }
             for (auto& s : c.chain) { if (s.synced()) s.follow (fed, 0, current->tempo, sr); s.slot->process (a.data(), b.data(), n, dry, sr, a.data(), b.data()); }
             const double last = c.tail > 0 ? c.gain * lineGain (c.clip, c.clip.length - 1) : 0; for (int i = 0; i < n; ++i) { const int64 at = out + i - c.clip.start; if (at < -c.lips.before) continue; const double g = at < c.clip.length + (c.tail > 0 ? 0 : c.lips.after) ? c.level (at) : c.tail > 0 ? last * std::max (0.0, 1 - (double) (at - c.clip.length) / (double) c.tail) : 0; L[i] += (float) (a[(size_t) i] * g); R[i] += (float) (b[(size_t) i] * g); } continue;
         }
         const int64 s = std::max (out, c.from()), e = std::min (out + n, c.to()); if (e <= s) continue;
         const auto& file = dry ? c.dry : c.wet; if (! file) continue;
         const int m = (int) (e - s), at = (int) (s - out); const int64 rel = s - c.clip.start; file->read (c.clip.offset + rel, m, a.data(), b.data());
-        const bool plain = c.clip.level.empty() && rel >= c.clip.fadeIn && rel >= 0 && c.clip.length - rel - m >= c.clip.fadeOut && rel + m <= c.clip.length;
+        const bool plain = c.clip.level.empty() && rel >= std::max<int64> (c.clip.fadeIn, c.lips.in) && c.clip.length - rel - m >= std::max<int64> (c.clip.fadeOut, c.lips.out);
         for (int i = 0; i < m; ++i) { const double g = plain ? c.gain : c.level (rel + i); L[at + i] += (float) (a[(size_t) i] * g); R[at + i] += (float) (b[(size_t) i] * g); }
     }
     if (p.monitor && in.channels && p.input < in.count) { const float *l = in.channels[p.input], *r = p.stereoIn && p.input + 1 < in.count ? in.channels[p.input + 1] : l; for (int i = 0; i < n; ++i) { L[i] += l[i]; R[i] += r[i]; } }

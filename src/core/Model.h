@@ -168,7 +168,7 @@ struct Project
     Project();
     /** Looks up a track, a bus or the master. */
     const Track* track (const String& trackId) const;
-    /** Gives a private copy of a track to change. Null when it does not exist. */
+    /** Gives a private copy of a track to change, made only while another project still shares it. Null when it does not exist. */
     Track* edit (const String& trackId);
     Track& add (Track t, int index = -1);
     int indexOf (const String& trackId) const;

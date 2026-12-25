@@ -13,8 +13,13 @@ std::optional<Clip> splitClip (Clip&, int64 at);
 std::vector<Clip> playedClips (const Track&, bool crossfade);
 
 /** How far a clip is heard beyond its edges, so that a cut in the middle of a sound does not click. The clip itself keeps its level right up to the cut.
-    Nothing is added where the sound carries on in the next clip, where a fade already does the work, or where the recording itself begins or ends. */
-struct Lips { int before = 0, after = 0; };
+    Nothing is added where the sound carries on in the next clip, where a fade already does the work, or where the recording itself begins or ends.
+    Where two clips meet, one takes over from the other within a shared stretch, and their gains add up to one, so a join is never louder than what it joins.
+    That stretch lies before the join when it can, which keeps the attack of the second clip whole. `in` and `out` say how much of it lies inside a clip. */
+struct Lips { int before = 0, after = 0, in = 0, out = 0; };
+/** Level at a frame counted from the start of a clip, for its beginning and for its end. */
+double lipIn (const Lips&, int64 frame);
+double lipOut (const Lips&, int64 length, int64 frame);
 std::vector<Lips> cutLips (const std::vector<Clip>& played, int length);
 
 /** The frame near `at` where the sound of a clip passes through zero, within `reach` on both sides. Gives `at` when there is none. */
@@ -30,7 +35,7 @@ struct Recorded { String trackId; Media media; int64 start = 0; int64 punchIn = 
 String placeRecording (Project&, const Recorded&);
 
 /** A stretch of time on some tracks. With clips named, only those are meant. */
-struct Selection { int64 start = 0, end = 0; std::set<String> tracks; std::vector<String> clips; bool covers (const String& track, const Clip&) const; };
+struct Selection { int64 start = 0, end = 0; std::set<String> tracks, clips; bool covers (const String& track, const Clip&) const; };
 /** True when there is anything of a clip inside. */
 bool touches (const Project&, const Selection&);
 /** Cuts out what lies inside and leaves a gap. */
@@ -47,10 +52,12 @@ void changeVolume (Project&, const Selection&, double db, int sampleRate);
 /** Highest level in a selection as it is played, before track effects. */
 double peakOf (const Project&, const Selection&);
 
-/** Keeps only these stretches of a clip, given in timeline frames. Returns the pieces. */
+/** Keeps only these stretches of a clip, given in timeline frames. Returns the pieces in order of time. */
 std::vector<String> keepOnly (Project&, const String& clipId, const std::vector<std::pair<int64, int64>>&);
-/** Splits a clip at several places. Returns the pieces. */
+/** Splits a clip at several places. Returns the pieces in order of time. */
 std::vector<String> splitAt (Project&, const String& clipId, std::vector<int64>);
+/** Moves these clips up against each other, on each track in the order in which they are heard. The first one stays. */
+void closeUp (Project&, const std::vector<String>& clipIds);
 
 /** Pieces of clips, with starts counted from the beginning of what was copied. */
 struct Copied { struct Piece { String track; Clip clip; }; std::vector<Piece> pieces; int64 length = 0; bool empty() const { return pieces.empty(); } };
@@ -60,6 +67,9 @@ Copied copyClips (const Project&, const std::vector<String>& clipIds);
 std::vector<String> paste (Project&, const Copied&, int64 at, const String& onto, bool makeRoom);
 /** The same clip under a new name, for copies. */
 Clip twinOf (const Clip&);
+
+/** Removes clips and leaves their places empty. */
+void removeClips (Project&, const std::vector<String>& clipIds);
 
 /** Removes clips and moves what follows on the same tracks to the left, closing the gaps. */
 void removeAndClose (Project&, const std::vector<String>& clipIds);

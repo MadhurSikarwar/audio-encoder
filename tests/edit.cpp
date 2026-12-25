@@ -18,7 +18,7 @@ TEST ("deleting clips closes the gap on their own track only")
 }
 TEST ("time can be cut out of, and pushed into, the whole project")
 {
-    const auto ramp = makeSource (SR * 4, 1, [] (int64 i, int) { return (float) i / (SR * 8.f); }); Project p; auto t = trackOf (ramp); t.volume = { { 0, 0 }, { SR, -6 }, { 3 * SR, 0 } }; const auto id = p.add (t).id; p.markers = { { "m1", "in", SR * 3 / 2, Marker::Kind::section }, { "m2", "after", SR * 3, Marker::Kind::section } }; p.loop = true; p.loopStart = SR / 2; p.loopEnd = 3 * SR;
+    const auto ramp = makeSource (SR * 4, 1, [] (int64 i, int) { return (float) i / (SR * 8.f); }); Project p; p.softCuts = false; auto t = trackOf (ramp); t.volume = { { 0, 0 }, { SR, -6 }, { 3 * SR, 0 } }; const auto id = p.add (t).id; p.markers = { { "m1", "in", SR * 3 / 2, Marker::Kind::section }, { "m2", "after", SR * 3, Marker::Kind::section } }; p.loop = true; p.loopStart = SR / 2; p.loopEnd = 3 * SR;
     cutTime (p, SR, 2 * SR); CHECK (p.end() == 3 * SR); CHECK (p.markers.size() == 1 && p.markers[0].frame == 2 * SR); CHECK (p.loopEnd == 2 * SR); CHECK (p.track (id)->volume.size() == 2); p.edit (id)->volume.clear(); auto a = bounce (p, 0, 3 * SR); CHECK_NEAR (a.at (SR - 1), (SR - 1) / (SR * 8.0), 1e-6); CHECK_NEAR (a.at (SR), 2 * SR / (SR * 8.0), 1e-6);
     insertTime (p, SR, SR); CHECK (p.end() == 4 * SR); a = bounce (p, 0, 4 * SR); CHECK (a.at (SR + 100) == 0.f); CHECK_NEAR (a.at (2 * SR), 2 * SR / (SR * 8.0), 1e-6); CHECK (p.markers[0].frame == 3 * SR);
 }
@@ -100,4 +100,19 @@ TEST ("a reverb on a clip rings on after it, and a compressor is settled when it
 {
     const auto s = makeSource (SR * 4, 1, tone (400, 0.5)); Project p; const auto id = p.add (trackOf (s)).id; const auto x = isolate (p, { SR, SR * 2, { id }, {} })[0]; std::erase_if (p.edit (id)->clips, [&] (auto& c) { return c.id != x; }); p.editClip (x).second->effects = { makeEffect (FxType::reverb, { { "mix", 40 }, { "decay", 2 } }) }; auto a = bounce (p, 0, SR * 4); CHECK (a.level (0, SR - 100) < -200); CHECK (a.level (SR * 2 + 2400, SR * 2 + 9600) > -45); CHECK (a.level (SR * 7 / 2, SR * 4) < a.level (SR * 2 + 2400, SR * 2 + 9600) - 15);
     p.editClip (x).second->effects = { makeEffect (FxType::compressor, { { "threshold", -30 }, { "ratio", 10 }, { "attack", 60 } }) }; a = bounce (p, 0, SR * 4); CHECK_NEAR (a.level (SR + 100, SR + 1300), a.level (SR * 3 / 2, SR * 3 / 2 + 1200), 0.3); CHECK (a.level (SR * 2 + 200, SR * 4) < -200);
+}
+/** Highest sample in a stretch. */
+static double peak (const Audio& a, int64 from, int64 to) { double m = 0; for (int64 i = from; i < to; ++i) m = std::max (m, (double) std::abs (a.at (i))); return m; }
+TEST ("a join is never louder than the sounds that meet there")
+{
+    // A steady value shows any overlap at once: two pieces of 0.6 that add up would reach 1.2.
+    const auto s = makeSource (SR * 4, 1, [] (int64, int) { return 0.6f; }); auto top = [&] (const std::function<void (Project&, const String&)>& f) { Project p; const auto id = p.add (trackOf (s)).id; f (p, id); return peak (bounce (p, 0, SR * 4), 0, SR * 4); };
+    auto louder = [&] (const char* what, const std::function<void (Project&, const String&)>& f) { const double t = top (f); yosegi::test::check (t < 0.6001, what, __FILE__, __LINE__, std::to_string (t)); };
+    louder ("closed gap", [] (Project& p, const String& id) { closeSelection (p, { SR, SR * 2, { id }, {} }); });
+    louder ("change of gain", [] (Project& p, const String& id) { auto* t = p.edit (id); auto r = *splitClip (t->clips[0], SR); r.gainDb = -0.01; t->clips.push_back (r); });
+    louder ("short fade in", [] (Project& p, const String& id) { closeSelection (p, { SR, SR * 2, { id }, {} }); p.edit (id)->clips[1].fadeIn = 48; });
+    louder ("short fade out", [] (Project& p, const String& id) { closeSelection (p, { SR, SR * 2, { id }, {} }); p.edit (id)->clips[0].fadeOut = 48; });
+    louder ("effect that rings on", [] (Project& p, const String& id) { closeSelection (p, { SR, SR * 2, { id }, {} }); p.edit (id)->clips[0].effects = { makeEffect (FxType::reverb, { { "mix", 0 } }) }; });
+    for (int gap : { 1, 20, 47, 48, 60 }) louder ("small gap", [gap] (Project& p, const String& id) { closeSelection (p, { SR, SR * 2, { id }, {} }); p.edit (id)->clips[1].start += gap; });
+    louder ("start of a recording", [] (Project& p, const String& id) { auto* t = p.edit (id); t->clips[0].length = SR; auto c = twinOf (t->clips[0]); c.start = SR; t->clips.push_back (c); });
 }

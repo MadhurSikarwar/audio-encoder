@@ -74,14 +74,32 @@ std::vector<Clip> playedClips (const Track& t, bool crossfade)
     return v;
 }
 
+double lipIn (const Lips& l, int64 i) { return i < l.in ? 0.5 - 0.5 * std::cos (pi * (double) (i + l.before + 1) / (l.before + l.in + 1)) : 1; }
+double lipOut (const Lips& l, int64 length, int64 i) { return i >= length - l.out ? 0.5 + 0.5 * std::cos (pi * (double) (i - length + l.out + 1) / (l.out + l.after + 1)) : 1; }
+
 std::vector<Lips> cutLips (const std::vector<Clip>& v, int length)
 {
-    std::vector<Lips> r (v.size());
-    for (size_t i = 0; i < v.size(); ++i)
+    std::vector<Lips> r (v.size()); auto carriesOn = [] (const Clip& a, const Clip& b) { return a.end() == b.start && a.source == b.source && a.offset + a.length == b.offset && a.gainDb == b.gainDb; };
+    std::vector<size_t> order; for (size_t i = 0; i < v.size(); ++i) if (! v[i].midi) order.push_back (i); std::stable_sort (order.begin(), order.end(), [&] (size_t a, size_t b) { return v[a].start < v[b].start; });
+    // For each clip the one that begins where it ends, or less than `length` later. One that carries on with the same sound comes first.
+    std::vector<size_t> next (v.size(), v.size()); std::vector<bool> into (v.size()), from (v.size());
+    for (auto i : order)
     {
-        const auto& c = v[i]; if (c.midi) continue; auto joins = [&] (const Clip& a, const Clip& b) { return a.end() == b.start && a.source == b.source && a.offset + a.length == b.offset && a.gainDb == b.gainDb; };
-        const bool from = std::any_of (v.begin(), v.end(), [&] (auto& o) { return &o != &c && joins (o, c); }), into = std::any_of (v.begin(), v.end(), [&] (auto& o) { return &o != &c && joins (c, o); });
-        if (! from && c.fadeIn < length && c.offset > 0) r[i].before = (int) std::min<int64> ({ length, c.offset, c.start }); if (! into && c.fadeOut < length) r[i].after = (int) std::clamp<int64> (c.source.frames - c.offset - c.length, 0, length);
+        const auto end = v[i].end(); for (auto it = std::lower_bound (order.begin(), order.end(), end, [&] (size_t k, int64 f) { return v[k].start < f; }); it != order.end() && v[*it].start < end + length; ++it)
+        {
+            if (*it == i) continue; if (carriesOn (v[i], v[*it])) { into[i] = from[*it] = true; next[i] = v.size(); break; } if (next[i] == v.size()) next[i] = *it;
+        }
+    }
+    for (auto i : order)
+    {
+        const auto& c = v[i]; if (! from[i] && c.fadeIn < length && c.offset > 0) r[i].before = (int) std::min<int64> ({ length, c.offset, c.start }); if (! into[i] && c.fadeOut < length) r[i].after = (int) std::clamp<int64> (c.source.frames - c.offset - c.length, 0, length);
+    }
+    for (auto i : order)
+    {
+        if (next[i] == v.size() || from[next[i]]) continue; const auto &a = v[i], &b = v[next[i]]; auto &x = r[i], &y = r[next[i]]; const int gap = (int) (b.start - a.end());
+        y.before = (int) std::min<int64> (y.before, a.length / 2 + gap);
+        if (y.before >= gap) { y.in = gap > 0 ? 0 : (int) std::min<int64> ({ x.after, length - y.before, b.length / 2 }); x.out = y.before - gap; x.after = std::min (x.after, gap + y.in); }
+        else if (x.after > 0) { x.after = std::min (x.after, gap - y.before); x.out = (int) std::min<int64> (length - x.after, a.length / 2); } // too little lies before the second clip, so the first is gone by then
     }
     return r;
 }
@@ -133,7 +151,12 @@ String placeRecording (Project& p, const Recorded& r)
     t->clips.push_back (c); return c.id;
 }
 
-bool Selection::covers (const String& track, const Clip& c) const { return c.start < end && c.end() > start && (clips.empty() ? tracks.contains (track) : std::find (clips.begin(), clips.end(), c.id) != clips.end()); }
+void removeClips (Project& p, const std::vector<String>& ids)
+{
+    const std::set<String> gone (ids.begin(), ids.end()); auto in = [&] (const Clip& c) { return gone.contains (c.id); }; for (auto& id : trackIds (p)) if (const auto& c = p.track (id)->clips; std::any_of (c.begin(), c.end(), in)) std::erase_if (p.edit (id)->clips, in);
+}
+
+bool Selection::covers (const String& track, const Clip& c) const { return c.start < end && c.end() > start && (clips.empty() ? tracks.contains (track) : clips.contains (c.id)); }
 bool touches (const Project& p, const Selection& s) { for (auto& t : p.tracks) for (auto& c : t->clips) if (s.covers (t->id, c)) return true; return false; }
 
 std::vector<String> isolate (Project& p, const Selection& s)
@@ -149,7 +172,7 @@ std::vector<String> isolate (Project& p, const Selection& s)
     std::sort (found.begin(), found.end()); std::vector<String> ids; for (auto& f : found) ids.push_back (f.second); return ids;
 }
 
-void clearSelection (Project& p, const Selection& s) { const auto ids = isolate (p, s); for (auto& id : ids) if (auto [t, c] = p.editClip (id); c) std::erase_if (t->clips, [&id = id] (auto& x) { return x.id == id; }); }
+void clearSelection (Project& p, const Selection& s) { const auto ids = isolate (p, s); removeClips (p, ids); }
 
 void closeSelection (Project& p, const Selection& s)
 {
@@ -191,8 +214,17 @@ std::vector<String> splitAt (Project& p, const String& id, std::vector<int64> at
 }
 std::vector<String> keepOnly (Project& p, const String& id, const std::vector<std::pair<int64, int64>>& keep)
 {
-    std::vector<int64> at; for (auto& k : keep) { at.push_back (k.first); at.push_back (k.second); } std::vector<String> left; auto* t = p.edit (p.clip (id).first ? p.clip (id).first->id : String()); if (! t) return left; const auto pieces = splitAt (p, id, at); t = p.edit (p.clip (pieces[0]).first->id);
-    std::erase_if (t->clips, [&] (auto& c) { if (std::find (pieces.begin(), pieces.end(), c.id) == pieces.end()) return false; const auto mid = c.start + c.length / 2; const bool in = std::any_of (keep.begin(), keep.end(), [&] (auto& k) { return mid >= k.first && mid < k.second; }); if (in) left.push_back (c.id); return ! in; }); return left;
+    std::vector<int64> at; for (auto& k : keep) { at.push_back (k.first); at.push_back (k.second); } std::vector<String> left; auto* t = p.edit (p.clip (id).first ? p.clip (id).first->id : String()); if (! t) return left; const auto pieces = splitAt (p, id, at); t = p.edit (p.clip (pieces[0]).first->id); const std::set<String> made (pieces.begin(), pieces.end()); std::set<String> stay;
+    std::erase_if (t->clips, [&] (auto& c) { if (! made.contains (c.id)) return false; const auto mid = c.start + c.length / 2; const bool in = std::any_of (keep.begin(), keep.end(), [&] (auto& k) { return mid >= k.first && mid < k.second; }); if (in) stay.insert (c.id); return ! in; }); for (auto& x : pieces) if (stay.contains (x)) left.push_back (x); return left;
+}
+void closeUp (Project& p, const std::vector<String>& ids)
+{
+    const std::set<String> chosen (ids.begin(), ids.end());
+    for (auto& id : trackIds (p))
+    {
+        if (std::none_of (p.track (id)->clips.begin(), p.track (id)->clips.end(), [&] (auto& c) { return chosen.contains (c.id); })) continue;
+        std::vector<Clip*> v; for (auto& c : p.edit (id)->clips) if (chosen.contains (c.id)) v.push_back (&c); std::stable_sort (v.begin(), v.end(), [] (auto* a, auto* b) { return a->start < b->start; }); for (size_t i = 1; i < v.size(); ++i) v[i]->start = v[i - 1]->end();
+    }
 }
 
 double peakOf (const Project& p, const Selection& s)
@@ -226,7 +258,7 @@ std::vector<String> paste (Project& p, const Copied& what, int64 at, const Strin
 
 void removeAndClose (Project& p, const std::vector<String>& ids)
 {
-    auto gone = [&] (const Clip& c) { return std::find (ids.begin(), ids.end(), c.id) != ids.end(); };
+    const std::set<String> chosen (ids.begin(), ids.end()); auto gone = [&] (const Clip& c) { return chosen.contains (c.id); };
     for (auto& id : trackIds (p))
     {
         if (! std::any_of (p.track (id)->clips.begin(), p.track (id)->clips.end(), gone)) continue;
