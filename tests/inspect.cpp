@@ -68,6 +68,21 @@ TEST ("inspect: repairs do what they say, in a new file")
     // Rebuilt peaks are closer to what was there before they were cut.
     { const auto whole = makeSource (SR * 2, 1, [] (int64 k, int) { return music (k, 0); }), cut = makeSource (SR * 2, 1, [] (int64 k, int) { return juce::jlimit (-0.6f, 0.6f, music (k, 0)); }); Temps temp; Treatment p; p.clipping = true; p.ceiling = 20; const auto back = treat (cut, SR, p, false, temp, {}); CHECK (back.frames == SR * 2 && back.channels == 1); const auto a = PcmFile::open (whole), b = PcmFile::open (cut), c = PcmFile::open (back); double old = 0, mended = 0; for (int64 k = 9600; k < SR * 2 - 9600; ++k) { old += juce::square (b->data()[k] - a->data()[k]); mended += juce::square (c->data()[k] - a->data()[k]); } that (10 * std::log10 (mended / old) < -12, "closer to the original", String (10 * std::log10 (mended / old), 1) + " dB", __LINE__); }
 }
+TEST ("inspect: no repair makes a file clip")
+{
+    // The mean lies on one side and the higher peak on the other, so centring raises that peak.
+    auto lean = [] (double size, double off) { return [=] (int64 i, int) { const double p = 2 * pi * 180 * (double) i / SR; return (float) ((off - size * (std::cos (p) + 0.5 * std::cos (2 * p) + 0.33 * std::cos (3 * p))) * std::min (1.0, (double) i / 960)); }; }; // a start at full level would count as a peak itself
+    const auto dir = folder();
+    const auto i = inspect (fileOf ("lean.wav", makeSource (SR * 3, 2, lean (0.58, 0.18))), {}); CHECK (i.clipped == 0 && i.loudness.truePeakDb < -0.9); auto t = treatmentFor (i, -1); choose (t, Finding::offset, true); const auto r = repair (i, t, dir.getChildFile ("upright.wav"), false, {}); const auto m = inspect (r.file, {}); that (m.clipped == 0 && r.clipped == 0 && m.loudness.truePeakDb <= -1 + 0.05, "centred without damage", String (m.clipped) + " clipped, peak " + String (m.loudness.truePeakDb, 2), __LINE__); CHECK_NEAR (treated (i, t, {}).loudness.truePeakDb, m.loudness.truePeakDb, 0.05);
+    // Nobody asked for a file that already is above the ceiling to be turned down, so other repairs keep its level.
+    const auto hot = inspect (fileOf ("hot.wav", makeSource (SR * 5, 2, [] (int64 k, int) { return k < SR * 2 ? 0.f : 0.97f * (float) std::sin (2 * pi * 300 * (double) k / SR); })), {}); auto u = treatmentFor (hot, -1); choose (u, Finding::emptyStart, true); CHECK_NEAR (inspect (repair (hot, u, dir.getChildFile ("hot cut.wav"), false, {}).file, {}).loudness.truePeakDb, hot.loudness.truePeakDb, 0.05);
+}
+TEST ("inspect: a file that has changed is not repaired with old results")
+{
+    const auto dir = folder(); auto with = [] (double quiet) { return makeSource (SR * 3, 1, [=] (int64 i, int) { return i < quiet * SR ? 0.f : music (i, 0) * 0.5f; }); }; const auto f = fileOf ("moving.wav", with (1)); const auto i = inspect (f, {}); auto t = treatmentFor (i, -1); choose (t, Finding::emptyStart, true); const auto out = dir.getChildFile ("moved.wav"); auto why = [&] { try { repair (i, t, out, false, {}); } catch (const std::exception& e) { return String::fromUTF8 (e.what()); } return String(); };
+    // Another recording of the same length, put there with the old date.
+    const auto date = f.getLastModificationTime(); fileOf ("moving.wav", with (0)); f.setLastModificationTime (date); const auto said = why(); that (said.contains ("moving.wav has changed") && ! out.exists(), "it says so", said, __LINE__); fileOf ("moving.wav", with (1)); CHECK (why().isEmpty()); CHECK_NEAR (probe (out).info.duration, 2.05, 0.02); out.deleteFile(); f.deleteFile(); CHECK (why().contains ("not found") && ! out.exists());
+}
 TEST ("inspect: cutting silence, and putting channels right")
 {
     CHECK (grouped (999) == "999" && grouped (1000) == "1,000" && grouped (1234567) == "1,234,567" && grouped (-1234) == "-1,234" && decibels (-0.04) == "0.0" && decibels (-1.25).startsWith ("-1."));

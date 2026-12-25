@@ -44,6 +44,8 @@ juce::StringArray placesOf (const MediaInfo&);
 /** Decodes the sound of a file to raw floats, folding more than two channels into two. The usual fold leaves out the low and the height speakers. With `everyone`, each speaker is heard on its own side or on both. */
 Source decode (const juce::File&, const MediaInfo&, int rate, const juce::File& to, const Job&, bool everyone = false);
 
+/** Stands for what is in a file, whatever its name and date say. */
+String contentHash (const juce::File&, const Job&);
 /** Decodes any audio or video file to cached PCM at the project rate; the same content is decoded only once. */
 Media importMedia (const juce::File&, int rate, const Job&);
 /** Copies the audio stream out of a file without decoding it. */

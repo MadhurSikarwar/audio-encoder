@@ -38,7 +38,7 @@ static void measure (Inspection& r, const Job& job)
 
 Inspection inspect (const juce::File& f, const Job& job)
 {
-    if (! f.existsAsFile()) throw std::runtime_error (("File not found: " + f.getFullPathName()).toStdString()); job.update (0, "Reading"); Inspection r; r.file = f; r.info = probe (f).info; r.bytes = f.getSize(); r.files = std::make_shared<Temps>(); const int ch = r.info.channels; const auto raw = (*r.files) (".f32"); const auto show = job.part (0.02, 0.55, "Reading");
+    if (! f.existsAsFile()) throw std::runtime_error (("File not found: " + f.getFullPathName()).toStdString()); job.update (0, "Reading"); Inspection r; r.file = f; r.hash = contentHash (f, job); r.info = probe (f).info; r.bytes = f.getSize(); r.files = std::make_shared<Temps>(); const int ch = r.info.channels; const auto raw = (*r.files) (".f32"); const auto show = job.part (0.02, 0.55, "Reading");
     runTool ({ toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y", "-progress", "pipe:1", "-stats_period", "0.2", "-i", f.getFullPathName(), "-map", "0:a:0", "-vn", "-f", "f32le", "-c:a", "pcm_f32le", raw.getFullPathName() }, show, [&] (const String& l) { if (l.startsWith ("out_time_us=") && r.info.duration > 0) show.update (l.substring (12).getDoubleValue() / 1e6 / r.info.duration); });
     r.frames = raw.getSize() / (4 * ch); r.sound = { raw.getFullPathName(), r.frames, ch };
     measure (r, job.part (0.55, 0.9)); if (ch > 2) r.loudness = measureFile (f, job.part (0.9, 1, "Measuring")); return r;
@@ -86,7 +86,7 @@ std::vector<Finding> judge (const Inspection& i, double ceiling)
     if (i.twins) r.push_back ({ Finding::twins, false, "Both channels are the same", "It is mono in a stereo file. A mono file would sound the same and be smaller.", {}, {} }); std::stable_sort (r.begin(), r.end(), [] (auto& a, auto& b) { return a.serious > b.serious; }); return r;
 }
 
-Treatment treatmentFor (const Inspection& i, double ceiling) { Treatment t; t.ceiling = ceiling; t.from = i.start; t.to = i.end; for (size_t c = 0; c < std::min<size_t> (2, i.offset.size()); ++c) { t.shift[c] = i.offset[c]; t.middle[c] = i.middle[c]; } t.good = i.top.size() == 2 && i.top[1] > i.top[0] ? 1 : 0; return t; }
+Treatment treatmentFor (const Inspection& i, double ceiling) { Treatment t; t.ceiling = ceiling; t.before = i.loudness.truePeakDb; t.from = i.start; t.to = i.end; for (size_t c = 0; c < std::min<size_t> (2, i.offset.size()); ++c) { t.shift[c] = i.offset[c]; t.middle[c] = i.middle[c]; } t.good = i.top.size() == 2 && i.top[1] > i.top[0] ? 1 : 0; return t; }
 static bool* switchOf (Treatment& t, Finding::Kind k) { switch (k) { case Finding::clipping: return &t.clipping; case Finding::peaks: return &t.peaks; case Finding::clicks: return &t.clicks; case Finding::offset: return &t.offset; case Finding::deadChannel: return &t.fill; case Finding::opposed: return &t.flip; case Finding::emptyStart: return &t.start; case Finding::emptyEnd: return &t.end; case Finding::silent: case Finding::twins: break; } return nullptr; }
 void choose (Treatment& t, Finding::Kind k, bool on) { if (auto* b = switchOf (t, k)) *b = on; }
 bool chosen (const Treatment& t, Finding::Kind k) { auto copy = t; const auto* b = switchOf (copy, k); return b && *b; }
@@ -95,7 +95,7 @@ Source treat (const Source& s, int rate, const Treatment& t, bool cut, Temps& te
 {
     if (s.channels > 2) throw std::runtime_error ("Repairing works on mono and stereo files"); const bool mono = s.channels == 1; std::vector<std::unique_ptr<Processor>> fx; if (t.clipping) fx.push_back (effect (FxType::declip, rate, { { "output", 0 } })); if (t.clicks) fx.push_back (effect (FxType::declick, rate, {}));
     // A little of the silence stays, so that the first sound does not start with a jump.
-    const int64 keep = rate / 20, a = cut && t.start ? std::max<int64> (0, t.from - keep) : 0, b = cut && t.end ? std::min (s.frames, t.to + keep * 4) : s.frames, fade = rate / 200; const auto id = newId().substring (0, 8); const auto first = temp (("." + id + ".f32").toRawUTF8()), second = temp (("." + id + ".down.f32").toRawUTF8()); LoudnessMeter m (rate); std::vector<float> y (kBlock * 2); const std::array<float, kBlock> none {};
+    const int64 keep = rate / 20, a = cut && t.start ? std::max<int64> (0, t.from - keep) : 0, b = cut && t.end ? std::min (s.frames, t.to + keep * 4) : s.frames, fade = rate / 200; const auto id = newId().substring (0, 8); const auto first = temp (("." + id + ".f32").toRawUTF8()); LoudnessMeter m (rate); std::vector<float> y (kBlock * 2); const std::array<float, kBlock> none {};
     // The peaks of a wave that is off centre were cut off at two different levels. The repair looks for one, so both are brought to the same while it works.
     { PcmWriter w (first); const float ml = t.clipping ? (float) t.middle[0] : 0, mr = t.clipping ? (float) t.middle[1] : 0, sl = t.offset ? (float) t.shift[0] : 0, sr = t.offset ? (float) t.shift[1] : 0;
       through (s, fx, job.part (0, 0.8), [&] (float* L, float* R, int n) { for (int i = 0; i < n; ++i) { L[i] -= ml; if (! mono) R[i] -= mr; } }, [&] (float* L, float* R, int64 at, int n)
@@ -104,14 +104,14 @@ Source treat (const Source& s, int rate, const Treatment& t, bool cut, Temps& te
           const int from = (int) std::clamp<int64> (a - at, 0, n), to = (int) std::clamp<int64> (b - at, 0, n); if (to <= from) return; size_t k = 0;
           for (int i = from; i < to; ++i) { float g = 1; if (a > 0) g = std::min (g, (float) (at + i - a) / (float) fade); if (b < s.frames) g = std::min (g, (float) (b - 1 - at - i) / (float) fade); L[i] *= g; R[i] *= g; y[k++] = L[i]; if (! mono) y[k++] = R[i]; } m.process (L + from, mono ? none.data() : R + from, to - from); w.write (y.data(), (int64) k);
       }); w.finish(); }
-    Source r { first.getFullPathName(), b - a, s.channels }; const double tp = m.report().truePeakDb; if (! (t.peaks || t.clipping) || tp <= t.ceiling) return r;
-    // Rebuilt peaks are higher than what was left of them, and would be cut off again in the file. Turning everything down leaves the sound as it is, which a limiter would not.
-    const float g = (float) dbToGain (t.ceiling - tp - 0.02); const auto in = PcmFile::open (r); if (! in) throw std::runtime_error ("The sound is missing"); PcmWriter w (second); std::vector<float> z (1 << 15); const int64 all = in->frames * in->channels; for (int64 at = 0; at < all; at += (int64) z.size()) { const auto n = (size_t) std::min<int64> ((int64) z.size(), all - at); for (size_t i = 0; i < n; ++i) z[i] = in->data()[at + (int64) i] * g; w.write (z.data(), (int64) n); job.update (0.8 + 0.2 * (double) at / (double) all); } w.finish(); return { second.getFullPathName(), r.frames, r.channels };
+    Source r { first.getFullPathName(), b - a, s.channels }; const double tp = m.report().truePeakDb, most = t.peaks || t.clipping ? t.ceiling : std::max (t.ceiling, t.before);
+    // Rebuilt peaks are higher than what was left of them, and centring can raise a peak as well. Neither may be cut off in the new file.
+    return tp <= most + 0.01 ? r : turned (r, most - tp - 0.02, temp, job.part (0.8, 1));
 }
 
 Inspection treated (const Inspection& i, const Treatment& t, const Job& job)
 {
-    Inspection r; r.file = i.file; r.info = i.info; r.bytes = i.bytes; r.files = std::make_shared<Temps>(); r.sound = treat (i.sound, i.rate(), t, false, *r.files, job.part (0, 0.8, "Repairing")); r.frames = r.sound.frames; measure (r, job.part (0.8, 1)); return r;
+    Inspection r; r.file = i.file; r.hash = i.hash; r.info = i.info; r.bytes = i.bytes; r.files = std::make_shared<Temps>(); r.sound = treat (i.sound, i.rate(), t, false, *r.files, job.part (0, 0.8, "Repairing")); r.frames = r.sound.frames; measure (r, job.part (0.8, 1)); return r;
 }
 
 Source playable (const Inspection& i, int rate, const Job& job)
@@ -122,6 +122,8 @@ Source playable (const Inspection& i, int rate, const Job& job)
 
 Converted repair (const Inspection& i, const Treatment& t, const juce::File& to, bool replace, const Job& job)
 {
-    ConvertSettings c; c.sound.format = to.hasFileExtension ("wav") ? "wav" : "flac"; c.sound.sampleRate = c.sound.channels = 0; c.sound.bitDepth = 24; c.copy = false; c.treat = [t] (const Source& s, int rate, Temps& temp, const Job& j) { return treat (s, rate, t, true, temp, j); }; return convert (i.file, c, to, replace, job);
+    if (i.file.existsAsFile() && contentHash (i.file, job) != i.hash) throw std::runtime_error ((i.file.getFileName() + " has changed since it was inspected. Open it here again to look at it as it is now.").toStdString());
+    // The sound comes from the inspection itself, so what was judged is what is repaired. The file only adds its tags and artwork.
+    ConvertSettings c; c.sound.format = to.hasFileExtension ("wav") ? "wav" : "flac"; c.sound.sampleRate = c.sound.channels = 0; c.sound.bitDepth = 24; c.copy = false; c.treat = [t, sound = i.sound, was = i.rate(), held = i.files] (const Source&, int rate, Temps& temp, const Job& j) { if (rate != was) throw std::runtime_error ("The file has changed since it was inspected"); return treat (sound, rate, t, true, temp, j); }; return convert (i.file, c, to, replace, job);
 }
 } // namespace yosegi

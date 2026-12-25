@@ -78,7 +78,7 @@ Probe probe (const juce::File& f)
     i.duration = s["duration"].toString().getDoubleValue(); if (i.duration <= 0) i.duration = fmt["duration"].toString().getDoubleValue(); if (i.sampleRate <= 0 || i.channels <= 0) fail (f.getFileName() + " has an unreadable audio stream"); if (i.container.contains ("ogg")) readTags (p.tags, s["tags"]); /* Ogg keeps its tags with the sound */ readTags (p.tags, fmt["tags"]); return p;
 }
 
-static String contentHash (const juce::File& f, const Job& job)
+String contentHash (const juce::File& f, const Job& job)
 {
     juce::FileInputStream in (f); if (! in.openedOk()) fail ("Cannot open " + f.getFullPathName());
     // Two 64-bit FNV-style lanes over whole blocks: quick, and collisions between a user's own files are not a concern.
