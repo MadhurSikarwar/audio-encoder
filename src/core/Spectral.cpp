@@ -52,15 +52,29 @@ static bool painted (const SpectralEdit& e, double t, double sr, int N, std::vec
     } return any;
 }
 
+/** Adds up overlapping windows and writes each moment into the sound as soon as no later window reaches it. Windows only read from their own beginning on, so none sees what an earlier one has changed, and an edit of an hour takes no more memory than one of a second. */
+class Overlap
+{
+public:
+    Overlap (float* to, int channels, int64 from, int64 length, int size, int64 fade) : data (to), ch (channels), a (from), span (length), N (size), ramp (fade), sum ((size_t) (size * channels)) {}
+    /** The window that begins at t, counted from the beginning of the edit. Later ones begin later. */
+    void add (int64 t, const std::vector<double>& re, const std::vector<double>& im, const std::vector<float>& win) { flush (t); for (int i = 0; i < N; ++i) if (const int64 p = t + i; p >= 0 && p < span) { auto* s = sum.data() + (p % N) * ch; s[0] += re[(size_t) i] * win[(size_t) i] / 1.5; if (ch > 1) s[1] += im[(size_t) i] * win[(size_t) i] / 1.5; } }
+    /** Writes everything before t. */
+    void flush (int64 t) { for (t = std::min (t, span); done < t; ++done) { const int64 edge = std::min (done, span - 1 - done); const double env = edge < ramp ? 0.5 - 0.5 * std::cos (pi * (edge + 0.5) / (double) ramp) : 1; auto* s = sum.data() + (done % N) * ch; for (int c = 0; c < ch; ++c) { data[(a + done) * ch + c] += (float) (s[c] * env); s[c] = 0; } } }
+
+private:
+    float* data; const int ch; const int64 a, span; const int N; const int64 ramp; int64 done = 0; std::vector<double> sum;
+};
+
 /** Edits whose strength changes over time: painted ones, and repairs. */
 static void applyShaped (float* data, int ch, int64 frames, double sr, const SpectralEdit& e, const std::function<bool()>& cancelled)
 {
     const int N = juce::jlimit (512, 8192, juce::nextPowerOfTwo (e.fftSize)), hop = N / 4; const auto H = (size_t) N / 2 + 1; const int64 a = std::clamp<int64> (e.start, 0, frames), b = std::clamp<int64> (e.end, 0, frames); if (b <= a) return;
     const double g = (e.gainDb <= -96 ? 0 : dbToGain (e.gainDb)) - 1, soft = 1.5 * sr / N; std::vector<double> box (H), w (H); for (size_t k = 0; k < H; ++k) { const double f = (double) k * sr / N, up = e.low > soft ? juce::jlimit (0.0, 1.0, (f - (e.low - soft)) / soft) : 1, dn = e.high < sr / 2 - soft ? juce::jlimit (0.0, 1.0, (e.high + soft - f) / soft) : 1; box[k] = (0.5 - 0.5 * std::cos (pi * up)) * (0.5 - 0.5 * std::cos (pi * dn)); }
-    constexpr int skip = 3, listen = 6; const int64 k0 = (-N) / hop + 1, k1 = (b - a - 1) / hop + 1, span = b - a, pad = N * 4, from = std::max<int64> (0, a - pad), to = std::min (frames, b + pad); const std::vector<float> src (data + from * ch, data + to * ch);
+    constexpr int skip = 3, listen = 6; const int64 k0 = (-N) / hop + 1, k1 = (b - a - 1) / hop + 1, span = b - a;
     const auto win = makeWindow (Window::hann, N); const FFT fft (N); std::vector<double> re ((size_t) N), im ((size_t) N), power (H), level (H);
     auto weigh = [&] (int64 k) { if (! e.path.empty()) return painted (e, (double) (a + k * hop + N / 2), sr, N, w); w = box; return true; };
-    auto look = [&] (int64 k) { const int64 at = a + k * hop - from; for (int i = 0; i < N; ++i) { const int64 p = at + i; const bool in = p >= 0 && p < to - from; re[(size_t) i] = in ? src[(size_t) (p * ch)] * win[(size_t) i] : 0; im[(size_t) i] = in && ch > 1 ? src[(size_t) (p * ch + 1)] * win[(size_t) i] : 0; } fft.forward (re.data(), im.data()); };
+    auto look = [&] (int64 k) { const int64 at = a + k * hop; for (int i = 0; i < N; ++i) { const int64 p = at + i; const bool in = p >= 0 && p < frames; re[(size_t) i] = in ? data[p * ch] * win[(size_t) i] : 0; im[(size_t) i] = in && ch > 1 ? data[p * ch + 1] * win[(size_t) i] : 0; } fft.forward (re.data(), im.data()); };
     // Power of both channels together, evened out over neighbouring bins, so that hiss does not turn into chirps.
     auto measure = [&] { for (size_t k = 0; k < H; ++k) { const size_t j = ((size_t) N - k) & (size_t) (N - 1); power[k] = re[k] * re[k] + im[k] * im[k] + re[j] * re[j] + im[j] * im[j]; } for (size_t k = 0; k < H; ++k) { double s = 0, n = 0; for (int d = -2; d <= 2; ++d) if (const auto q = (int64) k + d; q >= 0 && q < (int64) H) { const double v = 3 - std::abs (d); s += v * power[(size_t) q]; n += v; } level[k] = s / n; } };
     // For a repair: when each bin is painted, and how loud it is shortly before and after.
@@ -76,16 +90,15 @@ static void applyShaped (float* data, int ch, int64 frames, double sr, const Spe
         // The loudest moment on each side is left out, as it may be a stroke.
         for (auto& v : runs) for (auto& r : v) { for (int s = 0; s < 2; ++s) { const int n = r.heard[s]; if (n == 0) continue; std::sort (r.near[s].begin(), r.near[s].begin() + n); const int use = std::max (1, n - 1); double sum = 0; for (int i = 0; i < use; ++i) sum += r.near[s][(size_t) i]; r.side[s] = sum / use; } if (r.side[0] < 0) r.side[0] = r.side[1]; if (r.side[1] < 0) r.side[1] = r.side[0]; }
     }
-    std::vector<double> add ((size_t) (span * ch)); std::vector<size_t> at (runs.size());
+    Overlap out (data, ch, a, span, N, std::max<int64> (1, std::min<int64> ((int64) (0.004 * sr), span / 2))); std::vector<size_t> at (runs.size());
     for (int64 k = k0; k < k1; ++k)
     {
         if ((k & 63) == 0 && cancelled && cancelled()) return; if (! weigh (k)) continue; look (k);
         if (! e.heal) for (auto& v : w) v *= g;
         else { measure(); for (size_t i = 0; i < H; ++i) { if (w[i] <= 0) continue; auto& v = runs[i]; while (at[i] + 1 < v.size() && v[at[i]].last < k) ++at[i]; const auto& r = v[at[i]]; if (r.side[0] < 0) { w[i] = 0; continue; } const double u = (double) (k - r.first + 1) / (double) (r.last - r.first + 2), want = std::exp ((1 - u) * std::log (r.side[0] + 1e-20) + u * std::log (r.side[1] + 1e-20)); w[i] *= std::min (1.0, std::sqrt (want / (level[i] + 1e-20))) - 1; } }
-        for (int i = 0; i < N; ++i) { const double m = w[(size_t) (i <= N / 2 ? i : N - i)]; re[(size_t) i] *= m; im[(size_t) i] *= m; } fft.inverse (re.data(), im.data());
-        for (int i = 0; i < N; ++i) if (const int64 t = k * hop + i; t >= 0 && t < span) { add[(size_t) (t * ch)] += re[(size_t) i] * win[(size_t) i] / 1.5; if (ch > 1) add[(size_t) (t * ch + 1)] += im[(size_t) i] * win[(size_t) i] / 1.5; }
+        for (int i = 0; i < N; ++i) { const double m = w[(size_t) (i <= N / 2 ? i : N - i)]; re[(size_t) i] *= m; im[(size_t) i] *= m; } fft.inverse (re.data(), im.data()); out.add (k * hop, re, im, win);
     }
-    const int64 ramp = std::max<int64> (1, std::min<int64> ((int64) (0.004 * sr), span / 2)); for (int64 t = 0; t < span; ++t) { const int64 edge = std::min (t, span - 1 - t); const double env = edge < ramp ? 0.5 - 0.5 * std::cos (pi * (edge + 0.5) / (double) ramp) : 1; for (int c = 0; c < ch; ++c) data[(a + t) * ch + c] += (float) (add[(size_t) (t * ch + c)] * env); }
+    out.flush (span);
 }
 
 void applyEdit (float* data, int ch, int64 frames, double sr, const SpectralEdit& e, const std::function<bool()>& cancelled)
@@ -95,17 +108,16 @@ void applyEdit (float* data, int ch, int64 frames, double sr, const SpectralEdit
     const int N = juce::jlimit (512, 8192, juce::nextPowerOfTwo (e.fftSize)), hop = N / 4; const int64 a = std::clamp<int64> (e.start, 0, frames), b = std::clamp<int64> (e.end, 0, frames); if (b <= a) return;
     const double g = (e.gainDb <= -96 ? 0 : dbToGain (e.gainDb)) - 1, soft = 1.5 * sr / N; std::vector<double> mask ((size_t) N / 2 + 1);
     for (int k = 0; k <= N / 2; ++k) { const double f = k * sr / N, up = e.low > soft ? juce::jlimit (0.0, 1.0, (f - (e.low - soft)) / soft) : 1, dn = e.high < sr / 2 - soft ? juce::jlimit (0.0, 1.0, (e.high + soft - f) / soft) : 1; mask[(size_t) k] = g * (0.5 - 0.5 * std::cos (pi * up)) * (0.5 - 0.5 * std::cos (pi * dn)); }
-    const auto win = makeWindow (Window::hann, N); const FFT fft (N); const int64 pad = N, from = std::max<int64> (0, a - pad), to = std::min (frames, b + pad); std::vector<float> src (data + from * ch, data + to * ch); // reads must not see samples already changed
-    const int64 k0 = (-N) / hop + 1, k1 = (b - a - 1) / hop + 1, span = b - a; const int64 ramp = std::min<int64> ((int64) (0.004 * sr), span / 2); std::vector<double> add ((size_t) (span * ch));
+    const auto win = makeWindow (Window::hann, N); const FFT fft (N); 
+    const int64 k0 = (-N) / hop + 1, k1 = (b - a - 1) / hop + 1, span = b - a; Overlap out (data, ch, a, span, N, std::min<int64> ((int64) (0.004 * sr), span / 2));
     std::vector<double> re ((size_t) N), im ((size_t) N);
     for (int64 k = k0; k < k1; ++k)
     {
         if ((k & 63) == 0 && cancelled && cancelled()) return; const int64 at = a + k * hop;
-        for (int i = 0; i < N; ++i) { const int64 p = at + i - from; const bool in = p >= 0 && p < to - from; re[(size_t) i] = in ? src[(size_t) (p * ch)] * win[(size_t) i] : 0; im[(size_t) i] = in && ch > 1 ? src[(size_t) (p * ch + 1)] * win[(size_t) i] : 0; }
-        fft.forward (re.data(), im.data()); for (int i = 0; i < N; ++i) { const double m = mask[(size_t) (i <= N / 2 ? i : N - i)]; re[(size_t) i] *= m; im[(size_t) i] *= m; } fft.inverse (re.data(), im.data());
-        for (int i = 0; i < N; ++i) if (const int64 t = at + i - a; t >= 0 && t < span) { add[(size_t) (t * ch)] += re[(size_t) i] * win[(size_t) i] / 1.5; if (ch > 1) add[(size_t) (t * ch + 1)] += im[(size_t) i] * win[(size_t) i] / 1.5; }
+        for (int i = 0; i < N; ++i) { const int64 p = at + i; const bool in = p >= 0 && p < frames; re[(size_t) i] = in ? data[p * ch] * win[(size_t) i] : 0; im[(size_t) i] = in && ch > 1 ? data[p * ch + 1] * win[(size_t) i] : 0; }
+        fft.forward (re.data(), im.data()); for (int i = 0; i < N; ++i) { const double m = mask[(size_t) (i <= N / 2 ? i : N - i)]; re[(size_t) i] *= m; im[(size_t) i] *= m; } fft.inverse (re.data(), im.data()); out.add (k * hop, re, im, win);
     }
-    for (int64 t = 0; t < span; ++t) { const int64 edge = std::min (t, span - 1 - t); const double env = edge < ramp ? 0.5 - 0.5 * std::cos (pi * (edge + 0.5) / (double) ramp) : 1; for (int c = 0; c < ch; ++c) data[(a + t) * ch + c] += (float) (add[(size_t) (t * ch + c)] * env); }
+    out.flush (span);
 }
 
 void resample (const PcmFile& f, double step, int64 outFrames, const std::function<void (const float*, int64)>& write, const Job& job)
