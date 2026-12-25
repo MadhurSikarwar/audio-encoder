@@ -7,12 +7,14 @@ It handles songs, vocals, drums, podcasts and instrument covers alike, and every
 ## What it does
 
 - **Import** MP3, WAV, FLAC, AAC, M4A, OGG, Opus, AIFF, WMA and MIDI files, and the sound of MP4, MOV, MKV, AVI and WebM videos. Recordings that were moved can be found again.
-- **Edit** on a multitrack timeline: trim, split, fades and automatic crossfades, speed, pitch and reverse. Close gaps, cut time out of every track, and nudge with the arrow keys.
+- **Edit** on a multitrack timeline. Drag across a waveform to select sound, then cut, copy, fade, reverse or change its volume, or give it effects of its own. Cuts do not click, and waveforms stay sharp down to single samples.
+- **Shape** clips by dragging: trim, fade, stretch, slide the sound inside, or draw its volume. Clips can be locked, or grouped so that several microphones are cut together.
+- **Cut up** a recording by taking out its silence or splitting it at every stroke, with a preview on the clip. Jump from stroke to stroke with Alt and the arrow keys.
 - **Record** with input meters, a count-in and punch-in. Looping keeps every pass as a take, and a clip can be split to use the best take of each part.
 - **Play** eight built-in instruments, any recording through the sampler, or your own VST3 instruments, from a MIDI keyboard or the letter keys. Notes are edited in a piano roll.
 - **Keep time** with tempo changes, beat detection that can follow a live performance, and echoes locked to the beat.
 - **Separate** a song into vocals, drums, bass, guitar, piano and the rest with the Demucs neural network, on an NVIDIA graphics card or the processor.
-- **See** sound in a spectrogram, and lower, raise or remove any region of time and pitch.
+- **See** sound in a spectrogram. Draw a box or paint with a brush to lower, raise or remove a single sound, or repair the spot so that a squeak or a cough drops to the level of the music around it.
 - **Mix** with 22 effects and your own VST3 plugins, buses, sends, sidechains and linked track groups, all kept in time with each other. The EQ has dynamic and mid/side bands. There are rooms computed from their size and materials, and tube guitar amps.
 - **Repair** clicks, clipped peaks, hum, noise and pitch.
 - **Automate** any setting, by drawing a curve or by moving a control while the song plays.

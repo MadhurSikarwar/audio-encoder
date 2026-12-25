@@ -22,6 +22,7 @@ clips or notes -> input gain -> effects -> fader and pan -> bus or master -> eff
 - Bypassing an effect fades to a copy with the same delay, so nothing clicks or shifts. "Original" does this for all effects at once.
 - Audio is read from cached 32-bit float files mapped into memory. A second thread touches the coming seconds so the audio thread does not wait for the disk.
 
+- **Effects on a clip** run before its fades and volume line. The clip is read ahead by the delay of its own effects, and all others on the track by the delay of the slowest, so they stay in time. They hear half a second of what comes before the clip, so a compressor has settled when it starts.
 - **Automation** (`Automation.h`) is read once per block, at the time of the audio that is passing through at that point. Effects glide to new values, so their curves are read slightly ahead to make up for it.
 - **Instruments** are effects that make sound from notes. The engine keeps track of which notes a clip has started, so a jump, an edit or a stop never leaves one hanging, and starting in the middle of a long note sounds it.
 - **Tempo** (`Tempo.h`) turns the first tempo and its later changes into bars and beats. MIDI clips are moved to the same beats when the tempo changes.
@@ -38,10 +39,11 @@ clips or notes -> input gain -> effects -> fader and pan -> bus or master -> eff
 Each imported file is decoded once to the project's rate and cached by its content. Speed, pitch, reversal and spectral edits are rendered to further cached files, so playback never does heavy work. The cache lives in `%USERPROFILE%\.yosegi` and is rebuilt from the originals if it is deleted.
 
 - **Time stretching** splits the sound into sustained and percussive layers. Attacks are copied unchanged to their new time, and the sustained layer runs through a phase-locked vocoder between them.
-- **Spectral editing** adds only the difference inside the chosen region, so audio outside its time range stays bit-identical.
+- **Spectral editing** adds only the difference inside the chosen region, so audio outside its time range stays bit-identical. A painted edit keeps the path of the brush, and weighs every frequency by its distance from it. A repair listens to about a tenth of a second before and after the spot, separately for each frequency, and only ever makes things quieter.
 - **Export** converts from floating point once: sample rate, then dither, then the encoder. A loudness target is reached by measuring, limiting and measuring again. A mono export is folded to one channel before that, because one channel measures 3 LU less than the same sound on two. The figures shown at the end are read back from the finished file.
 - **Joins** (`cutLips` in `Edit.cpp`): where two clips meet, one takes over from the other within a millisecond, with gains that add up to one. A join is therefore never louder than what it joins.
-- **Finding silence and strokes** reads a recording piece by piece, so an hour takes megabytes rather than gigabytes.
+- **Finding silence and strokes** reads a recording piece by piece, so an hour takes megabytes rather than gigabytes. A stroke is a moment when all pitches together get at least 2 dB louder, which hiss does not do. Its exact beginning is where the next three milliseconds outweigh the last three by the most.
+- **Locked clips** are put back by `Session::edit` after every change that moved, cut or removed them, so no command has to know about them. **Groups** are clips that share a name. A cut gives the right halves a new name made from the old one and the place of the cut, so clips cut together stay together.
 
 ## Saving
 
