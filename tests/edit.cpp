@@ -129,3 +129,10 @@ TEST ("a locked clip outlasts every change, and the rest goes through")
     q = p; { auto c = *q.clip (x).second; removeClips (q, { x }); c.start = SR; q.edit (b)->clips.push_back (c); } CHECK (keepLocked (p, q) && whole (q) && q.track (b)->clips.size() == 1); q = p; q.editClip (x).second->gainDb = -6; CHECK (! keepLocked (p, q) && q.clip (x).second->gainDb == -6); q = p; { auto* c = q.editClip (x).second; c->locked = false; c->start = SR; } CHECK (! keepLocked (p, q) && q.clip (x).second->start == SR);
     q = p; const auto made = paste (q, copyClips (q, { x }), SR * 20, a, false); CHECK (! keepLocked (p, q) && q.track (a)->clips.size() == 2); CHECK (projectFrom (juce::JSON::parse (juce::JSON::toString (toVar (p)))).clip (x).second->locked);
 }
+TEST ("locking one more clip keeps it")
+{
+    const auto s = makeSource (SR * 8, 1, noise (0.2, 4)); Project p; const auto a = p.add (trackOf (s)).id, b = p.add (trackOf (s)).id; const auto x = p.track (a)->clips[0].id, y = p.track (b)->clips[0].id; p.editClip (x).second->locked = true; auto both = [&] (const Project& q) { for (auto& id : { x, y }) { const auto* c = q.clip (id).second; if (! c || ! c->locked || c->start != 0 || c->length != SR * 8) return false; } return q.track (a)->clips.size() == 1 && q.track (b)->clips.size() == 1; };
+    auto q = p; q.editClip (y).second->locked = true; CHECK (! keepLocked (p, q) && both (q));
+    // Even in one step with a cut through the clip that was locked before.
+    q = p; q.editClip (y).second->locked = true; { auto [t, c] = q.editClip (x); const auto r = *splitClip (*c, SR); t->clips.push_back (r); } CHECK (keepLocked (p, q) && both (q));
+}

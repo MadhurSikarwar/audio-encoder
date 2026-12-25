@@ -267,11 +267,28 @@ std::vector<String> withMates (const Project& p, const std::vector<String>& ids)
 void groupClips (Project& p, const std::vector<String>& ids, bool together) { const auto name = together ? newId() : String(); for (auto& id : withMates (p, ids)) if (auto* c = p.editClip (id).second) c->group = name; }
 bool keepLocked (const Project& was, Project& now)
 {
-    struct Held { String track; const Clip* clip; }; std::map<String, Held> held; for (auto& t : was.tracks) for (auto& c : t->clips) if (c.locked) held[c.id] = { t->id, &c }; if (held.empty()) return false;
-    // A piece of a locked clip is locked as well, which tells it from a copy.
-    std::set<String> astray; for (auto& t : now.tracks) for (auto& c : t->clips) { const auto h = held.find (c.id); if (h == held.end()) { if (c.locked) astray.insert (c.id); continue; } const auto& o = *h->second.clip; if (! c.locked || (t->id == h->second.track && c.start == o.start && c.offset == o.offset && c.length == o.length && c.speed == o.speed && c.reversed == o.reversed)) held.erase (h); else astray.insert (c.id); }
-    std::erase_if (held, [&] (auto& h) { return now.track (h.second.track) == nullptr; }); if (held.empty() && astray.empty()) return false;
-    removeClips (now, { astray.begin(), astray.end() }); for (auto& [id, h] : held) now.edit (h.track)->clips.push_back (*h.clip); return true;
+    struct Held { String track; const Clip* clip; }; std::map<String, Held> held; std::set<String> known, astray;
+    for (auto& t : was.tracks) for (auto& c : t->clips) { known.insert (c.id); if (c.locked) held[c.id] = { t->id, &c }; }
+    if (held.empty()) return false;
+
+    auto unmoved = [] (const Clip& a, const Clip& b) { return a.start == b.start && a.offset == b.offset && a.length == b.length && a.speed == b.speed && a.reversed == b.reversed; };
+    for (auto& t : now.tracks) for (auto& c : t->clips)
+    {
+        const auto h = held.find (c.id);
+        if (h == held.end())
+        {
+            // A new clip that is locked is a piece of a locked one, since copies are not. A clip that was there before has just been locked itself.
+            if (c.locked && ! known.contains (c.id)) astray.insert (c.id);
+        }
+        else if (! c.locked || (t->id == h->second.track && unmoved (c, *h->second.clip))) held.erase (h);
+        else astray.insert (c.id);
+    }
+    // What is still held was moved, cut or removed. It goes back, unless its whole track is gone.
+    std::erase_if (held, [&] (auto& h) { return now.track (h.second.track) == nullptr; });
+    if (held.empty() && astray.empty()) return false;
+    removeClips (now, { astray.begin(), astray.end() });
+    for (auto& [id, h] : held) now.edit (h.track)->clips.push_back (*h.clip);
+    return true;
 }
 
 void removeAndClose (Project& p, const std::vector<String>& ids)
