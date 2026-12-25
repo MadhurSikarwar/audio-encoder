@@ -19,7 +19,7 @@ juce::File Folders::temporary()
     static const struct Run
     {
         juce::File f = cache ("bounces").getChildFile ("run-" + newId()); juce::WaitableEvent ready, end; std::thread holder; Run() { holder = std::thread ([this] { juce::InterProcessLock lock (runLock (f.getFileName())); lock.enter (-1); f.createDirectory(); ready.signal(); end.wait (-1); f.deleteRecursively(); }); ready.wait (-1); } ~Run() { end.signal(); holder.join(); }
-    } run; if (! run.f.isDirectory()) run.f.createDirectory(); return run.f;
+    } run; const auto f = run.f; if (! f.isDirectory()) f.createDirectory(); return f; // a copy, because asking Windows about a file changes the text inside it, and many threads come here
 }
 void clearTemporary()
 {
