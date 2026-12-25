@@ -24,3 +24,8 @@ TEST ("silence is found between sounds, with room to breathe")
     Project p; const auto id = p.add (trackOf (s)).id; const auto left = keepOnly (p, p.track (id)->clips[0].id, { { SR, SR * 3 }, { SR * 6, SR * 8 } }); CHECK (left.size() == 2 && p.track (id)->clips.size() == 2); const auto a = bounce (p, 0, SR * 10); CHECK (a.level (SR * 4, SR * 5) < -200); CHECK_NEAR (a.toneDb (200, SR + 4800, SR * 2 - 4800), gainToDb (0.3), 0.05);
     Project q; const auto t = q.add (trackOf (s)).id; const auto pieces = splitAt (q, q.track (t)->clips[0].id, { SR * 5, SR, SR * 3, SR * 99 }); CHECK (pieces.size() == 4 && q.track (t)->clips.size() == 4); int64 at = 0; for (auto& x : pieces) { const auto* c = q.clip (x).second; CHECK (c->start == at && c->offset == at); at = c->end(); } CHECK (at == SR * 10);
 }
+TEST ("what is left after removing silence stays in its order")
+{
+    // Sound at seconds 1, 3 and 5, and silence at the very beginning.
+    const auto s = makeSource (SR * 7, 1, [] (int64 i, int) { return i / SR % 2 ? 0.1f * (float) (i / SR) : 0.f; }); Project p; const auto id = p.add (trackOf (s)).id; const auto left = keepOnly (p, p.track (id)->clips[0].id, { { SR, SR * 2 }, { SR * 3, SR * 4 }, { SR * 5, SR * 6 } }); CHECK (left.size() == 3); int64 last = -1; for (auto& x : left) { const auto* c = p.clip (x).second; CHECK (c != nullptr && c->start > last); if (c) last = c->start; }
+}
