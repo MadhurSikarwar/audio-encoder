@@ -43,15 +43,19 @@ Written writeSafely (const juce::File& target, const String& text, const juce::F
 /** Finds ffmpeg or ffprobe next to the app, then on PATH. */
 String toolPath (const String& name);
 /** Why a program did not do its work. Somebody who stopped it gets Cancelled instead. */
-struct ToolFailure : std::runtime_error { enum Kind { notStarted, failed, silent, tooMuch } kind; ToolFailure (Kind k, const String& m) : std::runtime_error (m.toStdString()), kind (k) {} };
+struct ToolFailure : std::runtime_error { enum Kind { notStarted, notContained, failed, silent, tooLong, tooMuch } kind; ToolFailure (Kind k, const String& m) : std::runtime_error (m.toStdString()), kind (k) {} };
 /** Seconds without any progress after which a program is given up. Ten minutes, or YOSEGI_TOOL_PATIENCE. A program that gets on may take as long as it likes. */
 int toolPatience();
-/** Bytes after which a program is stopped for talking too much. A day of packets, one line each, stays far below. */
+/** Seconds after which a program is stopped whatever it says. A day, or YOSEGI_TOOL_DEADLINE. Time in which it was paused does not count. */
+int toolDeadline();
+/** Stricter limits for one call, in seconds. Zeros stand for those above. */
+struct ToolLimits { int quiet = 0, total = 0; };
+/** Bytes after which a program is stopped for talking too much, where all it says is needed. A day of packets, one line each, stays far below. */
 inline size_t mostToolOutput = 256 << 20;
 /** What FFmpeg and ffprobe are told in order to read one media file and nothing else. A list of other files or addresses that calls itself a recording is refused. */
 juce::StringArray onlyFile (const juce::File&, bool picture = false);
-/** Runs a program without a window and returns its output. Throws with the program's own message on failure. */
-String runTool (const juce::StringArray& args, const Job&, const std::function<void (const String& line)>& onLine = {});
+/** Runs a program without a window and returns its output, or the end of it if every line went to `onLine`. Throws with the program's own message on failure. */
+String runTool (const juce::StringArray& args, const Job&, const std::function<void (const String& line)>& onLine = {}, const ToolLimits& = {});
 
 bool isMediaFile (const juce::File&);
 /** What a file holds. Tags leave out what only describes the old file, such as the program that made it. `cover` is the number of the stream with the front cover, or -1. */

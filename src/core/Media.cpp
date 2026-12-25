@@ -70,20 +70,26 @@ String toolPath (const String& name)
 }
 
 static bool isProgress (const String& l) { return l.containsChar ('=') && l.upToFirstOccurrenceOf ("=", false, false).trim().containsOnly ("abcdefghijklmnopqrstuvwxyz0123456789_"); }
-int toolPatience() { const auto env = juce::SystemStats::getEnvironmentVariable ("YOSEGI_TOOL_PATIENCE", {}).getIntValue(); return env > 0 ? env : 600; }
+static int seconds (const char* name, int otherwise) { const auto env = juce::SystemStats::getEnvironmentVariable (name, {}).getIntValue(); return env > 0 ? env : otherwise; }
+int toolDeadline() { return seconds ("YOSEGI_TOOL_DEADLINE", 24 * 3600); }
+int toolPatience() { return seconds ("YOSEGI_TOOL_PATIENCE", 600); }
 
-String runTool (const juce::StringArray& args, const Job& job, const std::function<void (const String&)>& onLine)
+String runTool (const juce::StringArray& args, const Job& job, const std::function<void (const String&)>& onLine, const ToolLimits& limits)
 {
-    using Bad = ToolFailure; const auto name = juce::File (args[0]).getFileNameWithoutExtension(); Process p (args); if (! p.started()) throw ToolFailure (Bad::notStarted, "Could not start " + name);
-    juce::MemoryOutputStream all, line; char buf[4096]; auto heard = juce::Time::getMillisecondCounter(); String place; const auto patience = (juce::uint32) toolPatience() * 1000u; auto follow = [&] { if (! job.paused || ! job.paused()) return; p.hold (true); job.check(); p.hold (false); heard = juce::Time::getMillisecondCounter(); }; // the program itself stands still while the job is paused
+    using Bad = ToolFailure; const auto name = juce::File (args[0]).getFileNameWithoutExtension(); Process p (args); if (! p.started()) throw ToolFailure (p.failure() == Process::Failure::notContained ? Bad::notContained : Bad::notStarted, p.failure() == Process::Failure::notContained ? "Windows does not let Yosegi keep " + name + " under control, so it was not started" : "Could not start " + name);
+    auto now = [] { return juce::Time::getMillisecondCounter(); }; auto span = [] (juce::uint32 ms) { return ms >= 120000 ? String (ms / 60000) + " minutes" : String (ms / 1000) + " seconds"; };
+    juce::MemoryOutputStream all, line; char buf[4096]; auto heard = now(), start = now(); String place; const auto patience = (juce::uint32) (limits.quiet > 0 ? std::min (limits.quiet, toolPatience()) : toolPatience()) * 1000u, most = (juce::uint32) std::min (limits.total > 0 ? std::min (limits.total, toolDeadline()) : toolDeadline(), 2000000) * 1000u;
+    auto follow = [&] { if (! job.paused || ! job.paused()) return; const auto from = now(); p.hold (true); job.check(); p.hold (false); start += now() - from; heard = now(); }; // the program itself stands still while the job is paused, and that time does not count
     // FFmpeg goes on reporting while it waits for a disk that does not answer. Only a report that has moved on counts as a sign of life.
-    auto sign = [&] (const String& l) { const auto k = l.upToFirstOccurrenceOf ("=", false, false); if (k == "out_time_us") { if (l != place) { place = l; heard = juce::Time::getMillisecondCounter(); } } else if (! isProgress (l)) heard = juce::Time::getMillisecondCounter(); };
+    auto sign = [&] (const String& l) { const auto k = l.upToFirstOccurrenceOf ("=", false, false); if (k == "out_time_us") { if (l != place) { place = l; heard = now(); } } else if (! isProgress (l)) heard = now(); };
+    auto whole = [&] { if (line.getDataSize()) { const auto l = line.toUTF8(); sign (l); if (onLine) onLine (l); } line.reset(); };
     for (;;)
     {
         follow(); if (job.cancelled && job.cancelled()) { p.kill(); throw Cancelled(); } const int n = p.read (buf, sizeof (buf), 50); if (n < 0) break; follow();
-        if (juce::Time::getMillisecondCounter() - heard > patience) { p.kill(); throw ToolFailure (Bad::silent, name + " has not got any further for " + (patience >= 120000 ? String (patience / 60000) + " minutes" : String (patience / 1000) + " seconds") + ", so it was stopped"); } if (n == 0) continue;
-        all.write (buf, (size_t) n); if (all.getDataSize() > mostToolOutput) { p.kill(); throw ToolFailure (Bad::tooMuch, name + " said far more than there can be to say, so it was stopped"); }
-        for (int i = 0; i < n; ++i) if (buf[i] == '\n' || buf[i] == '\r') { if (line.getDataSize()) { const auto l = line.toUTF8(); sign (l); if (onLine) onLine (l); } line.reset(); } else line.writeByte (buf[i]);
+        if (now() - heard > patience) { p.kill(); throw ToolFailure (Bad::silent, name + " has not got any further for " + span (patience) + ", so it was stopped"); } if (now() - start > most) { p.kill(); throw ToolFailure (Bad::tooLong, name + " was not done after " + span (most) + ", so it was stopped"); } if (n == 0) continue;
+        // Whoever reads the lines as they come needs only the last of them again, for what went wrong. So such a program may talk for as long as it works.
+        all.write (buf, (size_t) n); if (onLine && all.getDataSize() > 1 << 19) { const juce::MemoryBlock last (static_cast<const char*> (all.getData()) + all.getDataSize() - (1 << 18), 1 << 18); all.reset(); all.write (last.getData(), last.getSize()); } if (all.getDataSize() > mostToolOutput) { p.kill(); throw ToolFailure (Bad::tooMuch, name + " said far more than there can be to say, so it was stopped"); }
+        for (int i = 0; i < n; ++i) if (buf[i] == '\n' || buf[i] == '\r') whole(); else { line.writeByte (buf[i]); if (line.getDataSize() > 1 << 20) whole(); }
     }
     const auto text = all.toUTF8();
     if (p.exitCode (30000) != 0)
@@ -140,7 +146,7 @@ static void readTags (std::map<String, String>& to, const var& from)
 
 Probe probe (const juce::File& f, const Job& job)
 {
-    String text; try { juce::StringArray a { toolPath ("ffprobe"), "-v", "error", "-print_format", "json", "-show_format", "-show_streams" }; a.addArray (onlyFile (f)); text = runTool (a, job); } catch (const Cancelled&) { throw; } catch (const ToolFailure& e) { if (e.kind != ToolFailure::failed) throw; fail (f.getFileName() + " is not a readable media file"); }
+    String text; try { juce::StringArray a { toolPath ("ffprobe"), "-v", "error", "-print_format", "json", "-show_format", "-show_streams" }; a.addArray (onlyFile (f)); text = runTool (a, job, {}, { 0, 1800 }); } catch (const Cancelled&) { throw; } catch (const ToolFailure& e) { if (e.kind != ToolFailure::failed) throw; fail (f.getFileName() + " is not a readable media file"); }
     const auto d = juce::JSON::parse (text.fromFirstOccurrenceOf ("{", true, false)); const auto& fmt = d["format"]; Probe p; const var* a = nullptr;
     if (auto* st = d["streams"].getArray()) for (auto& s : *st) { if (s["codec_type"] == "audio" && a == nullptr) a = &s; if (s["codec_type"] != "video") continue; if ((int) s["disposition"]["attached_pic"] == 0) p.video = true; else if (p.cover < 0 || s["tags"]["comment"].toString().startsWithIgnoreCase ("Cover (front)")) p.cover = (int) s["index"]; }
     if (a == nullptr) fail (f.getFileName() + " has no audio stream");

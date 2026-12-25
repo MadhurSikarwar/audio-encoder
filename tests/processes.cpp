@@ -37,6 +37,8 @@ int child (const juce::StringArray& a)
     // The way it was before: looked at first, and then saved.
     if (a[0] == "child:countbefore") { for (int i = 0; i < turns; ++i) for (;;) { const auto was = contentHash (f, {}); const auto text = f.loadFileAsString(); if (contentHash (f, {}) != was) continue; if (writeSafely (f, String (text.getIntValue() + 1) + " " + String::repeatedString ("x", 5000), {}, 40).ok) break; } return 0; }
     if (a[0] == "child:forever") for (int i = 0;; ++i) writeSafely (f, page (who, i, 400000), bak, 40);
+    // Starts a program that starts another, says which they are, and then hangs.
+    if (a[0] == "child:tools") { Process p ({ windows ("cmd.exe"), "/c", "ping -n 90 127.0.0.1" }); const auto t = now(); while (p.members() < 2 && now() - t < 5000) juce::Thread::sleep (5); juce::StringArray ids; for (int id : p.ids()) ids.add (String (id)); f.replaceWithText (ids.joinIntoString (" ")); juce::Thread::sleep (60000); return 0; }
     if (a[0] == "child:lock") { const SaveLock l (f, 1000); if (! l.handle) return 5; f.getSiblingFile ("locked").create(); juce::Thread::sleep (turns); return 0; }
     return 77;
 }
@@ -65,4 +67,27 @@ TEST ("processes: what somebody else saved is noticed and kept")
     { const auto r = writeSafely (f, "mine too", bak, 1, { Expected::content, first.hash }, true); CHECK (r.ok && f.loadFileAsString() == "mine too" && r.other.getFileName() == "song (other version).yosegi" && r.other.loadFileAsString() == "theirs" && bak.loadFileAsString() == "theirs"); } f.deleteFile(); CHECK (writeSafely (f, "back", bak, 1, { Expected::content, first.hash }).ok); // one that is gone is made again
     // Somebody who is writing into it right now is waited for. Nobody can begin to while it is replaced.
     { auto* h = CreateFileW (f.getFullPathName().toWideCharPointer(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr); const auto r = writeSafely (f, "z", bak, 2); that (! r.ok && r.problem.contains ("Another program"), "being written", r.problem, __LINE__); CloseHandle (h); } { const FileGuard g (f); auto* h = CreateFileW (f.getFullPathName().toWideCharPointer(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr); CHECK (g.handle && h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION && f.loadFileAsString() == "back"); } CHECK (writeSafely (f, "z", bak, 2).ok);
+}
+TEST ("processes: tools end with the program that started them")
+{
+    const auto d = folder ("orphans"); const auto f = d.getChildFile ("ids.txt"); std::vector<int> ids; { Child c ({ "child:tools", f.getFullPathName(), "0", "0" }); const auto t = now(); while (f.loadFileAsString().isEmpty() && now() - t < 10000) Sleep (10); for (auto& s : juce::StringArray::fromTokens (f.loadFileAsString(), " ", {})) ids.push_back (s.getIntValue()); int up = 0; for (int id : ids) up += alive (id); that (ids.size() >= 2 && up == (int) ids.size(), "they run", String (up), __LINE__); c.end(); }
+    const auto t = now(); int up = 1; while (up && now() - t < 3000) { up = 0; for (int id : ids) up += alive (id); Sleep (5); } that (up == 0, "none is left", String (up), __LINE__);
+}
+TEST ("processes: nothing is started that cannot be ended")
+{
+    for (int fault : { 1, 2, 3 }) { Process::testFault = fault; const auto mark = folder ("contained").getChildFile ("ran.txt"); { Process p ({ windows ("cmd.exe"), "/c", "echo x > \"" + mark.getFullPathName() + "\"" }); that (! p.started() && p.failure() == Process::Failure::notContained, "refused", String (fault), __LINE__); } auto kind = ToolFailure::failed; String said; try { runTool ({ windows ("cmd.exe"), "/c", "echo x > \"" + mark.getFullPathName() + "\"" }, {}); } catch (const ToolFailure& e) { kind = e.kind; said = e.what(); } Process::testFault = 0; Sleep (100); that (kind == ToolFailure::notContained && said.contains ("under control") && ! mark.exists(), "it never ran", String (fault) + " " + said, __LINE__); }
+    CHECK (Process ({ "C:\\nowhere.exe" }).failure() == Process::Failure::notFound); { const auto text = folder ("contained").getChildFile ("no.exe"); text.replaceWithText ("not a program"); CHECK (Process ({ text.getFullPathName() }).failure() == Process::Failure::notStarted); }
+    // One that crashes is over at once, and does not open a window that waits.
+    { const auto t = now(); Process p ({ windows ("WindowsPowerShell\\v1.0\\powershell.exe"), "-NoProfile", "-Command", "[Environment]::FailFast('gone')" }); char b[4096]; while (p.read (b, sizeof (b), 50) >= 0 && now() - t < 15000) {} that (p.exitCode (0) != 0 && now() - t < 14000, "a crash", String (now() - t) + " ms", __LINE__); }
+}
+TEST ("processes: limits that belong to one call")
+{
+    auto kindOf = [] (const juce::StringArray& a, const Job& j, const ToolLimits& l, const std::function<void (const String&)>& f = {}) { try { runTool (a, j, f, l); } catch (const ToolFailure& e) { return e.kind; } return ToolFailure::failed; }; const String cmd = windows ("cmd.exe");
+    // One that talks on and on still has an end, and what it says does not pile up when every line was already read.
+    { int64 lines = 0; const auto t = now(); const auto k = kindOf ({ cmd, "/c", "for /l %i in (1,1,100000000) do @echo a line that says something new %i" }, {}, { 0, 2 }, [&] (const String&) { ++lines; }); that (k == ToolFailure::tooLong && now() - t < 4000 && lines > 1000, "too long", String (now() - t) + " ms, " + String (lines) + " lines", __LINE__); }
+    { const auto t = now(); const auto k = kindOf ({ cmd, "/c", "ping -n 30 127.0.0.1 >nul" }, {}, { 1, 0 }); that (k == ToolFailure::silent && now() - t < 4000, "silent", String (now() - t), __LINE__); }
+    // Time in which it was paused does not count.
+    { const auto t = now(); Job j; j.paused = [t] { const auto ms = now() - t; return ms > 200 && ms < 2700; }; const auto text = runTool ({ cmd, "/c", "for /l %i in (1,1,4) do @(echo line %i& ping -n 2 127.0.0.1 >nul)" }, j, {}, { 0, 6 }); that (text.contains ("line 4") && now() - t > 6100, "paused", String (now() - t) + " ms", __LINE__); }
+    // One line without an end is cut into pieces, and the text that comes back is the end of it.
+    { size_t longest = 0; const auto text = runTool ({ windows ("WindowsPowerShell\\v1.0\\powershell.exe"), "-NoProfile", "-Command", "$s = 'x' * 3000000; [Console]::Write($s); [Console]::Write('END')" }, {}, [&] (const String& l) { longest = std::max (longest, l.getNumBytesAsUTF8()); }); that (longest <= (1 << 20) + 1 && text.endsWith ("END") && text.length() < 1 << 19, "a line without an end", String ((int) longest) + ", " + String (text.length()), __LINE__); }
 }

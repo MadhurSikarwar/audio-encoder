@@ -12,6 +12,10 @@ public:
     /** Ends the program, and whatever it started, if any of it still runs. */
     ~Process();
     bool started() const { return process != nullptr; }
+    /** Why it did not start. notContained means that Windows would not promise that the program and all it starts can be ended, so it was not started. */
+    enum class Failure { none, notFound, notStarted, notContained }; Failure failure() const { return why; }
+    /** For tests: the group cannot be made (1), not be set up (2), or does not hold the program (3). */
+    static inline std::atomic<int> testFault { 0 };
     /** Waits up to `ms` for output. Returns the bytes read, 0 when there were none in time, and -1 once the program has ended and everything is read. */
     int read (char* to, int size, int ms);
     void hold (bool);
@@ -19,11 +23,13 @@ public:
     void kill();
     /** How many programs belong to this one, itself included. */
     int members() const;
+    /** What Windows knows them by. */
+    std::vector<int> ids() const;
     /** Waits for the end. A program that does not come to one counts as failed. */
     juce::uint32 exitCode (int ms);
 
 private:
-    void* process = nullptr; void* pipe = nullptr; void* group = nullptr; std::vector<void*> held;
+    void* process = nullptr; void* pipe = nullptr; void* group = nullptr; std::vector<void*> held; Failure why = Failure::notStarted;
     JUCE_DECLARE_NON_COPYABLE (Process)
 };
 

@@ -16,17 +16,21 @@ static juce::String quoted (const juce::String& a)
 Process::Process (const juce::StringArray& args)
 {
     // A name without a folder would be looked for in the current folder too, which may be one that somebody was sent.
-    if (args.isEmpty() || ! juce::File::isAbsolutePath (args[0]) || ! juce::File (args[0]).existsAsFile()) return; const auto program = juce::File (args[0]);
-    SECURITY_ATTRIBUTES open { sizeof (SECURITY_ATTRIBUTES), nullptr, TRUE }; HANDLE in = nullptr, out = nullptr; if (! CreatePipe (&in, &out, &open, 0)) return; SetHandleInformation (in, HANDLE_FLAG_INHERIT, 0); HANDLE none = CreateFileW (L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &open, OPEN_EXISTING, 0, nullptr);
+    if (args.isEmpty() || ! juce::File::isAbsolutePath (args[0]) || ! juce::File (args[0]).existsAsFile()) { why = Failure::notFound; return; } const auto program = juce::File (args[0]); const int fault = testFault;
+    // It belongs to a group from its first moment, and so does what it starts. The group is held together, ends together, and ends with Yosegi, even when that is ended itself. Without a group nothing is started, because nobody could promise that it ever ends.
+    group = fault == 1 ? nullptr : CreateJobObjectW (nullptr, nullptr); JOBOBJECT_EXTENDED_LIMIT_INFORMATION l {}; l.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION; /* a crash is an end, and not a window that waits for somebody */ why = Failure::notContained;
+    if (! group) return; if (fault == 2 || ! SetInformationJobObject (group, JobObjectExtendedLimitInformation, &l, sizeof (l))) { CloseHandle (group); group = nullptr; return; }
+    SECURITY_ATTRIBUTES open { sizeof (SECURITY_ATTRIBUTES), nullptr, TRUE }; HANDLE in = nullptr, out = nullptr; if (! CreatePipe (&in, &out, &open, 0)) { why = Failure::notStarted; return; } SetHandleInformation (in, HANDLE_FLAG_INHERIT, 0); HANDLE none = CreateFileW (L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &open, OPEN_EXISTING, 0, nullptr);
     juce::StringArray q; for (auto& a : args) q.add (quoted (a)); const auto line = q.joinIntoString (" "); std::vector<wchar_t> text (line.toWideCharPointer(), line.toWideCharPointer() + wcslen (line.toWideCharPointer()) + 1);
     // The program gets these two handles and no others, so it cannot hold on to files or pipes that belong to something else.
-    HANDLE given[] { out, none }; SIZE_T size = 0; InitializeProcThreadAttributeList (nullptr, 1, 0, &size); std::vector<char> room (size); auto* list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST> (room.data()); bool ok = list != nullptr && InitializeProcThreadAttributeList (list, 1, 0, &size) != FALSE; const bool made = ok; ok = ok && UpdateProcThreadAttribute (list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, given, none == INVALID_HANDLE_VALUE ? sizeof (HANDLE) : sizeof (given), nullptr, nullptr);
-    STARTUPINFOEXW s {}; s.StartupInfo.cb = sizeof (s); s.StartupInfo.dwFlags = STARTF_USESTDHANDLES; s.StartupInfo.hStdInput = none == INVALID_HANDLE_VALUE ? nullptr : none; s.StartupInfo.hStdOutput = s.StartupInfo.hStdError = out; s.lpAttributeList = list; PROCESS_INFORMATION p {};
-    // It belongs to a group from its first moment. What it starts belongs there too, is held with it, and ends with it, even when Yosegi itself is ended.
-    group = CreateJobObjectW (nullptr, nullptr); if (group) { JOBOBJECT_EXTENDED_LIMIT_INFORMATION l {}; l.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE; SetInformationJobObject (group, JobObjectExtendedLimitInformation, &l, sizeof (l)); }
+    HANDLE given[] { out, none }, groups[] { group }; SIZE_T size = 0; InitializeProcThreadAttributeList (nullptr, 2, 0, &size); std::vector<char> room (size); auto* list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST> (room.data()); bool ok = none != INVALID_HANDLE_VALUE && list != nullptr && InitializeProcThreadAttributeList (list, 2, 0, &size) != FALSE; const bool made = ok;
+    ok = ok && UpdateProcThreadAttribute (list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, given, sizeof (given), nullptr, nullptr) && UpdateProcThreadAttribute (list, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, groups, sizeof (groups), nullptr, nullptr);
+    STARTUPINFOEXW s {}; s.StartupInfo.cb = sizeof (s); s.StartupInfo.dwFlags = STARTF_USESTDHANDLES; s.StartupInfo.hStdInput = none; s.StartupInfo.hStdOutput = s.StartupInfo.hStdError = out; s.lpAttributeList = list; PROCESS_INFORMATION p {};
     ok = ok && CreateProcessW (program.getFullPathName().toWideCharPointer(), text.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, nullptr, program.getParentDirectory().getFullPathName().toWideCharPointer(), &s.StartupInfo, &p) != FALSE;
-    if (made) DeleteProcThreadAttributeList (list); CloseHandle (out); if (none != INVALID_HANDLE_VALUE) CloseHandle (none); if (! ok) { CloseHandle (in); return; }
-    if (group && ! AssignProcessToJobObject (group, p.hProcess)) { CloseHandle (group); group = nullptr; } ResumeThread (p.hThread); CloseHandle (p.hThread); process = p.hProcess; pipe = in;
+    if (made) DeleteProcThreadAttributeList (list); CloseHandle (out); if (none != INVALID_HANDLE_VALUE) CloseHandle (none); if (! ok) { CloseHandle (in); why = Failure::notStarted; return; }
+    // It stands still until it is certain that it is where it belongs.
+    BOOL inside = FALSE; const bool held_ = fault != 3 && IsProcessInJob (p.hProcess, group, &inside) && inside; if (! held_ || ResumeThread (p.hThread) == (DWORD) -1) { TerminateProcess (p.hProcess, 1); WaitForSingleObject (p.hProcess, 5000); CloseHandle (p.hThread); CloseHandle (p.hProcess); CloseHandle (in); if (held_) why = Failure::notStarted; return; }
+    CloseHandle (p.hThread); process = p.hProcess; pipe = in; why = Failure::none;
 }
 Process::~Process() { if (process) { kill(); CloseHandle (pipe); CloseHandle (process); } if (group) CloseHandle (group); }
 
@@ -51,13 +55,14 @@ void Process::hold (bool on)
     using Call = LONG (NTAPI*) (HANDLE); static const auto find = [] (const char* n) { const auto dll = GetModuleHandleW (L"ntdll.dll"); return dll ? reinterpret_cast<Call> (reinterpret_cast<void*> (GetProcAddress (dll, n))) : nullptr; }; static const Call stop = find ("NtSuspendProcess"), go = find ("NtResumeProcess");
     if (on == ! held.empty() || ! process || ! stop || ! go) return; if (! on) { for (auto* h : held) { go (h); CloseHandle (h); } held.clear(); return; }
     // Python for one is started by a small program that only waits for the real one. While some are being held, another may still have started one more, so this looks again until there is nobody new.
-    std::set<DWORD> done; for (bool more = true; more;) { more = false; for (DWORD id : group ? membersOf (group) : std::vector<DWORD> { GetProcessId (process) }) if (done.insert (id).second) if (HANDLE h = OpenProcess (PROCESS_SUSPEND_RESUME, FALSE, id)) { stop (h); held.push_back (h); more = true; } }
+    std::set<DWORD> done; for (bool more = true; more;) { more = false; for (DWORD id : membersOf (group)) if (done.insert (id).second) if (HANDLE h = OpenProcess (PROCESS_SUSPEND_RESUME, FALSE, id)) { stop (h); held.push_back (h); more = true; } }
 }
 int Process::members() const { return group ? (int) membersOf (group).size() : 0; }
+std::vector<int> Process::ids() const { std::vector<int> r; if (group) for (const auto id : membersOf (group)) r.push_back ((int) id); return r; }
 void Process::kill()
 {
-    if (! process) return; if (group) TerminateJobObject (group, 1); else if (WaitForSingleObject (process, 0) != WAIT_OBJECT_0) TerminateProcess (process, 1); for (auto* h : held) CloseHandle (h); held.clear(); WaitForSingleObject (process, 5000);
-    for (int i = 0; group && i < 1000 && ! membersOf (group).empty(); ++i) Sleep (5);
+    if (! process) return; TerminateJobObject (group, 1); for (auto* h : held) CloseHandle (h); held.clear(); WaitForSingleObject (process, 5000);
+    for (int i = 0; i < 1000 && ! membersOf (group).empty(); ++i) Sleep (5);
 }
 juce::uint32 Process::exitCode (int ms) { DWORD code = 1; if (WaitForSingleObject (process, (DWORD) ms) != WAIT_OBJECT_0) return 1; GetExitCodeProcess (process, &code); return code; }
 
