@@ -161,18 +161,18 @@ private:
     double sr; std::array<double, 12> p {}; std::array<Biquad, 2> lowLp, lowHp, highLp, highHp, apLp, apHp; std::array<double, 3> gr {}; std::array<Smooth, 3> trim;
 };
 
-/** Look-ahead limiter: a sliding minimum of the needed gain, smoothed by an equally long average, so it never overshoots. */
-class Limiter final : public Processor
+/** Look-ahead limiter: a sliding minimum of the needed gain, smoothed by an equally long average, so it never overshoots what its ear hears. */
+template <typename Ear> class Limiter final : public Processor
 {
 public:
-    explicit Limiter (double r) : sr (r), la (juce::roundToInt (0.004 * r)), N (la + 1), W (la + 2), line (la + TruePeak::delay), avg ((size_t) N, 1.0), sum (N), qv ((size_t) W + 1), qt ((size_t) W + 1) {}
+    explicit Limiter (double r) : sr (r), la (juce::roundToInt (0.004 * r)), N (la + 1), W (la + 2), line (la + Ear::delay), avg ((size_t) N, 1.0), sum (N), qv ((size_t) W + 1), qt ((size_t) W + 1) {}
     int latency() const override { return line.len; }
     void update (const FxParams& x) override { p = x.p; drive.target = dbToGain (p[0]); }
     void reset() override { tl.reset(); tr.reset(); line.reset(); std::fill (avg.begin(), avg.end(), 1.0); sum = N; ai = head = count = 0; t = 0; env = 1; drive.snap(); }
     void process (float* L, float* R, int n, const float*, const float*) override
     {
         float dl[kBlock], dr[kBlock]; applyGain (drive, L, R, n, sr); line.process (L, R, dl, dr, n);
-        const double ceil = dbToGain (p[1]), kr = pole (p[2] / 1000, sr); const int cap = W + 1; double worst = 1;
+        const double ceil = dbToGain (p[1]), kr = pole (p[2] / 1000, sr); const int cap = W + 1; double worst = 1; if constexpr (requires { tl.above; }) tl.above = tr.above = ceil * 0.6;
         for (int i = 0; i < n; ++i)
         {
             const double pk = std::max (tl.tick (L[i]), tr.tick (R[i])), need = pk > ceil ? ceil / pk : 1;
@@ -189,7 +189,7 @@ public:
     }
 
 private:
-    double sr; int la, N, W; DelayLine line; std::vector<double> avg; double sum; std::vector<double> qv; std::vector<int64> qt; int ai = 0, head = 0, count = 0; int64 t = 0; double env = 1; TruePeak tl, tr; std::array<double, 12> p {}; Smooth drive { 1 };
+    double sr; int la, N, W; DelayLine line; std::vector<double> avg; double sum; std::vector<double> qv; std::vector<int64> qt; int ai = 0, head = 0, count = 0; int64 t = 0; double env = 1; Ear tl, tr; std::array<double, 12> p {}; Smooth drive { 1 };
 };
 
 class Gate final : public Processor
@@ -571,6 +571,7 @@ private:
 };
 } // namespace
 
+std::unique_ptr<Processor> makeFineLimiter (double sr) { return std::make_unique<Limiter<FinePeak>> (sr); }
 std::unique_ptr<Processor> makeProcessor (FxType t, double sr)
 {
     switch (t)
@@ -578,7 +579,7 @@ std::unique_ptr<Processor> makeProcessor (FxType t, double sr)
         case FxType::eq: return std::make_unique<Eq> (sr);
         case FxType::compressor: return std::make_unique<Compressor> (sr);
         case FxType::multiband: return std::make_unique<Multiband> (sr);
-        case FxType::limiter: return std::make_unique<Limiter> (sr);
+        case FxType::limiter: return std::make_unique<Limiter<TruePeak>> (sr);
         case FxType::gate: return std::make_unique<Gate> (sr);
         case FxType::deesser: return std::make_unique<DeEsser> (sr);
         case FxType::transient: return std::make_unique<Transient> (sr);

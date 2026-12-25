@@ -46,6 +46,8 @@ public:
 
 /** Null for hosted plugins, which the plugin host creates. */
 std::unique_ptr<Processor> makeProcessor (FxType, double sr);
+/** A limiter that hears as closely as finished files are measured, for work that nobody waits for block by block. */
+std::unique_ptr<Processor> makeFineLimiter (double sr);
 
 /** Noise power per bin in dB. With `quietest`, only the lowest tenth of frames counts. Throws when there is nothing to learn. */
 std::vector<float> learnNoise (const float* L, const float* R, int64 frames, bool quietest);

@@ -144,18 +144,8 @@ Encoded encodeSurround (const juce::File& from, const MediaInfo& info, const Exp
 
 double truePeakOf (const Source& s, const Job& job)
 {
-    constexpr int points = 8, taps = 128, half = taps / 2; using Row = std::array<float, taps>; static const auto table = [] { std::array<Row, points - 1> h {}; for (int p = 0; p < points - 1; ++p) { std::array<double, taps> v; double sum = 0; for (int k = 0; k < taps; ++k) { const double x = k - half + 1 - (p + 1.0) / points, u = x / half; sum += v[(size_t) k] = std::sin (pi * x) / (pi * x) * bessel0 (5 * std::sqrt (std::max (0.0, 1 - u * u))); } for (int k = 0; k < taps; ++k) h[(size_t) p][(size_t) k] = (float) (v[(size_t) k] / sum); } return h; }();
-    const auto in = PcmFile::open (s); if (! in) throw std::runtime_error ("The sound is missing"); const auto* data = in->data(); const int channels = in->channels; const int64 n = s.frames; float best = 0;
-    for (int c = 0; c < channels; ++c)
-    {
-        auto at = [=] (int64 i) { const float v = i < 0 || i >= n ? 0.f : data[i * channels + c]; return std::isfinite (v) ? v : 0.f; }; TruePeak quick;
-        for (int64 i = 0; i < n + TruePeak::delay; ++i)
-        {
-            if ((i & 0xfffff) == 0) job.update ((c + (double) i / (double) n) / channels); if (quick.tick (at (i)) <= best * 0.6) continue;
-            const int64 j = i - TruePeak::delay; Row x; for (int k = 0; k < taps; ++k) x[(size_t) k] = at (j - half + 1 + k); best = std::max (best, std::abs (at (j)));
-            for (auto& h : table) { std::array<float, 8> sum {}; for (size_t k = 0; k < taps; k += 8) for (size_t l = 0; l < 8; ++l) sum[l] += h[k + l] * x[k + l]; best = std::max (best, std::abs (sum[0] + sum[1] + sum[2] + sum[3] + sum[4] + sum[5] + sum[6] + sum[7])); }
-        }
-    } return gainToDb (best);
+    const auto in = PcmFile::open (s); if (! in) throw std::runtime_error ("The sound is missing"); const auto* data = in->data(); const int channels = in->channels; const int64 n = s.frames; double best = 0;
+    for (int c = 0; c < channels; ++c) { FinePeak ear; for (int64 i = 0; i < n + FinePeak::delay; ++i) { if ((i & 0xfffff) == 0) job.update ((c + (double) i / (double) n) / channels); const float v = i < n ? data[i * channels + c] : 0.f; ear.above = best * 0.6; best = std::max (best, ear.tick (std::isfinite (v) ? v : 0.f)); } } return gainToDb (best);
 }
 
 /** The loudness of more than two channels, from FFmpeg's meter. It knows what the rear channels weigh, and ours is made for stereo. */

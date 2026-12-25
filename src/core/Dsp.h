@@ -154,4 +154,25 @@ private:
         return t;
     }
 };
+
+/** The same with eight points for each sample and a filter that reaches 64 samples to each side. TruePeak can miss 0.7 dB of a sharp stroke, and this one 0.02. The other way round, short filters like that one, which most meters have, sometimes read more than there is. A ceiling should hold whoever measures it, so the higher of the two counts. It only looks closer where that one finds something above `above`, because it takes thirty times as long. */
+class FinePeak
+{
+public:
+    static constexpr int points = 8, taps = 128, delay = taps / 2; double above = 0;
+    FinePeak() : fir (table()) {}
+    void reset() { hist.fill (0); w = 0; quick.reset(); late.fill (0); q = 0; }
+    double tick (double x)
+    {
+        hist[(size_t) w] = hist[(size_t) (w + taps)] = (float) x; w = (w + 1) % taps; const double near = std::exchange (late[(size_t) q], quick.tick (x)); q = (q + 1) % (int) late.size(); if (near <= above) return near;
+        const float* h = hist.data() + w; float m = std::max ((float) near, std::abs (h[taps / 2 - 1])); for (auto& f : fir) { std::array<float, 8> s {}; for (size_t k = 0; k < taps; k += 8) for (size_t l = 0; l < 8; ++l) s[l] += f[k + l] * h[k + l]; m = std::max (m, std::abs (s[0] + s[1] + s[2] + s[3] + s[4] + s[5] + s[6] + s[7])); } return m;
+    }
+
+private:
+    using Table = std::array<std::array<float, taps>, points - 1>; const Table& fir; std::array<float, taps * 2> hist {}; int w = 0; TruePeak quick; std::array<double, delay - TruePeak::delay> late {}; int q = 0;
+    static const Table& table()
+    {
+        static const Table t = [] { Table h {}; for (int p = 0; p < points - 1; ++p) { std::array<double, taps> v; double sum = 0; for (int k = 0; k < taps; ++k) { const double x = k - delay + 1 - (p + 1.0) / points, u = x / delay; sum += v[(size_t) k] = std::sin (pi * x) / (pi * x) * bessel0 (5 * std::sqrt (std::max (0.0, 1 - u * u))); } for (int k = 0; k < taps; ++k) h[(size_t) p][(size_t) k] = (float) (v[(size_t) k] / sum); } return h; }(); return t;
+    }
+};
 } // namespace yosegi

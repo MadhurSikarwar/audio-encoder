@@ -28,7 +28,7 @@ Encoded copySound (const juce::File& from, const MediaInfo&, const ExportSetting
 Encoded encodeSurround (const juce::File& from, const MediaInfo&, const ExportSettings&, const juce::File& target, const Job&, bool replace = false, double down = 0 /* dB */);
 /** Turns a picture into a JPEG of at most 1600 pixels. One that already is such a JPEG is copied. */
 void coverJpeg (const juce::File& picture, const juce::File& jpg, const Job&);
-/** The highest true peak of finished sound in dBTP, over all its channels and with silence around it. The meters that run along look at four points per sample and can miss up to 0.7 dB of a sharp stroke. This one looks at eight, through a filter that reaches 64 samples to each side, wherever theirs says that a peak is near. */
+/** The highest true peak of finished sound in dBTP, over all its channels and with silence around it. The meters that run along can miss up to 0.7 dB of a sharp stroke. This one uses FinePeak. */
 double truePeakOf (const Source&, const Job&);
 /** Reads a finished file back and measures it, so that what is reported is what a listener gets. */
 LoudnessReport measureFile (const juce::File&, const Job&);

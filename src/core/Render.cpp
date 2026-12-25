@@ -24,7 +24,7 @@ LoudnessReport Render::run (int64 start, int64 end, const Writer& write, const H
     return meter.report();
 }
 
-Normaliser::Normaliser (double sr, double gainDb, double ceilingDb, bool one) : meter (sr), limiter (makeProcessor (FxType::limiter, sr)), gain (dbToGain (gainDb)), skip (limiter->latency()), mono (one)
+Normaliser::Normaliser (double sr, double gainDb, double ceilingDb, bool one) : meter (sr), limiter (makeFineLimiter (sr)), gain (dbToGain (gainDb)), skip (limiter->latency()), mono (one)
 {
     limiter->update (FxParams (makeEffect (FxType::limiter, { { "ceiling", ceilingDb } }))); limiter->reset();
 }
