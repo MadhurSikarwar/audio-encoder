@@ -2,6 +2,7 @@
 #include "app/Shell.h"
 #include "core/Encode.h"
 #include "core/Inspect.h"
+#include "core/Separate.h"
 #include <chrono>
 #include <iostream>
 
@@ -514,6 +515,7 @@ void monitoring()
 int main (int argc, char** argv)
 {
     const String only = argc > 1 ? argv[1] : ""; work = File::getSpecialLocation (File::tempDirectory).getChildFile ("yosegi-window-" + String (juce::Time::getHighResolutionTicks())); work.createDirectory(); shots = File::getCurrentWorkingDirectory().getChildFile ("window-output"); shots.createDirectory(); _putenv_s ("YOSEGI_HOME", work.getChildFile ("home").getFullPathName().toRawUTF8()); _putenv_s ("YOSEGI_RECORDINGS", work.getChildFile ("recordings").getFullPathName().toRawUTF8());
+    if (! separationPython().existsAsFile()) _putenv_s ("YOSEGI_PYTHON", YOSEGI_FAKE_PYTHON); // without Demucs, everything around it is still tried
     juce::ScopedJuceInitialiser_GUI init; ui::Look look; juce::LookAndFeel::setDefaultLookAndFeel (&look);
     std::thread tester ([&]
     {

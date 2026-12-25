@@ -9,6 +9,12 @@ namespace yosegi::test
 struct Case { const char* name; void (*run)(); };
 inline std::vector<Case>& cases() { static std::vector<Case> c; return c; }
 inline int failures = 0;
+/** True in a build that watches every access to memory. It is many times slower, so limits on time and memory mean nothing there. */
+#if defined (__SANITIZE_ADDRESS__)
+constexpr bool watchedBuild = true;
+#else
+constexpr bool watchedBuild = false;
+#endif
 struct Add { Add (const char* n, void (*f)()) { cases().push_back ({ n, f }); } };
 
 inline void check (bool ok, const char* expr, const char* file, int line, const std::string& info = {})
@@ -22,6 +28,7 @@ inline int runAll (const juce::String& filter)
     int run = 0, bad = 0, at = 0; const int parts = filter.containsOnly ("0123456789/") ? filter.fromFirstOccurrenceOf ("/", false, false).getIntValue() : 0, part = filter.getIntValue();
     for (auto& c : cases())
     {
+        if (! filter.containsIgnoreCase ("stress") && juce::String (c.name).startsWith ("stress")) continue; // takes long, so it has to be asked for
         if (parts > 0 ? at++ % parts != part - 1 : ! juce::String (c.name).containsIgnoreCase (filter)) continue;
         const int before = failures; const auto t = std::chrono::steady_clock::now(); ++run;
         try { c.run(); } catch (const std::exception& e) { ++failures; std::cout << "    threw: " << e.what() << std::endl; }

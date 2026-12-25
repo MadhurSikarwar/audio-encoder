@@ -8,7 +8,7 @@
 
 int wmain (int argc, wchar_t** argv)
 {
-    auto env = [] (const wchar_t* n) { wchar_t b[2000] {}; GetEnvironmentVariableW (n, b, 2000); return std::wstring (b); }; const auto how = env (L"YOSEGI_FAKE"); if (argc < 10) return 2;
+    auto env = [] (const wchar_t* n) { wchar_t b[2000] {}; GetEnvironmentVariableW (n, b, 2000); return std::wstring (b); }; const auto how = env (L"YOSEGI_FAKE"); for (int i = 1; i < argc; ++i) if (std::wstring (argv[i]) == L"-c") { printf ("gpu=\n"); return 0; } /* whether everything is installed */ if (argc < 10) return 2;
     if (const auto log = env (L"YOSEGI_FAKE_LOG"); ! log.empty()) std::wofstream (std::filesystem::path (log), std::ios::app) << argv[argc - 4] << L"\n";
     const std::filesystem::path in = argv[argc - 7], out = argv[argc - 1]; const int channels = _wtoi (argv[argc - 6]); std::ifstream f (in, std::ios::binary); std::vector<char> raw ((std::istreambuf_iterator<char> (f)), {}); const auto* x = reinterpret_cast<const float*> (raw.data()); const size_t frames = raw.size() / 4 / (size_t) channels;
     printf ("@{\"device\": \"cpu\", \"weights\": \"fake\"}\n@{\"progress\": 0.5, \"message\": \"Separating on CPU\"}\n"); fflush (stdout); Sleep (how == L"slow" ? 20000 : 150); if (how == L"crash") { std::ofstream (out / "drums.f32") << "half"; printf ("The model went wrong\n"); return 1; }

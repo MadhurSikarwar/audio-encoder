@@ -1,4 +1,5 @@
-"""Writes the lists of Python packages that separation needs, each with its version and the SHA-256 of its files.
+"""Writes the lists of Python packages that separation needs, each with its version and the SHA-256 of its files, and a list
+of everything that Yosegi is made of and uses (docs/sbom.cdx.json, CycloneDX).
 
 Usage: python scripts/lock.py [--check]
 Reads only the listings of pypi.org and download.pytorch.org. To move to other versions, change PACKAGES, run this, install
@@ -67,6 +68,25 @@ def entry(name: str, version: str, digests: list[str]) -> str:
     return f"{name}=={version}" + "".join(f" \\\n    --hash=sha256:{d}" for d in digests) + "\n"
 
 
+def sbom(digests: dict[str, list[str]]) -> dict:
+    """The parts of the program, and what it installs or starts."""
+    root = HELPER.parent
+    cmake = (root / "CMakeLists.txt").read_text(encoding="utf-8")
+    juce, commit = re.search(r"JUCE_VERSION ([\d.]+)", cmake)[1], re.search(r"GIT_TAG ([0-9a-f]{40})", cmake)[1]
+    version = re.search(r"project\(Yosegi VERSION ([\d.]+)", cmake)[1]
+    weights = dict(re.findall(r'"([0-9a-f]{8})": "([0-9a-f]{64})"', (HELPER / "separate.py").read_text(encoding="utf-8")))
+    parts = [
+        {"type": "library", "name": "JUCE", "version": juce, "purl": f"pkg:github/juce-framework/JUCE@{commit}", "scope": "required", "licenses": [{"license": {"id": "AGPL-3.0-only"}}], "description": "Compiled in, together with the VST3 SDK that comes with it"},
+        {"type": "file", "name": "IBM Plex Sans Condensed", "scope": "required", "licenses": [{"license": {"id": "OFL-1.1"}}], "description": "Compiled in"},
+        {"type": "application", "name": "FFmpeg", "version": "8.1.1", "scope": "optional", "description": "A program of its own, installed with winget. This is the version that was tested, and later ones are not refused"},
+    ]
+    for n, v in {**PACKAGES, **TORCH}.items():
+        parts.append({"type": "library", "name": n, "version": v, "purl": f"pkg:pypi/{n}@{v}", "scope": "optional", "properties": [{"name": "yosegi:sha256", "value": d} for d in digests[n]]})
+    for n, d in sorted(weights.items()):
+        parts.append({"type": "machine-learning-model", "name": f"demucs {n}", "scope": "optional", "hashes": [{"alg": "SHA-256", "content": d}]})
+    return {"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1, "metadata": {"component": {"type": "application", "name": "Yosegi", "version": version}}, "components": parts}
+
+
 def main() -> None:
     if "--check" in sys.argv:
         bad = 0
@@ -79,12 +99,18 @@ def main() -> None:
         print(f"{bad} known problems")
         return
     head = "# Made by scripts/lock.py. Every file is checked against its SHA-256 before it is installed.\n"
-    pypi = {n: entry(n, v, from_pypi(n, v)) for n, v in PACKAGES.items()}
+    digests = {n: from_pypi(n, v) for n, v in PACKAGES.items()}
+    pypi = {n: entry(n, v, digests[n]) for n, v in PACKAGES.items()}
     (HELPER / "requirements-build.txt").write_text(head + "".join(pypi[n] for n in FIRST), newline="\n")
     (HELPER / "requirements.txt").write_text(head + "".join(t for n, t in pypi.items() if n not in FIRST), newline="\n")
     for kind in INDEX:
-        text = "".join(entry(n, f"{v}+{kind}", from_pytorch(kind, n, v)) for n, v in TORCH.items())
+        text = ""
+        for n, v in TORCH.items():
+            found = from_pytorch(kind, n, v)
+            digests[n] = digests.get(n, []) + found
+            text += entry(n, f"{v}+{kind}", found)
         (HELPER / f"requirements-{kind}.txt").write_text(head + text, newline="\n")
+    (HELPER.parent / "docs" / "sbom.cdx.json").write_text(json.dumps(sbom(digests), indent=1) + "\n", newline="\n")
     print("Written")
 
 

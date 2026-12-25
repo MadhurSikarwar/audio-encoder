@@ -1,0 +1,133 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 1" # what is known about the packages changes even when the code does not
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FFMPEG: ffmpeg-8.1.1-full_build
+  FFMPEG_SHA256: 49b28c5f16addd40239a66949973458769b7056fb7752c30ac0d53389d09a552
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  tests:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &ffmpeg
+        name: FFmpeg
+        run: |
+          Invoke-WebRequest "https://github.com/GyanD/codexffmpeg/releases/download/8.1.1/$env:FFMPEG.zip" -OutFile ffmpeg.zip
+          if ((Get-FileHash ffmpeg.zip -Algorithm SHA256).Hash -ne $env:FFMPEG_SHA256) { throw 'This is not the FFmpeg that was expected' }
+          Expand-Archive ffmpeg.zip $env:RUNNER_TEMP; Remove-Item ffmpeg.zip; "$env:RUNNER_TEMP\$env:FFMPEG\bin" | Out-File $env:GITHUB_PATH -Append
+      - name: Configure and build, with warnings as errors
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DYOSEGI_STRICT=ON || exit /b 1
+          cmake --build build --target yosegi_tests yosegi_window_tests Yosegi || exit /b 1
+      - name: Engine
+        run: |
+          $exe = (Resolve-Path 'build\yosegi_tests_artefacts\Release\yosegi_tests.exe').Path
+          $runs = 1..4 | ForEach-Object { Start-Process $exe "$_/4" -PassThru -NoNewWindow -RedirectStandardOutput "engine-$_.log" }
+          $runs | ForEach-Object { $null = $_.Handle; $_.WaitForExit() }; Get-Content engine-*.log | Select-String 'FAIL|threw|passed'
+          if ($runs | Where-Object ExitCode -ne 0) { exit 1 }
+      - name: Window
+        run: |
+          & 'build\yosegi_window_tests_artefacts\Release\yosegi_window_tests.exe' | Tee-Object window.log | Select-String 'FAIL|passed'
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Keep what was seen
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs
+          path: |
+            *.log
+            window-output/
+
+  sanitizers:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [address, undefined, fuzz]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *ffmpeg
+      - name: Build and run
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          if "${{ matrix.kind }}"=="address" (
+            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DYOSEGI_ASAN=ON && cmake --build build --target yosegi_tests && build\yosegi_tests_artefacts\Release\yosegi_tests.exe || exit /b 1
+          )
+          if "${{ matrix.kind }}"=="undefined" (
+            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DYOSEGI_UBSAN=ON && cmake --build build --target yosegi_tests && build\yosegi_tests_artefacts\Release\yosegi_tests.exe || exit /b 1
+          )
+          if "${{ matrix.kind }}"=="fuzz" (
+            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DYOSEGI_FUZZ=ON && cmake --build build --target yosegi_fuzz && mkdir corpus && build\yosegi_fuzz.exe -max_total_time=600 -timeout=20 -rss_limit_mb=4096 -dict=tests/fuzz/project.dict corpus tests/fuzz/seeds || exit /b 1
+          )
+      - name: Keep what was found
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: found-${{ matrix.kind }}
+          path: |
+            crash-*
+            timeout-*
+            oom-*
+
+  helper:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Tests of the separation script
+        run: |
+          # Only the two packages that it needs without the network, still with their checksums.
+          $all = (Get-Content helper\requirements.txt -Raw) -split '(?m)^(?=[a-z0-9-]+==)'; ($all | Where-Object { $_ -match '^(numpy|soxr)==' }) -join '' | Set-Content few.txt
+          python -m pip install --require-hashes --no-deps --only-binary :all: -r few.txt; if ($LASTEXITCODE) { exit 1 }
+          python -m unittest discover -s tests/helper; if ($LASTEXITCODE) { exit 1 }
+      - name: The setup says what it would do
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File helper\setup.ps1 -Plan -Cpu
+      - name: Known problems of the packages
+        run: python scripts/lock.py --check
+
+  analysis:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The compiler's own analysis
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DYOSEGI_ANALYSE=ON -DYOSEGI_STRICT=ON || exit /b 1
+          cmake --build build --target yosegi_core yosegi_app || exit /b 1
