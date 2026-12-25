@@ -13,7 +13,7 @@
 namespace yosegi
 {
 /** What a listener is told has changed. */
-enum Change : int { projectChange = 1, selectionChange = 2, viewChange = 4, spectroChange = 8, jobsChange = 16, playChange = 32, toolChange = 64, noticeChange = 128, saveChange = 256, everything = 0xffff };
+enum Change : int { projectChange = 1, selectionChange = 2, viewChange = 4, spectroChange = 8, jobsChange = 16, playChange = 32, toolChange = 64, noticeChange = 128, saveChange = 256, hintChange = 512, everything = 0xffff };
 
 struct View { double start = 0, fpp = 1200; };
 struct Range { int64 start = 0, end = 0; };
@@ -37,10 +37,10 @@ struct Slicing
 {
     enum Mode { silence, strokes } mode = silence; double threshold = -45, gap = 0.25, before = 0.02, after = 0.12, sensitivity = 50, shortest = 0.06; bool close = false, picked = false; /* picked: the threshold was chosen by hand */
     /** A clip, or the selected part of one. `offset` counts frames of its source, `kept` and `cuts` count from there. */
-    struct Part { String clip; Source source; int64 offset = 0, length = 0; double gain = 0; std::shared_ptr<const SoundMap> map; std::vector<Stretch> kept; std::vector<int64> cuts; Jobs::Ptr job; }; std::vector<Part> parts;
+    struct Part { String clip; Source source; int64 offset = 0, length = 0; double gain = 0; std::shared_ptr<const SoundMap> map; std::vector<Stretch> kept; std::vector<int64> cuts; Jobs::Ptr job; int64 start = 0; String group; /* where it lies in the song, and the group that is cut along with it */ }; std::vector<Part> parts;
     std::map<String, Stretch> only; std::optional<Range> range; std::set<String> tracks; // the sound that was selected, in frames of each source and as it was on the timeline
     bool ready() const { return ! parts.empty() && std::all_of (parts.begin(), parts.end(), [] (auto& p) { return p.map != nullptr; }); }
-    const Part* of (const String& clip) const { for (auto& p : parts) if (p.clip == clip) return &p; return nullptr; }
+    const Part* of (const String& clip) const { for (auto& p : parts) if (p.clip == clip) return &p; return nullptr; } /** What is planned for a clip, which may be the plan of its group. */ const Part* over (const Clip& c) const { if (auto* p = of (c.id)) return p; if (c.group.isNotEmpty() && ! c.midi) for (auto& p : parts) if (p.group == c.group) return &p; return nullptr; }
     int pieces() const { size_t n = 0; for (auto& p : parts) n += mode == silence ? p.kept.size() : p.cuts.size() + 1; return (int) n; } int64 removed() const { int64 n = 0; for (auto& p : parts) { n += p.length; for (auto& k : p.kept) n -= k.second - k.first; } return n; }
     void work (Part&) const;
 };
@@ -78,12 +78,17 @@ public:
 
     /* ---------- clips ---------- */
     void editClip (const String& id, const std::function<void (Clip&)>&, const String& key = {}); void split (int64 frame, const String& only = {}); void deleteSelection(); void clearRange(); void rippleDelete(); /** Edits of the selected stretch of sound. */ void fadeSelected (bool in); void volumeSelected (double db, const String& key = {}); void normaliseSelected (double peakDb); void reverseSelected(); void isolateSelected(); void pasteClips (bool makeRoom); void insertSilence(); void nudge (int64 frames); void cropToRange(); void useTake (const String& clipId, int index); void stepTake (int by); void keepTake (const String& clipId); void duplicateClips(); void copyClips(); static void trim (Clip&, int64 from, int64 to);
-    void changeRecipe (const String& clipId, const std::function<void (Recipe&)>&); void applyRegion (double gainDb); void matchLoudness (const String& clipId, double lufs); void findBeats (const String& clipId, bool follow = false); void align (const String& clipId, const String& referenceId); void separate (const SeparateOptions&);
+    void changeRecipe (const String& clipId, const std::function<void (Recipe&)>&, bool keepEnd = false); void applyRegion (double gainDb); void matchLoudness (const String& clipId, double lufs); void findBeats (const String& clipId, bool follow = false); void align (const String& clipId, const String& referenceId); void separate (const SeparateOptions&);
 
     /* ---------- notes ---------- */
     void findPlugins(); /** A new track with an instrument. */ void addInstrument (Effect); /** An empty clip of four bars, or as much as fits. */ void addMidiClip (const String& trackId, int64 at); void importMidi (const juce::File&); void exportMidi (const juce::File&);
     /** Renders an instrument track to a recording on a new track, and mutes the original. */ void bounceTrack (const String& trackId); const Clip* selectedNotes() const { const auto* c = selectedClip(); return c && c->midi ? c : nullptr; }
     /** While on, letter keys play notes instead of running commands. */ bool typing = false;
+
+    /* ---------- handling ---------- */
+    /** The next or previous place worth stopping at on the chosen track: the edge of a clip, or a stroke, syllable or note inside one. */ std::optional<int64> placeNear (int64 from, int direction); void jump (int direction, bool select);
+    /** Changes the speed of a clip so that it fills another length, from the end that stays. */ void stretchClip (const String& id, double speed, bool keepEnd); void lockSelected(); void groupSelected (bool together);
+    /** What the pointer is over, for the status bar. */ String hint; void setHint (const String& t) { if (hint != t) { hint = t; notify (hintChange); } }
 
     /* ---------- cutting up ---------- */
     std::optional<Slicing> slicing; /** Listens to the chosen clips, or the selected sound, and shows where it would cut. */ void startSlicing (Slicing::Mode); void changeSlicing (const std::function<void (Slicing&)>&); void applySlicing(); void stopSlicing(); std::function<void()> onShowClip;
@@ -122,6 +127,6 @@ public:
 private:
     juce::ListenerList<Listener> listeners; ProjectPtr current, saved, autosaved; std::vector<ProjectPtr> past, future; String lastKey; juce::uint32 lastEdit = 0; bool referenceOn = false; TempoMap bars; int noticeId = 0; int64 lastWrite = -1; String writing; bool wasPlaying = false, autosaveFails = false, toldLost = false; std::vector<juce::int64> taps; int ticks = 0;
     std::map<String, Recipe> wanted; std::map<String, std::shared_ptr<const Peaks>> peakCache; std::set<String> peakPending, chosen; /* the same as `clips`, to look one up quickly */ Copied clipboard;
-    void timerCallback() override; void followSlicing(); void endSlicing(); Slicing lastSlicing; void publish (int extra = 0); void replace (Project, const juce::File&, bool asUnsaved); void restore (Project, const juce::File& path, bool asUnsaved); void relink (const std::map<String, juce::File>&, bool lookAround); Project withPluginState() const; void finishRecording(); std::optional<Range> punchRange, loopRange; void remember (const juce::File&); juce::File autosaveFile (const String& id) const; static juce::File presetFile (const char* kind);
+    void timerCallback() override; void followSlicing(); void endSlicing(); Slicing lastSlicing; bool held = false; String heldKey; /* locked clips stood in the way of the last change */ std::map<std::pair<String, int64>, std::vector<int64>> strokes; const std::vector<int64>& strokesAt (const Source&, int64 part); void publish (int extra = 0); void replace (Project, const juce::File&, bool asUnsaved); void restore (Project, const juce::File& path, bool asUnsaved); void relink (const std::map<String, juce::File>&, bool lookAround); Project withPluginState() const; void finishRecording(); std::optional<Range> punchRange, loopRange; void remember (const juce::File&); juce::File autosaveFile (const String& id) const; static juce::File presetFile (const char* kind);
 };
 } // namespace yosegi

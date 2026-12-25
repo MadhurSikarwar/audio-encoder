@@ -28,14 +28,14 @@ void Session::publish (int extra)
 }
 void Session::edit (const std::function<void (Project&)>& fn, const String& key)
 {
-    auto next = std::make_shared<Project> (*current); fn (*next); const auto now = juce::Time::getMillisecondCounter(); const bool merge = key.isNotEmpty() && key == lastKey && (key.startsWith ("drag") || now - lastEdit < 1000) && ! past.empty() && current != saved;
+    auto next = std::make_shared<Project> (*current); fn (*next); held = keepLocked (*current, *next); if (held) { if (key.isEmpty() || key != heldKey) say ("Locked clips stay as they are. Ctrl+L unlocks them."); heldKey = key; if (key.isEmpty() && juce::JSON::toString (toVar (*next)) == juce::JSON::toString (toVar (*current))) return; } const auto now = juce::Time::getMillisecondCounter(); const bool merge = key.isNotEmpty() && key == lastKey && (key.startsWith ("drag") || now - lastEdit < 1000) && ! past.empty() && current != saved;
     if (! merge) { past.push_back (current); if (past.size() > 300) past.erase (past.begin()); } lastKey = key; lastEdit = now; future.clear(); current = std::move (next); publish();
 }
 void Session::undo() { if (past.empty()) return; lastKey.clear(); future.push_back (current); current = past.back(); past.pop_back(); publish (selectionChange); }
 void Session::redo() { if (future.empty()) return; lastKey.clear(); past.push_back (current); current = future.back(); future.pop_back(); publish (selectionChange); }
 
 void Session::selectTrack (const String& id) { if (track == id) return; track = id; audio.engine().tapHash = Engine::hash (id); { const auto* t = current->track (id); audio.setKeyboardTrack (id, t && playsNotes (*t)); } notify (selectionChange); }
-void Session::selectClips (std::vector<String> v) { if (clips == v) return; clips = std::move (v); chosen = { clips.begin(), clips.end() }; followSlicing(); notify (selectionChange); }
+void Session::selectClips (std::vector<String> v) { if (held) std::erase_if (v, [this] (auto& id) { return current->clip (id).second == nullptr; }); if (clips == v) return; clips = std::move (v); chosen = { clips.begin(), clips.end() }; followSlicing(); notify (selectionChange); }
 bool Session::selected (const String& id) const { return chosen.contains (id); }
 void Session::setRange (std::optional<Range> r, std::set<String> on) { if (r && r->end <= r->start) r.reset(); range = r; rangeTracks = r ? std::move (on) : std::set<String>(); notify (viewChange | selectionChange); }
 Selection Session::selection() const
@@ -49,7 +49,7 @@ void Session::setRegion (std::optional<Region> r) { region = r; notify (spectroC
 void Session::setView (View v) { v.start = std::max (0.0, v.start); view = v; notify (viewChange); }
 void Session::setSpectro (const std::function<void (SpectroSettings&)>& f) { f (spectro); notify (spectroChange); }
 
-void Session::say (const String& t, bool error, const String& action, std::function<void()> run) { notices.push_back ({ ++noticeId, t, error, action, std::move (run), juce::Time::getMillisecondCounter() + (error ? 10000u : 5500u) }); if (notices.size() > 4) notices.erase (notices.begin()); notify (noticeChange); }
+void Session::say (const String& t, bool error, const String& action, std::function<void()> run) { std::erase_if (notices, [&] (auto& n) { return n.text == t; }); /* said again, not twice */ notices.push_back ({ ++noticeId, t, error, action, std::move (run), juce::Time::getMillisecondCounter() + (error ? 10000u : 5500u) }); if (notices.size() > 4) notices.erase (notices.begin()); notify (noticeChange); }
 void Session::dismiss (int id) { std::erase_if (notices, [id] (auto& n) { return n.id == id; }); notify (noticeChange); }
 
 void Session::timerCallback()
@@ -188,7 +188,7 @@ void Session::removeTrack (const String& id)
     edit ([&] (Project& p) { const int i = p.indexOf (id); if (i < 0) return; p.tracks.erase (p.tracks.begin() + i); std::vector<String> ids { "master" }; for (auto& t : p.tracks) ids.push_back (t->id); for (auto& x : ids) { const auto* t = p.track (x); const bool uses = t->output == id || std::any_of (t->sends.begin(), t->sends.end(), [&] (auto& s) { return s.bus == id; }) || std::any_of (t->effects.begin(), t->effects.end(), [&] (auto& e) { return e.sidechain == id; }); if (! uses) continue; auto* e = p.edit (x); if (e->output == id) e->output.clear(); std::erase_if (e->sends, [&] (auto& s) { return s.bus == id; }); std::erase_if (e->lanes, [&] (auto& l) { return l.target == "send:" + id; }); for (auto& f : e->effects) if (f.sidechain == id) f.sidechain.clear(); } });
 }
 void Session::moveTrack (const String& id, int by) { const int i = current->indexOf (id), j = i + by; if (i < 0 || j < 0 || j >= (int) current->tracks.size()) return; edit ([i, j] (Project& p) { auto t = p.tracks[(size_t) i]; p.tracks.erase (p.tracks.begin() + i); p.tracks.insert (p.tracks.begin() + j, t); }, "move"); }
-void Session::duplicateTrack (const String& id) { const auto* t = current->track (id); if (! t || t->kind == Track::Kind::master) return; auto n = *t; n.id = newId(); n.name += " copy"; n.armed = n.monitor = false; { const auto old = n.effects; n.effects = cloneEffects (n.effects); for (auto& l : n.lanes) for (size_t i = 0; i < old.size(); ++i) l.target = l.target.replace ("fx:" + old[i].id + ":", "fx:" + n.effects[i].id + ":"); } for (auto& c : n.clips) c = twinOf (c); edit ([&] (Project& p) { p.add (n, p.indexOf (id) + 1); }); selectTrack (n.id); }
+void Session::duplicateTrack (const String& id) { const auto* t = current->track (id); if (! t || t->kind == Track::Kind::master) return; auto n = *t; n.id = newId(); n.name += " copy"; n.armed = n.monitor = false; { const auto old = n.effects; n.effects = cloneEffects (n.effects); for (auto& l : n.lanes) for (size_t i = 0; i < old.size(); ++i) l.target = l.target.replace ("fx:" + old[i].id + ":", "fx:" + n.effects[i].id + ":"); } std::vector<Clip*> copies; for (auto& c : n.clips) { c = twinOf (c); copies.push_back (&c); } freeCopies (copies); edit ([&] (Project& p) { p.add (n, p.indexOf (id) + 1); }); selectTrack (n.id); }
 
 /* ---------- clips ---------- */
 void Session::editClip (const String& id, const std::function<void (Clip&)>& f, const String& key) { edit ([&] (Project& p) { if (auto [t, c] = p.editClip (id); c) f (*c); }, key.isEmpty() ? key : key + ":" + id); }
@@ -197,7 +197,7 @@ static bool crosses (const Track& t, int64 f) { return std::any_of (t.clips.begi
 
 void Session::split (int64 f, const String& only)
 {
-    std::vector<String> sel; if (only.isNotEmpty()) sel = { only }; else sel = clips; edit ([&] (Project& p) { for (auto& id : trackIds (p)) { if (! crosses (*p.track (id), f)) continue; auto* t = p.edit (id); std::vector<Clip> more; for (auto& c : t->clips) if (sel.empty() || std::find (sel.begin(), sel.end(), c.id) != sel.end()) if (auto r = splitClip (c, f)) more.push_back (*r); t->clips.insert (t->clips.end(), more.begin(), more.end()); } });
+    std::vector<String> sel; if (only.isNotEmpty()) sel = withMates (*current, { only }); else sel = clips; edit ([&] (Project& p) { for (auto& id : trackIds (p)) { if (! crosses (*p.track (id), f)) continue; auto* t = p.edit (id); std::vector<Clip> more; for (auto& c : t->clips) if (sel.empty() || std::find (sel.begin(), sel.end(), c.id) != sel.end()) if (auto r = splitClip (c, f)) more.push_back (*r); t->clips.insert (t->clips.end(), more.begin(), more.end()); } });
 }
 void Session::deleteSelection() { if (hasSound()) { clearRange(); return; } if (! clips.empty()) edit ([sel = clips] (Project& p) { removeClips (p, sel); }); else if (range) clearRange(); }
 void Session::clearRange() { if (range) edit ([x = selection()] (Project& p) { clearSelection (p, x); }); }
@@ -243,7 +243,7 @@ void Session::duplicateClips()
         const auto r = *range; const auto on = rangeTracks; const auto copied = copySelection (*current, selection()); std::vector<String> made; edit ([&] (Project& p) { made = paste (p, copied, r.end, {}, false); }); selectClips (made); setRange (Range { r.end, r.end + copied.length }, on); return;
     }
     if (clips.empty()) return; int64 lo = std::numeric_limits<int64>::max(), hi = 0; for (auto& s : clips) if (auto* c = current->clip (s).second) { lo = std::min (lo, c->start); hi = std::max (hi, c->end()); } std::vector<String> made;
-    edit ([&] (Project& p) { for (auto& s : clips) if (auto [t, c] = p.editClip (s); c) { Clip n = twinOf (*c); n.start += hi - lo; made.push_back (n.id); t->clips.push_back (n); } }); selectClips (made);
+    edit ([&] (Project& p) { for (auto& s : clips) if (auto [t, c] = p.editClip (s); c) { Clip n = twinOf (*c); n.start += hi - lo; made.push_back (n.id); t->clips.push_back (n); } std::vector<Clip*> copies; for (auto& id : made) copies.push_back (p.editClip (id).second); freeCopies (copies); }); selectClips (made);
 }
 void Session::copyClips() { if (hasSound()) clipboard = copySelection (*current, selection()); else if (! clips.empty()) clipboard = yosegi::copyClips (*current, clips); }
 void Session::pasteClips (bool makeRoom)
@@ -253,18 +253,18 @@ void Session::pasteClips (bool makeRoom)
     edit ([&] (Project& p) { if (hasSound() && ! makeRoom) clearSelection (p, selection()); made = paste (p, what, at, sel ? sel->id : String(), makeRoom); }); if (made.empty()) { say ("There is no track here that can hold what you copied"); return; } setRange ({}); selectClips (made); if (! playing()) seek (at + what.length);
 }
 
-void Session::changeRecipe (const String& id, const std::function<void (Recipe&)>& fn)
+void Session::changeRecipe (const String& id, const std::function<void (Recipe&)>& fn, bool keepEnd)
 {
     const auto [t, c] = current->clip (id); if (! c) return; const auto it = current->media.find (c->mediaId); if (it == current->media.end()) { say ("The recording behind this clip is missing", true); return; }
     // Changes made while an earlier one renders build on it, and only the latest result is used.
     auto r = wanted.contains (id) ? wanted[id] : recipeOf (*c); fn (r); if (r == recipeOf (*c) && ! wanted.contains (id)) return; wanted[id] = r;
-    jobs.start ("Update " + c->name, [m = it->second.source, rate = current->sampleRate, r] (const Job& j) { return renderRecipe (m, rate, r, j); }, [this, id, r, media = c->mediaId] (const std::pair<Source, Source>& v)
+    jobs.start ("Update " + c->name, [m = it->second.source, rate = current->sampleRate, r] (const Job& j) { return renderRecipe (m, rate, r, j); }, [this, id, r, media = c->mediaId, keepEnd] (const std::pair<Source, Source>& v)
     {
         if (auto w = wanted.find (id); w == wanted.end() || ! (w->second == r)) return; wanted.erase (id);
         editClip (id, [&] (Clip& x)
         {
             if (x.mediaId != media) return; // another take was chosen while this one rendered
-            const double k = x.speed / r.speed; auto scale = [k] (int64 f) { return (int64) std::llround ((double) f * k); }; if (k != 1) { x.offset = std::min (scale (x.offset), v.first.frames - 1); x.length = std::clamp<int64> (scale (x.length), 1, v.first.frames - x.offset); x.fadeIn = std::min (scale (x.fadeIn), x.length); x.fadeOut = std::min (scale (x.fadeOut), x.length - x.fadeIn); for (auto& q : x.level) q.frame = scale (q.frame); }
+            const auto end = x.end(); const double k = x.speed / r.speed; auto scale = [k] (int64 f) { return (int64) std::llround ((double) f * k); }; if (k != 1) { x.offset = std::min (scale (x.offset), v.first.frames - 1); x.length = std::clamp<int64> (scale (x.length), 1, v.first.frames - x.offset); x.fadeIn = std::min (scale (x.fadeIn), x.length); x.fadeOut = std::min (scale (x.fadeOut), x.length - x.fadeIn); for (auto& q : x.level) q.frame = scale (q.frame); if (keepEnd) x.start = std::max<int64> (0, end - x.length); }
             if (x.reversed != r.reversed) { x.offset = std::max<int64> (0, v.first.frames - x.offset - x.length); for (auto& q : x.level) q.frame = v.first.frames - q.frame; std::reverse (x.level.begin(), x.level.end()); } x.speed = r.speed; x.semitones = r.semitones; x.keepPitch = r.keepPitch; x.reversed = r.reversed; x.edits = r.edits; x.source = v.first; x.dry = v.second;
         });
     }, Jobs::light, [this, id, r] (const String& e) { if (auto w = wanted.find (id); w != wanted.end() && w->second == r) wanted.erase (w); if (e.isNotEmpty()) say (e, true); });
@@ -320,7 +320,7 @@ void Session::separate (const SeparateOptions& o)
             {
                 const auto& s = r.sep.stems[i]; Media m; for (auto& [k, x] : p.media) if (x.parentId == o.mediaId && x.model == o.model && x.stem == s.name) m = x; const auto label = s.name.substring (0, 1).toUpperCase() + s.name.substring (1);
                 if (m.id.isEmpty()) { m.id = newId(); m.name = src.name + " " + s.name; m.originalPath = src.originalPath; m.hash = src.hash + ":" + o.model + ":" + s.name; m.kind = Media::Kind::stem; m.info = src.info; m.info.codec = "pcm_f32le"; m.info.bitDepth = 32; m.info.channels = 2; m.parentId = o.mediaId; m.stem = s.name; m.model = o.model; } m.source = s.source; p.media[m.id] = m; if (! o.place) continue;
-                auto t = makeTrack (label, (int) p.tracks.size()); if (s.name == "drums") t.volumeDb = o.drumsDb; if (uses.empty()) t.clips = { clipFrom (m, 0) }; for (size_t u = 0; u < uses.size(); ++u) { Clip c = twinOf (uses[u].clip); c.takes.clear(); c.take = 0; c.id = newId(); c.mediaId = m.id; c.name = m.name; c.edits.clear(); c.source = r.sources[i][u].first; c.dry = r.sources[i][u].second; t.clips.push_back (c); } p.add (t, at++);
+                auto t = makeTrack (label, (int) p.tracks.size()); if (s.name == "drums") t.volumeDb = o.drumsDb; if (uses.empty()) t.clips = { clipFrom (m, 0) }; for (size_t u = 0; u < uses.size(); ++u) { Clip c = twinOf (uses[u].clip); c.takes.clear(); c.take = 0; c.locked = false; c.group.clear(); c.id = newId(); c.mediaId = m.id; c.name = m.name; c.edits.clear(); c.source = r.sources[i][u].first; c.dry = r.sources[i][u].second; t.clips.push_back (c); } p.add (t, at++);
             }
             for (auto& u : uses) if (auto* t = p.edit (u.track)) t->mute = true;
         }); say ("Separated " + src.name + " into " + String (r.sep.stems.size()) + " stems" + (r.sep.cached ? " from an earlier run" : r.sep.device == "cuda" ? " on the graphics card" : " on the processor") + (uses.empty() ? "" : ". The original track is muted."));
@@ -363,6 +363,44 @@ void Session::bounceTrack (const String& id)
     });
 }
 
+/* ---------- handling ---------- */
+/** Strokes of one ten-second part of a recording, in frames of the recording. Parts are listened to when they are first needed. */
+const std::vector<int64>& Session::strokesAt (const Source& src, int64 part)
+{
+    const std::pair<String, int64> key { src.path, part }; if (auto it = strokes.find (key); it != strokes.end()) return it->second; if (strokes.size() > 400) strokes.clear();
+    const int rate = current->sampleRate; const int64 size = rate * 10, a = part * size, from = std::max<int64> (0, a - rate / 5), to = std::min (src.frames, a + size + rate / 5); auto& v = strokes[key];
+    try { if (to > from) for (auto f : strokesIn (mapSound ({ src, from, to }, rate, {}), 50, 0.05)) if (f + from >= a && f + from < a + size) v.push_back (f + from); } catch (const std::exception&) {} return v;
+}
+std::optional<int64> Session::placeNear (int64 from, int dir)
+{
+    std::vector<const Track*> on; if (const auto* t = selectedTrack(); t && ! t->clips.empty()) on = { t }; else for (auto& q : current->tracks) on.push_back (q.get());
+    const int64 slack = current->sampleRate / 500, size = current->sampleRate * 10; std::optional<int64> best; auto offer = [&] (int64 f) { if (dir > 0 ? f > from + slack && (! best || f < *best) : f < from - slack && (! best || f > *best)) best = std::max<int64> (0, f); };
+    if (dir < 0) offer (0); for (auto* t : on) for (auto& c : t->clips) { offer (c.start); offer (c.end()); if (c.midi) for (auto& n : c.notes) if (n.start >= c.offset && n.start < c.offset + c.length) offer (c.start + n.start - c.offset); }
+    // Between here and the nearest edge a stroke may come first.
+    for (auto* t : on) for (auto& c : t->clips)
+    {
+        if (c.midi || ! present (c.source)) continue; const int64 a = std::max (c.start, dir > 0 ? from : best.value_or (0)), b = std::min (c.end(), dir > 0 ? best.value_or (c.end()) : from); if (b - a <= slack) continue; const int64 shift = c.start - c.offset, first = (a - shift) / size, last = (b - 1 - shift) / size;
+        for (int64 k = 0; k <= std::min<int64> (last - first, 11); ++k) { bool found = false; for (auto f : strokesAt (c.source, dir > 0 ? first + k : last - k)) if (const auto at = f + shift; at > a + slack && at < b - slack) { offer (at); found = true; } if (found) break; }
+    } return best;
+}
+void Session::jump (int dir, bool select)
+{
+    // Going back while playing has to leave more room, or the stroke that was just reached would hold the playhead forever.
+    const auto here = audio.heard(); const auto to = placeNear (playing() && dir < 0 ? here - current->sampleRate / 4 : here, dir); if (! to) return;
+    if (select)
+    {
+        const auto slack = current->sampleRate / 1000; const auto anchor = range && std::abs (range->start - here) < slack ? range->end : range && std::abs (range->end - here) < slack ? range->start : here; auto on = range ? rangeTracks : std::set<String>(); if (! range) if (const auto* t = selectedTrack(); t && ! t->clips.empty()) on = { t->id }; setRange (Range { std::min (anchor, *to), std::max (anchor, *to) }, on);
+    }
+    seek (*to); if (const double px = ((double) *to - view.start) / view.fpp; px < viewWidth * 0.04 || px > viewWidth * 0.96) setView ({ (double) *to - viewWidth * view.fpp * 0.3, view.fpp });
+}
+void Session::stretchClip (const String& id, double speed, bool keepEnd) { changeRecipe (id, [speed] (Recipe& r) { r.speed = juce::jlimit (0.25, 4.0, speed); }, keepEnd); }
+void Session::lockSelected()
+{
+    if (clips.empty()) { say ("Select the clips to lock first"); return; } const bool on = std::any_of (clips.begin(), clips.end(), [this] (auto& id) { const auto* c = current->clip (id).second; return c && ! c->locked; });
+    edit ([&] (Project& p) { for (auto& id : clips) if (auto* c = p.editClip (id).second) c->locked = on; }); say (on ? (clips.size() == 1 ? "Locked. The clip stays where it is and cannot be cut." : "Locked " + String ((int) clips.size()) + " clips. They stay where they are and cannot be cut.") : String ("Unlocked"));
+}
+void Session::groupSelected (bool together) { if (clips.size() < 2 && together) { say ("Select two or more clips to group them. Ctrl+click adds one."); return; } if (clips.empty()) return; edit ([&] (Project& p) { groupClips (p, clips, together); }); say (together ? "Grouped. These clips are now chosen, moved, trimmed and cut together." : "Ungrouped"); }
+
 /* ---------- cutting up ---------- */
 void Slicing::work (Part& p) const { if (! p.map) return; p.kept.clear(); p.cuts.clear(); if (mode == silence) p.kept = soundIn (*p.map, threshold - p.gain, gap, before, after); else for (auto f : strokesIn (*p.map, sensitivity, shortest)) if (f > 0 && f < p.length) p.cuts.push_back (f); }
 void Session::followSlicing()
@@ -370,7 +408,7 @@ void Session::followSlicing()
     if (! slicing) return; std::vector<Slicing::Part> next;
     for (auto& id : clips)
     {
-        const auto* c = current->clip (id).second; if (! c || c->midi || ! present (c->source)) continue; int64 a = c->offset, b = a + c->length; if (const auto it = slicing->only.find (id); it != slicing->only.end()) { a = std::max (a, it->second.first); b = std::min (b, it->second.second); if (b <= a) continue; } Slicing::Part p { id, c->source, a, b - a, c->gainDb, nullptr, {}, {}, nullptr }; if (const auto* old = slicing->of (id); old && old->source == p.source && old->offset == p.offset && old->length == p.length) { p.map = old->map; p.job = old->job; if (! p.map) { next.push_back (p); continue; } slicing->work (p); next.push_back (p); continue; }
+        const auto* c = current->clip (id).second; if (! c || c->midi || ! present (c->source)) continue; if (c->group.isNotEmpty() && std::any_of (next.begin(), next.end(), [&] (auto& q) { return q.group == c->group; })) continue; /* a group is cut where its first clip says */ int64 a = c->offset, b = a + c->length; if (const auto it = slicing->only.find (id); it != slicing->only.end()) { a = std::max (a, it->second.first); b = std::min (b, it->second.second); if (b <= a) continue; } Slicing::Part p { id, c->source, a, b - a, c->gainDb, nullptr, {}, {}, nullptr, c->start + a - c->offset, c->group }; if (const auto* old = slicing->of (id); old && old->source == p.source && old->offset == p.offset && old->length == p.length) { p.map = old->map; p.job = old->job; if (! p.map) { next.push_back (p); continue; } slicing->work (p); next.push_back (p); continue; }
         next.push_back (p); next.back().job = jobs.start ("Listen to " + c->name, [span = Span { c->source, a, b }, rate = current->sampleRate, strokes = slicing->mode == Slicing::strokes] (const Job& j) { return std::make_shared<const SoundMap> (mapSound (span, rate, j, strokes)); }, [this, p] (const std::shared_ptr<const SoundMap>& m)
         {
             if (! slicing || (slicing->mode == Slicing::strokes && ! m->complete)) return; for (auto& q : slicing->parts) if (q.clip == p.clip && q.source == p.source && q.offset == p.offset && q.length == p.length) q.map = m;
@@ -401,9 +439,18 @@ void Session::applySlicing()
     {
         for (auto& part : z.parts)
         {
-            const auto* c = p.clip (part.clip).second; if (! c) continue; const auto from = c->start + part.offset - c->offset; auto id = part.clip; if (part.length < c->length) { const auto in = isolate (p, { from, from + part.length, {}, { id } }); if (in.empty()) continue; id = in.front(); } std::vector<String> ids; if (z.mode == Slicing::strokes) { auto at = part.cuts; for (auto& f : at) f += from; ids = splitAt (p, id, at); } else { auto keep = part.kept; for (auto& k : keep) { k.first += from; k.second += from; } ids = keepOnly (p, id, keep); if (z.close) closeUp (p, ids); } made.insert (made.end(), ids.begin(), ids.end());
+            const auto* c = p.clip (part.clip).second; if (! c) continue; const auto from = c->start + part.offset - c->offset, to = from + part.length; auto all = withMates (p, { part.clip }); std::erase_if (all, [&] (auto& id) { return p.clip (id).second->midi; });
+            if (part.length < c->length) { all = isolate (p, { from, to, {}, { all.begin(), all.end() } }); if (all.empty()) continue; } std::vector<String> ids; auto add = [&] (const std::vector<String>& v) { ids.insert (ids.end(), v.begin(), v.end()); };
+            if (z.mode == Slicing::strokes) { auto at = part.cuts; for (auto& f : at) f += from; for (auto& id : all) add (splitAt (p, id, at)); }
+            else
+            {
+                auto keep = part.kept; for (auto& k : keep) { k.first += from; k.second += from; }
+                // A grouped clip can begin earlier or end later than the one that was listened to. That part stays.
+                for (auto& id : all) { auto own = keep; const auto q = *p.clip (id).second; if (q.start < from) own.insert (own.begin(), { q.start, from }); if (q.end() > to) own.push_back ({ to, q.end() }); add (keepOnly (p, id, own)); }
+                if (z.close && all.size() == 1) closeUp (p, ids); else if (z.close) for (auto& id : ids) { auto* q = p.editClip (id).second; int64 gone = 0; for (size_t i = 1; i < keep.size() && q->start >= keep[i].first; ++i) gone += keep[i].first - keep[i - 1].second; q->start -= gone; }
+            } made.insert (made.end(), ids.begin(), ids.end());
         }
-    }); selectClips (made); say (z.mode == Slicing::strokes ? "Split into " + String (z.pieces()) + " pieces" : "Took out " + String ((double) z.removed() / current->sampleRate, 1) + " s of silence");
+    }); selectClips (made); if (! held) say (z.mode == Slicing::strokes ? "Split into " + String (z.pieces()) + " pieces" : "Took out " + String ((double) z.removed() / current->sampleRate, 1) + " s of silence");
 }
 
 /* ---------- effects ---------- */

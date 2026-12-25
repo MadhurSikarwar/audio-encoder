@@ -16,7 +16,7 @@ juce::PopupMenu selectionMenu (Session&);
 constexpr int headWidth = 232;
 
 /** Clips, automation, markers and the ruler. Painted into a buffer that is redrawn only when something changes. */
-class TimelineCanvas : public juce::Component, public juce::FileDragAndDropTarget, public juce::DragAndDropTarget
+class TimelineCanvas : public juce::Component, public juce::FileDragAndDropTarget, public juce::DragAndDropTarget, private juce::Timer
 {
 public:
     explicit TimelineCanvas (Session&);
@@ -38,7 +38,9 @@ private:
     using Drag = std::function<void (const juce::MouseEvent&, const String& key)>; Drag drag; std::function<void (bool moved)> release; bool moved = false; int dragId = 0;
     Hit hit (juce::Point<int>) const; std::vector<int64> targets (const std::set<String>& skip) const; int64 snapped (double frame, const std::vector<int64>&) const;
     /** Up to `lap` the clip crossfades with an earlier one, which stays visible underneath. */ void paintClip (juce::Graphics&, const Track&, const Clip&, int y, int h, int64 lap, bool wave); /* very narrow clips come in two rounds, or each would cover the waveform of the one before */ void paintNotes (juce::Graphics&, const Track&, const Clip&, juce::Rectangle<float>, float top); void paintAutomation (juce::Graphics&, const Track&, const String& lane, int y);
-    void rangeDrag (const juce::MouseEvent&, std::function<void()> click); void lineDrag (const Hit&, const juce::MouseEvent&); bool hasLine (const Track&, const Clip&) const; float lineY (double db, int y, int h) const; double lineAt (float py, int y, int h) const; String bubble; juce::Point<float> bubbleAt; /* the value under the pointer during a drag */ void soundDrag (int64 anchor, const String& track, std::set<String> keep, std::function<void()> click); int64 edgeNear (double frame, const String& track, const std::vector<int64>& targets) const; void clipDrag (const Hit&, const juce::MouseEvent&); void edgeDrag (const Hit&); void pointDrag (const Hit&, const juce::MouseEvent&); void menuFor (const Hit&, double frame); void renameMarker (const String&);
+    void rangeDrag (const juce::MouseEvent&, std::function<void()> click); void lineDrag (const Hit&, const juce::MouseEvent&); bool hasLine (const Track&, const Clip&) const; float lineY (double db, int y, int h) const; double lineAt (float py, int y, int h) const; String bubble; juce::Point<float> bubbleAt; /* the value under the pointer during a drag */ void soundDrag (int64 anchor, const String& track, std::set<String> keep, std::function<void()> click); int64 edgeNear (double frame, const String& track, const std::vector<int64>& targets) const; void clipDrag (const Hit&, const juce::MouseEvent&); void edgeDrag (const Hit&, bool stretch); void slideDrag (const Hit&, const juce::MouseEvent&); bool refuse (const std::vector<String>& clipIds);
+    /** Scrolls while a drag is held near the edge of the view. */ void timerCallback() override; std::unique_ptr<juce::MouseEvent> last; bool scrolls = true; double rawAt (double px) const { return s.view.start + px * s.view.fpp; }
+    struct Stretching { std::vector<String> clips; int64 start = 0, end = 0; }; std::optional<Stretching> stretching; std::map<String, int> groups; /* how many clips each group has, while painting */ String hintFor (const Hit&) const; void pointDrag (const Hit&, const juce::MouseEvent&); void menuFor (const Hit&, double frame); void renameMarker (const String&);
 };
 
 /** Name and switches of one track, at the left of its clips. */
