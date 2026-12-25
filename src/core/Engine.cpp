@@ -29,6 +29,9 @@ double fadeGain (const Clip& c, int64 i)
     if (const auto left = c.length - i; left <= c.fadeOut) g *= shape (c.curve, std::max (0.0, (left - 0.5) / (double) c.fadeOut)); return g;
 }
 
+/** True when every sample is a number. Zero times anything else is none. */
+static bool sound (const float* L, const float* R, int n) { float s = 0; for (int i = 0; i < n; ++i) s += L[i] * 0.f + R[i] * 0.f; return s == 0; }
+
 /* ---------- plan: an immutable description the audio thread swaps in ---------- */
 /** One effect plus a dry path of equal delay, so bypassing neither shifts timing nor clicks. */
 struct Engine::Slot
@@ -40,6 +43,8 @@ struct Engine::Slot
     {
         if (! proc) return;
         wet.target = bypass || (original && ! instrument) ? 0 : 1; const double d = wet.step (n, sr, 0.008); Buf a, b; dry.process (L, R, a.data(), b.data(), n); proc->process (L, R, n, sl, srr);
+        // A value that is no number would stay in the memory of a filter, and of all that follow, until the program ends. The effect forgets what it heard, and this block goes past it.
+        if (! sound (L, R, n)) { proc->reset(); std::copy_n (a.data(), n, L); std::copy_n (b.data(), n, R); }
         if (d == 0 && wet.cur == 1) return;
         double w = wet.cur; for (int i = 0; i < n; ++i) { w += d; const auto k = (size_t) i; L[i] = (float) (a[k] + (L[i] - a[k]) * w); R[i] = (float) (b[k] + (R[i] - b[k]) * w); }
         wet.finish (d, w); if (wet.cur == 0) proc->reduction = 0;
@@ -249,7 +254,7 @@ void Engine::run (NodePlan& p, int64 pos, int n, bool rolling, bool dry, Input i
         const bool plain = c.clip.level.empty() && rel >= std::max<int64> (c.clip.fadeIn, c.lips.in) && c.clip.length - rel - m >= std::max<int64> (c.clip.fadeOut, c.lips.out);
         for (int i = 0; i < m; ++i) { const double g = plain ? c.gain : c.level (rel + i); L[at + i] += (float) (a[(size_t) i] * g); R[at + i] += (float) (b[(size_t) i] * g); }
     }
-    if (p.monitor && in.channels && p.input < in.count) { const float *l = in.channels[p.input], *r = p.stereoIn && p.input + 1 < in.count ? in.channels[p.input + 1] : l; for (int i = 0; i < n; ++i) { L[i] += l[i]; R[i] += r[i]; } }
+    if (p.monitor && in.channels && p.input < in.count) { const float *l = in.channels[p.input], *r = p.stereoIn && p.input + 1 < in.count ? in.channels[p.input + 1] : l; for (int i = 0; i < n; ++i) { L[i] += l[i]; R[i] += r[i]; } if (! sound (L, R, n)) for (int i = 0; i < n; ++i) { if (! std::isfinite (L[i])) L[i] = 0; if (! std::isfinite (R[i])) R[i] = 0; } /* not every driver can be trusted */ }
     p.align->process (L, R, L, R, n);
     for (auto& e : p.inputs)
     {
