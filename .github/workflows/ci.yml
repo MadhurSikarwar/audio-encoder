@@ -44,7 +44,7 @@ jobs:
       - name: Engine
         run: |
           $exe = (Resolve-Path 'build\yosegi_tests_artefacts\Release\yosegi_tests.exe').Path; $here = $PWD.Path
-          $bad = 1..4 | ForEach-Object -ThrottleLimit 4 -Parallel { Set-Location $using:here; $text = & scripts\ci-run.ps1 -Log "engine-$_.log" $using:exe "$_/4"; $code = $LASTEXITCODE; $text | Out-Host; if ($code) { $_ } }
+          $bad = 1..4 | ForEach-Object -ThrottleLimit 4 -Parallel { Set-Location $using:here; $text = & scripts\ci-run.ps1 -Log "engine-$_.log" $using:exe "$_/4"; $code = $LASTEXITCODE; foreach ($l in $text) { [Console]::Out.WriteLine($l) }; if ($code) { $_ } }
           if ($bad) { exit 1 }
       - name: Window
         run: scripts\ci-run.ps1 -Log window.log build\yosegi_window_tests_artefacts\Release\yosegi_window_tests.exe
@@ -79,7 +79,7 @@ jobs:
         run: |
           # The sanitizer's own library lies beside the compiler.
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath; $env:PATH += ';' + (Split-Path (Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\clang_rt.asan_dynamic-x86_64.dll" | Select-Object -Last 1))
-          if ('${{ matrix.kind }}' -eq 'fuzz') { New-Item -ItemType Directory corpus | Out-Null; scripts\ci-run.ps1 -Log fuzz.log build\yosegi_fuzz.exe -max_total_time=600 -timeout=20 -rss_limit_mb=4096 -dict=tests/fuzz/project.dict corpus tests/fuzz/seeds }
+          if ('${{ matrix.kind }}' -eq 'fuzz') { New-Item -ItemType Directory corpus | Out-Null; scripts\ci-run.ps1 -Log fuzz.log build\yosegi_fuzz.exe -max_total_time=600 -timeout=20 -rss_limit_mb=4096 '-dict=tests/fuzz/project.dict' corpus tests/fuzz/seeds }
           else { scripts\ci-run.ps1 -Log tests.log build\yosegi_tests_artefacts\Release\yosegi_tests.exe }
       - name: Keep what was found
         if: failure()
@@ -132,7 +132,8 @@ jobs:
       - name: The setup says what it would do
         run: scripts\ci-run.ps1 -Log plan.log powershell -NoProfile -ExecutionPolicy Bypass -File helper\setup.ps1 -Plan -Cpu
       - name: Known problems of the packages
-        run: python scripts/lock.py --check
+        run: |
+          scripts\ci-run.ps1 -Log known.log python scripts/lock.py --check
 
   analysis:
     runs-on: windows-2022
