@@ -67,6 +67,11 @@ file(GLOB TEST_SOURCES CONFIGURE_DEPENDS tests/*.cpp)
 juce_add_console_app(yosegi_tests PRODUCT_NAME yosegi_tests)
 target_sources(yosegi_tests PRIVATE ${TEST_SOURCES})
 target_link_libraries(yosegi_tests PRIVATE yosegi_core)
+# Stands in for Python, so that separation can go wrong in every way without PyTorch.
+add_executable(yosegi_fake_python tests/fake/python.cpp)
+target_compile_features(yosegi_fake_python PRIVATE cxx_std_20)
+target_compile_definitions(yosegi_tests PRIVATE YOSEGI_FAKE_PYTHON="$<TARGET_FILE:yosegi_fake_python>")
+add_dependencies(yosegi_tests yosegi_fake_python)
 
 # Drives the real interface in a window that stays off the screen.
 juce_add_console_app(yosegi_window_tests PRODUCT_NAME yosegi_window_tests)

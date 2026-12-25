@@ -77,7 +77,7 @@ void SpectroView::schedule (int ms) { dueAt = juce::Time::getMillisecondCounter(
 void SpectroView::load()
 {
     dueAt = 0; const auto& q = s.spectro; if (q.mode == SpectroSettings::live || canvas.getWidth() < 20 || canvas.getHeight() < 20) { message.clear(); return; } const auto& p = s.project(); const auto& v = s.view; const double span = canvas.getWidth() * v.fpp; auto nothing = [this] (const String& m) { ++generation; pending = false; loaded = {}; message = m; imageStale = true; canvas.repaint(); };
-    Source src; int64 base = 0, a = 0, b = 0; std::shared_ptr<Render> render; String key; const auto file = Folders::cache ("bounces").getChildFile ("view-" + newId() + ".f32"); const bool dry = s.original();
+    Source src; int64 base = 0, a = 0, b = 0; std::shared_ptr<Render> render; String key; const auto file = Folders::temporary().getChildFile ("view-" + newId() + ".f32"); const bool dry = s.original();
     if (q.mode == SpectroSettings::clip) { const auto* c = s.selectedClip(); if (! c) { nothing (p.end() ? "Select a clip to see its spectrogram, or switch to Track or Master." : String()); return; } src = dry ? c->dry : c->source; base = c->start - c->offset; a = c->start; b = c->end(); }
     else
     {

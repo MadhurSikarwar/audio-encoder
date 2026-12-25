@@ -18,13 +18,19 @@ struct Folders
 {
     static juce::File home(); // %USERPROFILE%\.yosegi, or YOSEGI_HOME
     static juce::File cache (const char* kind) { auto f = home().getChildFile ("cache").getChildFile (kind); f.createDirectory(); return f; }
+    /** For files that are only needed while this run of the program lasts. No other run looks into it before this one has ended. */
+    static juce::File temporary();
+    static String runLock (const String& folder) { return "yosegi-" + folder; }
 };
+
+/** Deletes the temporary files of runs that have ended without doing so. Those of a run that is still going stay. */
+void clearTemporary();
 
 /** Files that are gone once the work is over, however it ends. */
 struct Temps
 {
     const String id = newId(); std::vector<juce::File> files; juce::File add (const juce::File& f) { files.push_back (f); return f; }
-    juce::File operator() (const char* ext) { return add (Folders::cache ("bounces").getChildFile (id + ext)); } ~Temps() { for (auto& f : files) f.deleteFile(); }
+    juce::File operator() (const char* ext) { return add (Folders::temporary().getChildFile (id + ext)); } ~Temps() { for (auto& f : files) f.deleteFile(); }
 };
 
 struct Written { bool ok = false, backup = true; /* false when the version before could not be kept */ String problem; explicit operator bool() const { return ok; } };
@@ -57,6 +63,8 @@ Source decode (const juce::File&, const MediaInfo&, int rate, const juce::File& 
 String contentHash (const juce::File&, const Job&);
 /** Decodes any audio or video file to cached PCM at the project rate; the same content is decoded only once. */
 Media importMedia (const juce::File&, int rate, const Job&);
+/** What importMedia made of the same content earlier, if it is still there. The name of the file says what it was made from, so what a project says about it is not needed. */
+std::optional<Source> decoded (const Media&, int rate);
 /** Copies the audio stream out of a file without decoding it. */
 juce::File extractOriginal (const juce::File& from, const juce::File& folder, const Job&);
 /** True when the cache file of a source is still there. */

@@ -1,5 +1,6 @@
 #include "Media.h"
 #include "System.h"
+#include <thread>
 
 namespace yosegi
 {
@@ -10,6 +11,22 @@ Job Job::part (double lo, double hi, const String& what) const { return { [f = p
 juce::File Folders::home()
 {
     static const auto f = [] { const auto env = juce::SystemStats::getEnvironmentVariable ("YOSEGI_HOME", {}); auto d = env.isNotEmpty() ? juce::File (env) : juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile (".yosegi"); d.createDirectory(); return d; }(); return f;
+}
+
+/** A folder with a lock that Windows lets go of when the program ends, however it ends. The thread that holds it lives as long as the program. */
+juce::File Folders::temporary()
+{
+    static const struct Run
+    {
+        juce::File f = cache ("bounces").getChildFile ("run-" + newId()); juce::WaitableEvent ready, end; std::thread holder; Run() { holder = std::thread ([this] { juce::InterProcessLock lock (runLock (f.getFileName())); lock.enter (-1); f.createDirectory(); ready.signal(); end.wait (-1); f.deleteRecursively(); }); ready.wait (-1); } ~Run() { end.signal(); holder.join(); }
+    } run; if (! run.f.isDirectory()) run.f.createDirectory(); return run.f;
+}
+void clearTemporary()
+{
+    const auto mine = Folders::temporary(); for (auto& d : mine.getParentDirectory().findChildFiles (juce::File::findDirectories, false, "run-*")) { if (d == mine) continue; juce::InterProcessLock lock (Folders::runLock (d.getFileName())); if (lock.enter (0)) d.deleteRecursively(); }
+    for (auto& f : mine.getParentDirectory().findChildFiles (juce::File::findFiles, false)) if (juce::Time::getCurrentTime() - f.getLastModificationTime() > juce::RelativeTime::days (1)) f.deleteFile(); // from versions that had no folders
+    // Results that were being written when the program ended. They have no real name yet, so nothing refers to them.
+    for (auto* kind : { "pcm", "clips" }) for (auto& f : Folders::cache (kind).findChildFiles (juce::File::findFiles, false, "*.part;*.layer;*.mid")) if (juce::Time::getCurrentTime() - f.getLastModificationTime() > juce::RelativeTime::days (1)) f.deleteFile();
 }
 
 Written writeSafely (const juce::File& target, const String& text, const juce::File& backup, int tries)
@@ -159,6 +176,12 @@ Media importMedia (const juce::File& f, int rate, const Job& job)
         decode (f, p.info, rate, temp, job.part (0.05, 0.95, "Decoding")); if (! moveToNew (temp, out) && ! out.existsAsFile() /* the same sound may have been read twice at once */) fail ("Could not write to " + out.getParentDirectory().getFullPathName());
     }
     m.source = { out.getFullPathName(), out.getSize() / (4 * ch), ch }; return m;
+}
+
+std::optional<Source> decoded (const Media& m, int rate)
+{
+    if (m.hash.length() != 32 || ! m.hash.containsOnly ("0123456789abcdef")) return {}; const auto f = Folders::cache ("pcm").getChildFile (m.hash + "_" + String (rate) + ".f32"); const int ch = juce::jlimit (1, 2, m.info.channels > 0 ? m.info.channels : m.source.channels); const auto n = f.getSize();
+    if (n <= 0 || n % (4 * ch) != 0) return {}; return Source { f.getFullPathName(), n / (4 * ch), ch };
 }
 
 juce::File extractOriginal (const juce::File& f, const juce::File& folder, const Job& job)

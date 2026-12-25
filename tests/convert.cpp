@@ -168,7 +168,7 @@ TEST ("convert: nothing is written over unasked, and nothing is left behind")
     out.getParentDirectory().createDirectory(); out.replaceWithText ("mine"); CHECK (whyNot ([&] { convert (src, c, out, false, {}); }).contains ("already there")); CHECK (out.loadFileAsString() == "mine"); CHECK (whyNot ([&] { convert (src, into ("wav"), src, true, {}); }).contains ("into itself"));
     // The same when it turns up while the work is going on, and when the work is stopped.
     out.deleteFile(); CHECK (whyNot ([&] { convert (src, c, out, false, { [&] (double p, const String&) { if (p > 0.6 && ! out.exists()) out.replaceWithText ("late"); }, {} }); }).contains ("already there")); CHECK (out.loadFileAsString() == "late" && left() == 1); bool stop = false; CHECK (whyNot ([&] { convert (src, c, out, true, { [&] (double p, const String&) { stop = p > 0.6; }, [&] { return stop; } }); }) == "Cancelled"); CHECK (out.loadFileAsString() == "late" && left() == 1);
-    const auto bad = d.getChildFile ("bad.mp3"); bad.replaceWithText ("not sound"); CHECK (whyNot ([&] { convert (bad, c, out, true, {}); }) == "bad.mp3 is not a readable media file"); CHECK (convert (src, c, out, true, {}).bytes > 100000 && left() == 1 && Folders::cache ("bounces").findChildFiles (File::findFiles, false).isEmpty());
+    const auto bad = d.getChildFile ("bad.mp3"); bad.replaceWithText ("not sound"); CHECK (whyNot ([&] { convert (bad, c, out, true, {}); }) == "bad.mp3 is not a readable media file"); CHECK (convert (src, c, out, true, {}).bytes > 100000 && left() == 1 && Folders::temporary().findChildFiles (File::findFiles, false).isEmpty());
 }
 TEST ("convert: a paused file stands still, and goes on or stops from there")
 {
