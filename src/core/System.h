@@ -73,6 +73,13 @@ bool putBack (const juce::File& target, bool locked = false);
 /** For tests: the program ends itself at this step of saving a file (1 to 7), and Windows pretends not to know how to replace a file in one step. */
 inline std::atomic<int> testStopAt { 0 }; inline std::atomic<bool> testOldDrive { false }; void saveStep (int);
 
+/** What tells one state of a file from another without reading it. Windows itself notes when a file was changed in any way, and programs that put the usual time back to what it was leave that alone. FAT drives do not have it. */
+struct FileState { juce::int64 size = -1, written = 0, changed = 0; juce::uint64 id = 0; bool operator== (const FileState&) const = default; }; FileState stateOf (const juce::File&);
+/** Throws when there is not enough room for so many bytes on the drive of a folder, and says how much is missing. Asked before long work, because that would only fail at its end. */
+void needRoom (const juce::File& folder, juce::int64 bytes);
+/** For tests: how much is free on every drive, or less than nothing for what is really free. */
+inline std::atomic<juce::int64> testFree { -1 }; juce::int64 freeRoom (const juce::File& folder);
+
 /** Reads all of a file as it is at one moment. JUCE asks for its size by name, so a file that is replaced meanwhile would be cut off. Returns 0, or what Windows says is wrong; 223 (too large) above `most` bytes. */
 juce::uint32 readWhole (const juce::File&, juce::MemoryBlock&, juce::int64 most);
 /** Gives a file its final name, and fails when something with that name is already there. */

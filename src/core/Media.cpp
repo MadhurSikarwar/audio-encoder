@@ -248,6 +248,7 @@ Source decode (const juce::File& f, const MediaInfo& info, int rate, const juce:
 
 /** Everything that decides what a recording is decoded to. The number says how it is done, and changes with it. */
 static String pcmRecipe (const String& sha, int rate, int channels) { return "pcm1|" + sha + "|" + String (rate) + "|" + String (channels); }
+String madeFrom (const String& sha, int rate, int channels) { return fingerprint (pcmRecipe (sha, rate, channels)); }
 
 Media importMedia (const juce::File& f, int rate, const Job& job)
 {
@@ -257,18 +258,18 @@ Media importMedia (const juce::File& f, int rate, const Job& job)
     juce::InterProcessLock lock ("yosegi-cache-" + out.getFileNameWithoutExtension()); while (! lock.enter (100)) job.check(); /* the same sound may be read twice at once */ auto there = lookAtCached (out, ch, job);
     if (there.state != CachedSound::good || there.made != made)
     {
-        const auto temp = out.getSiblingFile (out.getFileNameWithoutExtension() + "." + newId().substring (0, 6) + ".part"); struct Clean { juce::File f; ~Clean() { f.deleteFile(); } } clean { temp }; decode (f, p.info, rate, temp, job.part (0.05, 0.95, "Decoding"));
+        const auto temp = out.getSiblingFile (out.getFileNameWithoutExtension() + "." + newId().substring (0, 6) + ".part"); struct Clean { juce::File f; ~Clean() { f.deleteFile(); } } clean { temp }; needRoom (temp.getParentDirectory(), (int64) (p.info.duration * rate) * 4 * ch); decode (f, p.info, rate, temp, job.part (0.05, 0.95, "Decoding"));
         // One from before there were lists, or one that is open, may well be the same. Then only the list is missing.
-        const bool same = out.existsAsFile() && out.getSize() == temp.getSize() && fingerprint (out, job) == fingerprint (temp, job); publishCached (same ? out : temp, out, ch, made, recipe, job); there = lookAtCached (out, ch, job); if (there.state != CachedSound::good) fail ("Could not write to " + out.getParentDirectory().getFullPathName());
+        const bool same = out.existsAsFile() && out.getSize() == temp.getSize() && fingerprint (out, job) == fingerprint (temp, job); publishCached (same ? out : temp, out, ch, made, recipe, job, false, f.getFullPathName()); there = lookAtCached (out, ch, job); if (there.state != CachedSound::good) fail ("Could not write to " + out.getParentDirectory().getFullPathName());
     }
-    m.source = { out.getFullPathName(), there.frames, ch }; return m;
+    if (there.from != f.getFullPathName() && ! juce::File (there.from).existsAsFile()) noteOrigin (out, f.getFullPathName()); m.source = { out.getFullPathName(), there.frames, ch }; return m;
 }
 
 std::optional<Source> decoded (const Media& m, int rate, const Job& job, bool* damaged)
 {
     if (m.hash.length() != 32 || ! m.hash.containsOnly ("0123456789abcdef")) return {}; const auto f = Folders::cache ("pcm").getChildFile (m.hash + "_" + String (rate) + ".f32"); const int ch = juce::jlimit (1, 2, m.info.channels > 0 ? m.info.channels : m.source.channels); juce::InterProcessLock lock ("yosegi-cache-" + f.getFileNameWithoutExtension()); while (! lock.enter (100)) job.check();
     auto c = lookAtCached (f, ch, job); if (c.state == CachedSound::unlisted) { publishCached (f, f, ch, {}, "Decoded by a version that made no lists", job, true); c = lookAtCached (f, ch, job); } // it gets a list as it is now, because the recording may not be there to decode it again
-    const bool right = c.state == CachedSound::good && (c.legacy || m.sha.isEmpty() || c.made == fingerprint (pcmRecipe (m.sha, rate, ch))); if (damaged) *damaged = c.state != CachedSound::missing && ! right; if (! right) return {}; return Source { f.getFullPathName(), c.frames, ch };
+    const bool right = c.state == CachedSound::good && (c.legacy || m.sha.isEmpty() || c.made == fingerprint (pcmRecipe (m.sha, rate, ch))); if (damaged) *damaged = c.state != CachedSound::missing && ! right; if (! right) return {}; if (! c.legacy && c.from.isEmpty() && juce::File::isAbsolutePath (m.originalPath)) noteOrigin (f, m.originalPath); /* older lists do not say it */ return Source { f.getFullPathName(), c.frames, ch };
 }
 
 juce::File extractOriginal (const juce::File& f, const juce::File& folder, const Job& job)

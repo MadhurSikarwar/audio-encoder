@@ -114,7 +114,7 @@ Encoded encode (const Source& src, int rate, const ExportSettings& asked, const 
         total = f.getSize() / (4 * had); input = PcmFile::open ({ f.getFullPathName(), total, had }); if (! input) throw std::runtime_error ("Sample rate conversion failed");
     }
     // Quantising here, once, from floating point is what keeps the dither meaningful.
-    int64 clipped = 0; const int bits = format (s.format).lossy ? 32 : s.bitDepth; const auto raw = temp (".raw");
+    int64 clipped = 0; const int bits = format (s.format).lossy ? 32 : s.bitDepth; const auto raw = temp (".raw"); const int64 needed = total * ch * (bits == 16 ? 2 : 4), result = s.format == "wav" ? total * ch * bits / 8 : format (s.format).lossy ? (int64) (secs * s.bitrate * 125) : 0; needRoom (raw.getParentDirectory(), needed); needRoom (out.getParentDirectory(), result + (out.getFullPathName().substring (0, 2).equalsIgnoreCase (raw.getFullPathName().substring (0, 2)) ? needed : 0));
     {
         auto o = raw.createOutputStream (1 << 20); if (! o) throw std::runtime_error ("Cannot write temporary files"); std::minstd_rand gen (0x7461); std::uniform_real_distribution<double> uni (0, 1); constexpr int B = 1 << 14; std::vector<float> L (B), R (B); std::vector<juce::int32> i32 (B * 2); std::vector<juce::int16> i16 (B * 2); std::vector<float> f32 (B * 2); const double full = std::ldexp (1.0, bits - 1);
         for (int64 at = 0; at < total; at += B)

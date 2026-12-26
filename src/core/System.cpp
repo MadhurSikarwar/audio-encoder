@@ -90,6 +90,17 @@ void Process::kill()
 }
 juce::uint32 Process::exitCode (int ms) { DWORD code = 1; if (WaitForSingleObject (process, (DWORD) ms) != WAIT_OBJECT_0) return 1; GetExitCodeProcess (process, &code); return code; }
 
+FileState stateOf (const juce::File& f)
+{
+    FileState r; auto* h = CreateFileW (f.getFullPathName().toWideCharPointer(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr); if (h == INVALID_HANDLE_VALUE) return r; FILE_BASIC_INFO b {}; BY_HANDLE_FILE_INFORMATION i {};
+    if (GetFileInformationByHandle (h, &i)) { r.size = ((juce::int64) i.nFileSizeHigh << 32) | i.nFileSizeLow; r.id = ((juce::uint64) i.nFileIndexHigh << 32) | i.nFileIndexLow; r.written = ((juce::int64) i.ftLastWriteTime.dwHighDateTime << 32) | i.ftLastWriteTime.dwLowDateTime; } if (GetFileInformationByHandleEx (h, FileBasicInfo, &b, sizeof (b))) r.changed = b.ChangeTime.QuadPart; CloseHandle (h); return r;
+}
+juce::int64 freeRoom (const juce::File& folder) { if (testFree >= 0) return testFree; auto d = folder; while (! d.isDirectory() && d.getParentDirectory() != d) d = d.getParentDirectory(); ULARGE_INTEGER free {}; return GetDiskFreeSpaceExW (d.getFullPathName().toWideCharPointer(), &free, nullptr, nullptr) ? (juce::int64) free.QuadPart : -1; }
+void needRoom (const juce::File& folder, juce::int64 bytes)
+{
+    const auto free = freeRoom (folder); if (free < 0 || free >= bytes) return; const auto p = folder.getFullPathName(); throw std::runtime_error (("There is not enough room on " + (p.startsWith ("\\\\") ? p : "drive " + p.substring (0, 2)) + ". This needs about " + juce::File::descriptionOfSizeInBytes (bytes) + ", and " + juce::File::descriptionOfSizeInBytes (free) + " are free").toStdString());
+}
+
 juce::uint32 readWhole (const juce::File& f, juce::MemoryBlock& to, juce::int64 most)
 {
     auto* h = CreateFileW (f.getFullPathName().toWideCharPointer(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr); if (h == INVALID_HANDLE_VALUE) return std::max (1u, (juce::uint32) GetLastError());

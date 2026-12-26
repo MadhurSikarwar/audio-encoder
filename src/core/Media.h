@@ -66,6 +66,8 @@ String runMedia (const juce::StringArray& args, const Job&, const std::function<
 bool mediaCaged();
 
 bool isMediaFile (const juce::File&);
+/** What the list of a decoded sound says it was made from: a recording with this SHA-256. */
+String madeFrom (const String& sha, int rate, int channels);
 /** What a file holds. Tags leave out what only describes the old file, such as the program that made it. `cover` is the number of the stream with the front cover, or -1. */
 struct Probe { MediaInfo info; bool video = false; std::map<String, String> tags; int cover = -1; };
 Probe probe (const juce::File&, const Job& = {});

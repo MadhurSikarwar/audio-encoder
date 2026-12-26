@@ -1,5 +1,7 @@
 #include "Dialogs.h"
 #include "DialogParts.h"
+#include "core/Cache.h"
+#include "core/System.h"
 
 namespace yosegi
 {
@@ -137,6 +139,41 @@ private:
     }
 };
 
+/** What Yosegi keeps on the disk, whether all of it is whole, and how to get room back. */
+class StoredDialog : public DialogBody
+{
+public:
+    explicit StoredDialog (Session& x) : s (x)
+    {
+        title = "Stored sounds"; wantWidth = 560; wantHeight = 262; button ("Close", [this] { close(); }); test = button ("Check all", [this] { check(); }); drop = button ("Remove copies", [this] { remove(); }); look();
+    }
+    void paint (Graphics& g) override
+    {
+        auto r = getLocalBounds().withTrimmedTop (14); auto line = [&] (const String& name, const String& value, const String& what, int high) { auto a = r.removeFromTop (high); auto top = a.removeFromTop (22); g.setColour (col::skin); g.setFont (type (14.5f, semibold)); g.drawText (value, top.removeFromRight (150), Just::centredRight); g.drawText (name, top, Just::centredLeft); g.setColour (col::dim); g.setFont (type()); g.drawFittedText (what, a, Just::topLeft, 2, 1.f); };
+        auto size = [this] (int64 n) { return known ? File::descriptionOfSizeInBytes (n) : String ("..."); };
+        line ("Copies of recordings", size (now.decoded), "Yosegi plays from these. Those whose recording is still in its place can be removed, and are made again when a project needs them.", 66); line ("Stems and edited clips", size (now.made), "The oldest are removed on their own once there are more than " + String (juce::roundToInt (s.cacheGB)) + " GB.", 48); line ("Free on drive " + Folders::home().getFullPathName().substring (0, 2), size (free), {}, 32);
+        g.setColour (bad ? col::red.brighter (0.35f) : col::dim); g.setFont (type()); g.drawFittedText (note, r.removeFromTop (54), Just::topLeft, 3, 1.f);
+    }
+
+private:
+    Session& s; ui::Button* test; ui::Button* drop; CacheSize now; int64 free = 0; bool known = false, bad = false; String note;
+    void tell (const String& t, bool wrong = false) { note = t; bad = wrong; setDescription (t); /* for those who have it read to them */ repaint(); }
+    void busy (bool on) { test->setEnabled (! on); drop->setEnabled (! on && now.decoded > 0); repaint(); }
+    void look() { s.jobs.start ("Measure what is stored", [] (const Job&) { return std::pair (cacheSize(), freeRoom (Folders::home())); }, [w = SafePointer<StoredDialog> (this)] (const std::pair<CacheSize, int64>& r) { if (! w) return; w->now = r.first; w->free = r.second; w->known = true; w->busy (false); }); }
+    void check()
+    {
+        busy (true); tell ("Reading everything once. This can take some minutes."); s.jobs.start ("Check stored sounds", [] (const Job& j) { return checkCache (j); }, [w = SafePointer<StoredDialog> (this)] (const CacheCheck& c)
+        {
+            if (! w) return; const int wrong = c.mended + c.dropped + c.lost.size(); auto many = [] (int n, const char* one, const char* more) { return String (n) + " " + (n == 1 ? one : more); }; juce::StringArray t; t.add (wrong == 0 ? (c.whole == 1 ? String ("The one sound is whole.") : "All " + String (c.whole) + " sounds are whole.") : many (wrong, "was", "were") + " damaged" + (c.whole > 0 ? ", " + many (c.whole, "is", "are") + " whole." : String (".")));
+            if (c.mended > 0) t.add (many (c.mended, "was", "were") + " made again."); if (c.dropped > 0) t.add (many (c.dropped, "was", "were") + " removed and will be made when needed."); if (! c.lost.isEmpty()) t.add ("No recording was found to repair " + c.lost.joinIntoString (", ").substring (0, 120) + ", so what is left was kept."); if (c.busy > 0) t.add (many (c.busy, "is", "are") + " in use and could not be repaired. Close other projects and try again."); w->tell (t.joinIntoString (" "), ! c.lost.isEmpty()); w->look();
+        }, Jobs::light, [w = SafePointer<StoredDialog> (this)] (const String& e) { if (! w) return; w->tell (e.isEmpty() ? String ("Stopped") : e, e.isNotEmpty()); w->busy (false); });
+    }
+    void remove()
+    {
+        busy (true); tell ("Comparing the recordings with their copies."); s.jobs.start ("Remove copies of recordings", [keep = s.inUse()] (const Job& j) { return dropDecoded (keep, j); }, [w = SafePointer<StoredDialog> (this)] (int64 n) { if (! w) return; w->tell (n > 0 ? File::descriptionOfSizeInBytes (n) + " are free now." : String ("Nothing could be removed. The copies are in use, or their recordings are not where they were.")); w->look(); }, Jobs::light, [w = SafePointer<StoredDialog> (this)] (const String& e) { if (! w) return; w->tell (e.isEmpty() ? String ("Stopped") : e, e.isNotEmpty()); w->busy (false); });
+    }
+};
+
 class SeparateDialog : public DialogBody
 {
 public:
@@ -233,7 +270,7 @@ public:
 
 std::unique_ptr<DialogBody> makeDialog (Session& s, const String& n, const String& arg)
 {
-    if (n == "export") return std::make_unique<ExportDialog> (s, arg); if (n == "convert") return convertDialog (s); if (n == "inspect") return inspectDialog (s, arg); if (n == "separate" && s.project().media.contains (arg)) return std::make_unique<SeparateDialog> (s, arg); if (n == "align") return std::make_unique<AlignDialog> (s, arg); if (n == "shortcuts") return std::make_unique<ShortcutsDialog>(); if (n == "recover") return std::make_unique<RecoverDialog> (s); if (n == "audio") return std::make_unique<AudioDialog> (s); if (n == "extras") return std::make_unique<ExtrasDialog> (s);
+    if (n == "export") return std::make_unique<ExportDialog> (s, arg); if (n == "convert") return convertDialog (s); if (n == "inspect") return inspectDialog (s, arg); if (n == "separate" && s.project().media.contains (arg)) return std::make_unique<SeparateDialog> (s, arg); if (n == "stored") return std::make_unique<StoredDialog> (s); if (n == "align") return std::make_unique<AlignDialog> (s, arg); if (n == "shortcuts") return std::make_unique<ShortcutsDialog>(); if (n == "recover") return std::make_unique<RecoverDialog> (s); if (n == "audio") return std::make_unique<AudioDialog> (s); if (n == "extras") return std::make_unique<ExtrasDialog> (s);
     if (n == "savechain") if (s.project().effectsOf (arg)) return std::make_unique<NameDialog> ("Save effect chain", (s.project().track (arg) ? s.project().track (arg)->name : s.project().clip (arg).second->name) + " chain", "Save", [&s, arg] (const String& name) { if (const auto* q = s.project().effectsOf (arg)) { s.saveChainPreset (name, *q); s.say ("Saved " + name); } }); return nullptr;
 }
 } // namespace yosegi

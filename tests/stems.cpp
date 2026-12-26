@@ -1,5 +1,6 @@
 #include "Helpers.h"
 #include "core/Cache.h"
+#include "core/Encode.h"
 #include "core/Separate.h"
 #include "core/System.h"
 #include "core/Spectral.h"
@@ -130,4 +131,40 @@ TEST ("cache: stems with a wrong bit do not belong to a project any more")
     Fake py; const auto m = recorded ("mix.wav", 41); Media drums; drums.kind = Media::Kind::stem; drums.stem = "drums"; drums.model = "htdemucs"; for (auto& t : split (m.source).stems) if (t.name == "drums") drums.source = t.source; CHECK (stemFits (drums, m, 48000)); const File f (drums.source.path), list = f.getSiblingFile ("stems.json"); flip (f, false); CHECK (! stemFits (drums, m, 48000)); CHECK (! split (m.source).cached && stemFits (drums, m, 48000));
     // A list with the quicker checksums of the version before still counts.
     auto v = juce::JSON::parse (list); v.getDynamicObject()->setProperty ("version", 1); v["stems"].getDynamicObject()->setProperty ("drums", contentHash (f, {})); list.replaceWithText (juce::JSON::toString (v)); CHECK (stemFits (drums, m, 48000)); flip (f, false); CHECK (! stemFits (drums, m, 48000));
+}
+TEST ("cache: a change is noticed that leaves the length and the time as they were")
+{
+    const auto m = recorded ("quiet change.wav", 51); const File f (m.source.path); const auto sha = fingerprint (f, {}); const auto time = f.getLastModificationTime(); const auto size = f.getSize(); flip (f, true); CHECK (f.getLastModificationTime() == time && f.getSize() == size); bool damaged = false; CHECK (fingerprint (f, {}) != sha && ! decoded (m, 48000, {}, &damaged) && damaged); CHECK (importMedia (File (m.originalPath), 48000, {}).source == m.source && fingerprint (f, {}) == sha);
+    // The same for the recording itself, whose name and time say that it is the one from before.
+    const File wav (m.originalPath); fingerprint (wav, {}); flip (wav, true); CHECK (importMedia (wav, 48000, {}).sha != m.sha);
+    // Reading and looking change nothing, so nothing is read twice for it.
+    const auto s = stateOf (f); { juce::MemoryBlock b; f.loadFileAsData (b); } f.getLastAccessTime(); CHECK (stateOf (f) == s && s.changed != 0 && s.id != 0); CHECK (! (stateOf (f.getSiblingFile ("not there")) == s));
+}
+TEST ("cache: everything is looked through, and what can be is mended")
+{
+    Fake py; for (auto* k : { "pcm", "clips", "stems" }) { Folders::cache (k).deleteRecursively(); Folders::cache (k).createDirectory(); } const auto a = recorded ("one.wav", 61), b = recorded ("two.wav", 62), c = recorded ("three.wav", 63), d = recorded ("four.wav", 64), plain = recorded ("five.wav", 65); const auto clip = renderRecipe (a.source, 48000, slower(), {}); const auto stem = split (a.source).stems; const auto stems = File (stem[0].source.path).getParentDirectory(); listOf (File (plain.source.path)).deleteFile();
+    const auto all = checkCache ({}); that (all.whole > 7 && all.unlisted == 1 && all.mended + all.dropped + all.busy == 0 && all.lost.isEmpty(), "all whole", String (all.whole) + " whole, " + String (all.unlisted) + " without a list, " + String (all.dropped) + " dropped, " + String (all.busy) + " busy, lost: " + all.lost.joinIntoString (", "), __LINE__);
+    // One whose recording is there, one whose recording is gone, one whose recording is another by now, and two that can be made from the others.
+    const auto sha = fingerprint (File (a.source.path), {}); for (auto* m : { &a, &b, &c }) flip (File (m->source.path)); flip (File (clip.first.path)); flip (File (stem[1].source.path)); File (b.originalPath).deleteFile(); File (d.originalPath).copyFileTo (File (c.originalPath)); const auto worn = fingerprint (File (b.source.path), {});
+    const auto r = checkCache ({}); that (r.mended == 1 && r.dropped == 2 && r.lost.size() == 2 && r.lost.contains ("two.wav") && r.lost.contains ("three.wav") && r.busy == 0 && r.unlisted == 1, "mended", String (r.whole) + " whole, " + String (r.mended) + " mended, " + String (r.dropped) + " dropped, " + String (r.busy) + " busy, lost: " + r.lost.joinIntoString (", "), __LINE__);
+    CHECK (fingerprint (File (a.source.path), {}) == sha && decoded (a, 48000)); CHECK (fingerprint (File (b.source.path), {}) == worn && File (c.source.path).existsAsFile()); CHECK (! File (clip.first.path).exists() && ! stems.exists()); CHECK (renderRecipe (a.source, 48000, slower(), {}) == clip);
+    // What is open cannot be changed by anybody, not even to mend it. A damaged one that is open stays, and is counted.
+    const auto again = renderRecipe (a.source, 48000, slower(), {}); flip (File (again.first.path)); { const auto open = PcmFile::open (again.first); const auto q = checkCache ({}); that (q.busy == 1 && q.dropped == 0 && File (again.first.path).existsAsFile(), "open", String (q.busy) + " " + String (q.dropped), __LINE__); }
+    Job stop; stop.cancelled = [] { return true; }; bool stopped = false; try { checkCache (stop); } catch (const Cancelled&) { stopped = true; } CHECK (stopped);
+}
+TEST ("cache: copies whose recordings are in their place can go")
+{
+    for (auto* k : { "pcm", "clips" }) { Folders::cache (k).deleteRecursively(); Folders::cache (k).createDirectory(); } const auto a = recorded ("a1.wav", 71), b = recorded ("a2.wav", 72), c = recorded ("a3.wav", 73), d = recorded ("a4.wav", 74), e = recorded ("a5.wav", 75); File (b.originalPath).deleteFile(); flip (File (c.originalPath)); const auto was = cacheSize(); CHECK (was.recordings == 5 && was.decoded == 5 * 30000 * 8);
+    const auto open = PcmFile::open (d.source); const auto freed = dropDecoded ({ e.source.path }, {}); const auto now = cacheSize(); that (freed == 30000 * 8 && now.recordings == 4 && was.decoded - now.decoded == freed && ! File (a.source.path).exists() && ! listOf (File (a.source.path)).exists(), "only the one", String (freed) + ", " + String (now.recordings), __LINE__); CHECK (! decoded (a, 48000)); CHECK (importMedia (File (a.originalPath), 48000, {}).source == a.source && decoded (a, 48000));
+    // Lists from before it was written down learn it when a project is opened.
+    { auto v = juce::JSON::parse (listOf (File (a.source.path))); v.getDynamicObject()->removeProperty ("from"); listOf (File (a.source.path)).replaceWithText (juce::JSON::toString (v)); } CHECK (dropDecoded ({ e.source.path }, {}) == 0 && decoded (a, 48000)); CHECK (juce::JSON::parse (listOf (File (a.source.path)))["from"].toString() == a.originalPath);
+    // What was being written when a program ended goes after a day.
+    const auto part = File (a.source.path).withFileExtension ("abcdef.part"), young = File (a.source.path).withFileExtension ("fedcba.part"); part.replaceWithText ("half"); young.replaceWithText ("half"); part.setLastModificationTime (juce::Time::getCurrentTime() - juce::RelativeTime::days (2)); trimCache (int64 (1) << 40); CHECK (! part.exists() && young.exists() && File (a.source.path).exists()); young.deleteFile();
+}
+TEST ("cache: a disk without enough room is noticed before the work")
+{
+    struct Free { Free (int64 n) { testFree = n; } ~Free() { testFree = -1; } }; CHECK (freeRoom (tempDir()) > 0 && freeRoom (tempDir().getChildFile ("not/there/yet")) > 0); auto why = [] (const std::function<void()>& f) { try { f(); return String(); } catch (const std::exception& e) { return String::fromUTF8 (e.what()); } };
+    const auto m = recorded ("room.wav", 81); const auto wav = tempDir().getChildFile ("room2.wav"); runTool ({ toolPath ("ffmpeg"), "-v", "error", "-y", "-f", "f32le", "-ar", "48000", "-ac", "2", "-i", song (82, 2, 48000 * 10).path, "-c:a", "pcm_f32le", wav.getFullPathName() }, {});
+    { const Free f (3000000); const auto w = why ([&] { importMedia (wav, 48000, {}); }); that (w.contains ("not enough room on drive") && w.contains ("3.7 MB") && w.contains ("2.9 MB"), "import", w, __LINE__); CHECK (why ([&] { importMedia (File (m.originalPath), 48000, {}); }).isEmpty()); /* it is there already */ CHECK (Folders::cache ("pcm").findChildFiles (File::findFiles, false, "*.part").isEmpty()); }
+    { const Free f (3000000); const auto s = song (82, 2, 48000 * 10); ExportSettings e; e.format = "wav"; e.sampleRate = 48000; e.bitDepth = 24; const auto out = tempDir().getChildFile ("room.wav.out.wav"); const auto w = why ([&] { encode (s, 48000, e, out, {}, true); }); that (w.contains ("not enough room") && ! out.exists(), "export", w, __LINE__); } { const Free f (100000000); CHECK (why ([&] { importMedia (wav, 48000, {}); }).isEmpty()); }
 }

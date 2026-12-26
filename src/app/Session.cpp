@@ -69,15 +69,25 @@ void Session::timerCallback()
         else if (! std::exchange (autosaveFails, true)) say ("The recovery copy could not be written, so save your project now. Check that there is room on the disk with " + f.getParentDirectory().getFullPathName() + ".", true);
     }
     if (ticks % 36000 == 0) tidyCache(); // every half hour
+    // Somebody should hear of a full disk while there is still time to do something.
+    if (ticks % 1200 == 200) checkRoom();
     if (ticks % 10 == 0) for (auto& f : plugins.failures()) say (f + ". Your work is all there. Save the project, then start Yosegi again.", true, file != File() ? "Save" : "", [this] { save (file); });
     if (audio.recording() && audio.lostFrames() > 0 && ! std::exchange (toldLost, true)) say ("The disk cannot keep up, so parts of this recording are missing", true);
 }
 
 /** Whatever the project, or a step back or forward, may still play is not touched. */
+std::set<String> Session::inUse() const
+{
+    std::set<String> keep; auto look = [&keep] (const Project& p) { for (auto& [id, m] : p.media) keep.insert (m.source.path); for (auto& t : p.tracks) for (auto& c : t->clips) { keep.insert (c.source.path); keep.insert (c.dry.path); } }; look (*current); for (auto* v : { &past, &future }) for (auto& p : *v) look (*p); for (auto& c : clipboard.pieces) { keep.insert (c.clip.source.path); keep.insert (c.clip.dry.path); } return keep;
+}
+void Session::checkRoom()
+{
+    // Asking may take a while on some drives, so nothing waits for it.
+    jobs.start ("Look at the free space", [a = Folders::home(), b = recordings()] (const Job&) { const auto x = freeRoom (a), y = freeRoom (b); return y >= 0 && (x < 0 || y < x) ? std::pair (y, b.getFullPathName()) : std::pair (x, a.getFullPathName()); }, [this] (const std::pair<int64, String>& r) { if (r.first > lowRoom + lowRoom / 2) toldFull = false; else if (r.first >= 0 && r.first < lowRoom && ! std::exchange (toldFull, true)) say ("Only " + File::descriptionOfSizeInBytes (r.first) + " are free on " + (r.second.startsWith ("\\\\") ? r.second : "drive " + r.second.substring (0, 2)) + ". Recording, separating and exporting may stop before they are done.", true, "Stored sounds...", [this] { if (openDialog) openDialog ("stored", {}); }); });
+}
 void Session::tidyCache()
 {
-    std::set<String> keep; auto look = [&keep] (const Project& p) { for (auto& [id, m] : p.media) keep.insert (m.source.path); for (auto& t : p.tracks) for (auto& c : t->clips) { keep.insert (c.source.path); keep.insert (c.dry.path); } }; look (*current); for (auto* v : { &past, &future }) for (auto& p : *v) look (*p); for (auto& c : clipboard.pieces) { keep.insert (c.clip.source.path); keep.insert (c.clip.dry.path); }
-    jobs.start ("Tidy the cache", [keep, most = (int64) (cacheGB * 1073741824.0)] (const Job&) { trimCache (most, keep); return 0; }, [] (int) {});
+    jobs.start ("Tidy the cache", [keep = inUse(), most = (int64) (cacheGB * 1073741824.0)] (const Job&) { trimCache (most, keep); return 0; }, [] (int) {});
 }
 
 /* ---------- transport ---------- */
@@ -123,6 +133,7 @@ void Session::toggleRecord()
     if (p.loop && p.loopEnd > p.loopStart) { loopRange = Range { p.loopStart, p.loopEnd }; audio.player().seek (p.loopStart); }
     else if (punch) { if (! range) { say ("Drag across the ruler to choose what to record, or turn off punch-in"); return; } punchRange = range; audio.player().seek (std::max<int64> (0, range->start - lead)); clicks = false; }
     toldLost = false; audio.loopTakes = loopRange.has_value(); if (! audio.startRecording (*current, recordings())) { audio.loopTakes = false; say ("Recording could not start. Check the input in Audio settings.", true); return; }
+    if (const auto free = freeRoom (recordings()); free >= 0) if (const auto minutes = free / (int64) ((audio.devices.getCurrentAudioDevice() ? std::max (1.0, audio.devices.getCurrentAudioDevice()->getCurrentSampleRate()) : 48000.0) * 4 * 60 * std::max<int64> (1, std::count_if (current->tracks.begin(), current->tracks.end(), [] (auto& t) { return t->armed && ! playsNotes (*t); }) * 2)); minutes < 30) say ("There is room for about " + String (minutes) + (minutes == 1 ? " minute" : " minutes") + " of recording on this drive", true);
     audio.stopPreview(); audio.sync (*current); if (clicks) audio.countIn (lead, beat, inBar); else audio.player().play(); notify (playChange);
 }
 void Session::finishRecording()
