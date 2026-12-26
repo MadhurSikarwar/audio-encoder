@@ -58,7 +58,7 @@ Written writeNow (const juce::File& target, const String& text, const juce::File
         if (! old) { if (moveToNew (part, target)) break; const auto e = lastFileError(); if (target.existsAsFile() && i < 20) continue; /* somebody was quicker, so it is looked at */ return failed (fileProblem (e)); }
         saveStep (4); const auto e = replaceHeld (part, target, *old, expected.kind == Expected::content, aside); if (e == 0) break; if (keep) copy.deleteFile();
         // Somebody has put another file here. It is looked at like one that was there from the start. What had to be moved away for that is kept.
-        if (e == 183 && aside != juce::File()) { moveToFree (aside, target.getParentDirectory(), target.getFileNameWithoutExtension() + " (version before)", target.getFileExtension()); aside = {}; } if ((e == replacedMeanwhile || e == 183) && i < 50) continue;
+        if (e == 183 && aside != juce::File()) { moveToFree (aside, target.getParentDirectory(), target.getFileNameWithoutExtension() + " (version before)", target.getFileExtension()); aside = juce::File(); } if ((e == replacedMeanwhile || e == 183) && i < 50) continue;
         if (i + 1 >= tries) return failed (fileProblem (e)); juce::Thread::sleep (100);
     }
     saveStep (6); r.ok = true; r.hash = hash; if (copy != juce::File()) r.backup = r.backup && moveOver (copy, backup, tries) == 0; saveStep (7); if (aside != juce::File() && (backup == juce::File() || r.backup)) aside.deleteFile(); return r;
@@ -137,18 +137,24 @@ static String runCaged (const juce::StringArray& args, const Job& job, const std
     Cage cage; const auto a = handedOver (args, cage); Process p (a, &cage); cage.close(); const auto at = args.indexOf ("-i"); try { return attend (p, juce::File (args[0]).getFileNameWithoutExtension(), job, onLine, limits); }
     catch (const ToolFailure& e) { if (e.kind != ToolFailure::failed || at < 0) throw; throw ToolFailure (e.kind, String::fromUTF8 (e.what()).replace ("fd:", juce::File::isAbsolutePath (args[at + 1]) ? juce::File (args[at + 1]).getFileName() : args[at + 1])); }
 }
-bool mediaCaged()
+bool mediaCaged (String* why)
 {
-    static std::mutex busy; static std::map<String, bool> known; const auto ffmpeg = toolPath ("ffmpeg"), probe = toolPath ("ffprobe"); auto stamp = [] (const String& p) { const juce::File f (p); return p + "|" + String (f.getSize()) + "|" + String (f.getLastModificationTime().toMilliseconds()) + "|"; }; const auto key = stamp (ffmpeg) + stamp (probe) + String (Process::testFault.load()); const std::lock_guard guard (busy); if (const auto i = known.find (key); i != known.end()) return i->second;
+    static std::mutex busy; static std::map<String, String> known; /* what went wrong, or nothing */ const auto ffmpeg = toolPath ("ffmpeg"), probe = toolPath ("ffprobe"); auto stamp = [] (const String& p) { const juce::File f (p); return p + "|" + String (f.getSize()) + "|" + String (f.getLastModificationTime().toMilliseconds()) + "|"; }; const auto key = stamp (ffmpeg) + stamp (probe) + String (Process::testFault.load()); const std::lock_guard guard (busy); if (const auto i = known.find (key); i != known.end()) { if (why) *why = i->second; return i->second.isEmpty(); }
     // A file that somebody sent has no say in this: what is tried is made here.
-    bool ok = false; try
+    String problem; try
     {
         Temps temp; const auto wav = temp (".wav"), out = temp (".m4a"); { juce::MemoryOutputStream o; o << "RIFF"; o.writeInt (36 + 9600); o << "WAVEfmt "; o.writeInt (16); o.writeShort (1); o.writeShort (1); o.writeInt (48000); o.writeInt (96000); o.writeShort (2); o.writeShort (16); o << "data"; o.writeInt (9600); for (int i = 0; i < 4800; ++i) o.writeShort ((short) (8000 * std::sin (i * 0.05))); wav.replaceWithData (o.getData(), o.getDataSize()); }
         auto kind = [&] (const juce::File& f) { juce::StringArray a { probe, "-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0" }; a.addArray (onlyFile (f)); return runCaged (a, {}, {}, { 20, 30 }).trim(); }; juce::StringArray a { ffmpeg, "-v", "error", "-nostdin", "-y" }; a.addArray (onlyFile (wav)); a.addArray ({ "-c:a", "aac", "-movflags", "+faststart", out.getFullPathName() });
-        ok = kind (wav) == "pcm_s16le"; if (ok) { runCaged (a, {}, {}, { 20, 30 }); ok = kind (out) == "aac"; }
-    } catch (const std::exception&) { ok = false; } return known[key] = ok;
+        if (const auto k = kind (wav); k != "pcm_s16le") problem = "ffprobe took a WAV file for " + k.quoted(); else { runCaged (a, {}, {}, { 20, 30 }); if (const auto q = kind (out); q != "aac") problem = "ffprobe took an AAC file for " + q.quoted(); }
+    } catch (const std::exception& e) { problem = String::fromUTF8 (e.what()); if (problem.isEmpty()) problem = "It ended without a word"; } known[key] = problem; if (why) *why = problem; return problem.isEmpty();
 }
-String runMedia (const juce::StringArray& args, const Job& job, const std::function<void (const String&)>& onLine, const ToolLimits& limits) { return mediaCaged() ? runCaged (args, job, onLine, limits) : runTool (args, job, onLine, limits); }
+String runMedia (const juce::StringArray& args, const Job& job, const std::function<void (const String&)>& onLine, const ToolLimits& limits) 
+{
+    if (mediaCaged()) return runCaged (args, job, onLine, limits);
+    // FFmpeg would only say that something is wrong. Opening the files first says what.
+    Cage look; for (int i = 0; i + 1 < args.size(); ++i) if (args[i] == "-i" && juce::File::isAbsolutePath (args[i + 1])) if (const juce::File f (args[i + 1]); look.read (f) == 0) throw ToolFailure (ToolFailure::noFile, f.getFileName() + " cannot be read. " + fileProblem (lastFileError())); look.close();
+    if (const auto& last = args[args.size() - 1]; juce::File::isAbsolutePath (last) && args[args.size() - 2] != "-i") if (const juce::File f (last); ! f.getParentDirectory().isDirectory()) throw ToolFailure (ToolFailure::noFile, "Could not write " + last + ". " + fileProblem (3)); return runTool (args, job, onLine, limits);
+}
 
 juce::StringArray onlyFile (const juce::File& f, bool picture)
 {

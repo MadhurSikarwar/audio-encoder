@@ -63,7 +63,7 @@ String runTool (const juce::StringArray& args, const Job&, const std::function<v
 /** The same for FFmpeg and ffprobe when they read or write files: they work in a cage. What follows -i with its full path is read, and a full path at the end is written. */
 String runMedia (const juce::StringArray& args, const Job&, const std::function<void (const String& line)>& onLine = {}, const ToolLimits& = {});
 /** Whether the FFmpeg on this computer can work in the cage. Yosegi tries it once with a sound of its own. A build that cannot still works, held together and watched as before, but with the rights of whoever uses Yosegi: one with parts in other files, or one that a small program of the same name starts. */
-bool mediaCaged();
+bool mediaCaged (String* why = nullptr);
 
 bool isMediaFile (const juce::File&);
 /** What the list of a decoded sound says it was made from: a recording with this SHA-256. */

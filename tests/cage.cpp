@@ -36,7 +36,7 @@ String whyNot (const std::function<void()>& f) { try { f(); return {}; } catch (
 
 TEST ("cage: FFmpeg can work in it")
 {
-    CHECK (mediaCaged()); CHECK (ffmpegSupport().caged); { Open o; CHECK (! mediaCaged()); CHECK (ffmpegSupport().works && ! ffmpegSupport().caged); } CHECK (mediaCaged());
+    String why; that (mediaCaged (&why), "in the cage", why, __LINE__); CHECK (ffmpegSupport().caged); { Open o; CHECK (! mediaCaged()); CHECK (ffmpegSupport().works && ! ffmpegSupport().caged); } CHECK (mediaCaged());
 }
 TEST ("cage: a program in it can use its files and nothing else")
 {
@@ -71,10 +71,13 @@ TEST ("cage: every format is read and written as it is without it")
 }
 TEST ("cage: what goes wrong is still said")
 {
-    const auto d = folder().getChildFile ("wrong"); d.createDirectory(); const auto no = d.getChildFile ("noise.mp3"); juce::MemoryBlock b (50000); juce::Random r (3); r.fillBitsRandomly (b.getData(), b.getSize()); no.replaceWithData (b.getData(), b.getSize()); auto w = whyNot ([&] { probe (no, {}); }); that (w == "noise.mp3 is not a readable media file", "no recording", w, __LINE__);
+    for (bool open : { false, true })
+    {
+    std::unique_ptr<Open> o; if (open) o = std::make_unique<Open>(); const auto d = folder().getChildFile (open ? "wrong" : "wrong in the cage"); d.createDirectory(); const auto no = d.getChildFile ("noise.mp3"); juce::MemoryBlock b (50000); juce::Random r (3); r.fillBitsRandomly (b.getData(), b.getSize()); no.replaceWithData (b.getData(), b.getSize()); auto w = whyNot ([&] { probe (no, {}); }); that (w == "noise.mp3 is not a readable media file", "no recording", w, __LINE__);
     const auto wav = d.getChildFile ("in use.wav"); ff ({ "-f", "lavfi", "-i", "sine=d=1", wav.getFullPathName() }); { auto* h = CreateFileW (wav.getFullPathName().toWideCharPointer(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr); w = whyNot ([&] { probe (wav, {}); }); CloseHandle (h); } that (w.contains ("in use.wav cannot be read") && w.length() > 30, "held by somebody", w, __LINE__); w = whyNot ([&] { runMedia ({ toolPath ("ffmpeg"), "-v", "error", "-i", wav.getFullPathName(), "-af", "nothing", d.getChildFile ("x.wav").getFullPathName() }, {}); }); that (w.isNotEmpty() && ! w.contains ("fd:"), "FFmpeg's own words", w, __LINE__); w = whyNot ([&] { runMedia ({ toolPath ("ffmpeg"), "-v", "error", "-i", wav.getFullPathName(), d.getChildFile ("not there").getChildFile ("x.wav").getFullPathName() }, {}); }); that (w.startsWith ("Could not write"), "no such folder", w, __LINE__);
     // A list of other files is no recording, whatever it calls itself.
     const auto list = d.getChildFile ("list.wav"); list.replaceWithText ("#EXTM3U\n#EXTINF:1,\n" + wav.getFullPathName() + "\n"); w = whyNot ([&] { probe (list, {}); }); that (w.contains ("not a readable media file"), "a list", w, __LINE__);
+    }
 }
 TEST ("cage: artwork that is larger than what FFmpeg looks at")
 {
