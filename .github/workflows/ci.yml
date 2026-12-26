@@ -51,6 +51,15 @@ jobs:
           # A real one, of 40 MB. Only here, because making it takes administrator rights.
           $disk = "$env:RUNNER_TEMP\small.vhdx"; "create vdisk file=`"$disk`" maximum=48 type=fixed","attach vdisk","create partition primary","format fs=ntfs quick label=small","assign letter=S" | Set-Content part.txt -Encoding ascii; diskpart /s part.txt | Out-Host; if (-not (Test-Path S:\)) { throw 'There is no small disk' }
           $env:YOSEGI_SMALL_DISK = 'S:\'; scripts\ci-run.ps1 -Log disk.log build\yosegi_tests_artefacts\Release\yosegi_tests.exe "hard: a disk"; $code = $LASTEXITCODE; if (Select-String 'not tried' disk.log) { throw 'It was not tried' }; exit $code
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: What becomes of a recording
+        run: |
+          # Strokes of a tabla, a drone and a voice, through every kind of processing, compared with what went in.
+          $all = (Get-Content helper\requirements.txt -Raw) -split '(?m)^(?=[a-z0-9-]+==)'; ($all | Where-Object { $_ -match '^numpy==' }) -join '' | Set-Content one.txt; scripts\ci-run.ps1 -Log pip.log python -m pip install --require-hashes --no-deps --only-binary :all: -r one.txt; if ($LASTEXITCODE) { exit 1 }
+          $env:YOSEGI_BENCH_IN = "$env:RUNNER_TEMP\in.f32"; $env:YOSEGI_BENCH_OUT = "$env:RUNNER_TEMP\sound"; python scripts/compare_stems.py make $env:YOSEGI_BENCH_IN 30; scripts\ci-run.ps1 -Log bench.log build\yosegi_tests_artefacts\Release\yosegi_tests.exe "bench: what"; if ($LASTEXITCODE) { exit 1 }
+          python scripts/compare_stems.py against $env:YOSEGI_BENCH_IN $env:YOSEGI_BENCH_OUT
       - name: Speed, with nothing beside it
         run: scripts\ci-run.ps1 -Log speed.log build\yosegi_tests_artefacts\Release\yosegi_tests.exe speed
       - name: Window

@@ -77,6 +77,7 @@ def line(name: str, x: np.ndarray, y: np.ndarray) -> float:
     ea, eb = edges(x.mean(1)), edges(y.mean(1))
     same = float(np.dot(ea, eb) / (np.linalg.norm(ea) * np.linalg.norm(eb) + 1e-20))
     side = db(rms(y[:, 0] - y[:, 1])) - db(rms(x[:, 0] - x[:, 1]))
+    line.last = (db(d) - db(rms(x)), same, band[0], band[1], side)
     print(f"{name:18} {db(rms(x)):7.1f} {db(d):11.1f} {db(d) - db(rms(x)):9.1f} {db(np.abs(x - y).max()):13.1f} {lag(x.mean(1), y.mean(1)):5d} {same:8.5f} {band[0]:+13.4f} {band[1]:+12.4f} {side:+7.3f}")
     return db(d) - db(rms(x))
 
@@ -108,9 +109,14 @@ def compare(a: Path, b: Path, mix: Path | None) -> int:
     return int(worst > -60)
 
 
+# How far below the sound the difference has to lie, in dB. What only passes through has to be the same, and what is compressed as close as it was
+# with FFmpeg 8.1.1, which gave -37.6 for AAC, -33.0 for MP3, -24.3 for Opus and -34.1 for 44.1 kHz, where the highest tones are left out.
+LIMITS = {"plain": -150, "pieces": -150, "wav24": -110, "flac at 44.1": -32, "mp3 320": -30, "aac 256": -32, "opus 192": -22}
+
+
 def against(source: Path, folder: Path) -> int:
-    """How each file differs from what it was made from, at the same loudness and with the same beginning."""
-    z = load(source)
+    """How each file differs from what it was made from, at the same loudness and with the same beginning. Ends with 1 if one of those in LIMITS differs more than it may."""
+    z, bad = load(source), 0
     print(HEAD)
     for f in sorted(folder.glob("*.f32")):
         y = load(f)
@@ -121,7 +127,12 @@ def against(source: Path, folder: Path) -> int:
         x, y = z[max(0, -k) : n - max(0, k)], y[max(0, k) : n - max(0, -k)]
         gain = float((x * y).sum() / (y * y).sum())
         line(f.stem + (f" ({k:+d})" if k else ""), x, y * gain)
-    return 0
+        if f.stem in LIMITS:
+            below, strokes, low, high, sides = line.last
+            ok = below <= LIMITS[f.stem] and strokes > 0.985 and abs(low) < 0.1 and abs(high) < 0.3 and abs(sides) < 0.1 and abs(k) < 2 and abs(db(gain)) < 0.1
+            print(f"::{'notice' if ok else 'error'} title=sound::{f.stem}: {below:.1f} dB below, strokes {strokes:.5f}, below 120 Hz {low:+.3f} dB, 8 to 16 kHz {high:+.3f} dB, sides {sides:+.3f} dB, {k:+d} samples late, gain {-db(gain):+.3f} dB")
+            bad += not ok
+    return int(bad > 0)
 
 
 if __name__ == "__main__":
