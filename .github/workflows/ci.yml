@@ -51,6 +51,11 @@ jobs:
           # A real one, of 40 MB. Only here, because making it takes administrator rights.
           $disk = "$env:RUNNER_TEMP\small.vhdx"; "create vdisk file=`"$disk`" maximum=48 type=fixed","attach vdisk","create partition primary","format fs=ntfs quick label=small","assign letter=S" | Set-Content part.txt -Encoding ascii; diskpart /s part.txt | Out-Host; if (-not (Test-Path S:\)) { throw 'There is no small disk' }
           $env:YOSEGI_SMALL_DISK = 'S:\'; scripts\ci-run.ps1 -Log disk.log build\yosegi_tests_artefacts\Release\yosegi_tests.exe "hard: a disk"; $code = $LASTEXITCODE; if (Select-String 'not tried' disk.log) { throw 'It was not tried' }; exit $code
+      - name: Drives of other kinds
+        run: |
+          # Memory sticks have FAT32 or exFAT, which replace files in another way. Real drives again, for the same reason as above.
+          $n = 0; foreach ($d in @('T', 'fat32'), @('U', 'exfat')) { $n++; "create vdisk file=`"$env:RUNNER_TEMP\other$n.vhdx`" maximum=200 type=fixed","attach vdisk","create partition primary","format fs=$($d[1]) quick label=other$n","assign letter=$($d[0])" | Set-Content part.txt -Encoding ascii; diskpart /s part.txt | Out-Host; if (-not (Test-Path "$($d[0]):\")) { throw "There is no drive with $($d[1])" } }
+          $env:YOSEGI_OTHER_DRIVES = 'T:\;U:\'; scripts\ci-run.ps1 -Log drives.log build\yosegi_tests_artefacts\Release\yosegi_tests.exe "processes: drives"; $code = $LASTEXITCODE; Get-Content drives.log | Select-String 'saves of ours' | ForEach-Object { "::notice title=drives::$($_.Line.Trim())" }; exit $code
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"

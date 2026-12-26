@@ -47,6 +47,14 @@ struct FileGuard { explicit FileGuard (const juce::File&, bool mayBeReplaced = t
 /** Held by whoever is saving a file, among all programs and computers that ask for it. */
 struct SaveLock { SaveLock (const juce::File& target, int ms); ~SaveLock(); void* handle = nullptr; juce::uint32 error = 0; JUCE_DECLARE_NON_COPYABLE (SaveLock) };
 
+/** Puts a new file in the place of the one that is held. Returns 0, what Windows says is wrong, or `replacedMeanwhile` when another file has the name by now. Then nothing has changed.
+    Windows cannot replace a certain file and no other. In one step, somebody who puts another file here right between looking and replacing loses it, unseen. So where that matters (`surely`), and on drives that know no other way, there are two: the file that is held is moved to `aside`, and the new one takes the free name. Whoever takes that first is not replaced: then this returns ERROR_ALREADY_EXISTS (183), and the old file stays at `aside`. If the program ends between the two, putBack gives the file its name back. */
+juce::uint32 replaceHeld (const juce::File& part, const juce::File& target, const FileGuard& held, bool surely, juce::File& aside); constexpr juce::uint32 replacedMeanwhile = 1006;
+/** Gives a file its name back, when a program ended while that was aside. True when it did. Waits for somebody who is saving it right now, unless whoever asks holds the lock for that already. */
+bool putBack (const juce::File& target, bool locked = false);
+/** For tests: the program ends itself at this step of saving a file (1 to 7), and Windows pretends not to know how to replace a file in one step. */
+inline std::atomic<int> testStopAt { 0 }; inline std::atomic<bool> testOldDrive { false }; void saveStep (int);
+
 /** Reads all of a file as it is at one moment. JUCE asks for its size by name, so a file that is replaced meanwhile would be cut off. Returns 0, or what Windows says is wrong; 223 (too large) above `most` bytes. */
 juce::uint32 readWhole (const juce::File&, juce::MemoryBlock&, juce::int64 most);
 /** Gives a file its final name, and fails when something with that name is already there. */

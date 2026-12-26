@@ -38,27 +38,30 @@ Written writeNow (const juce::File& target, const String& text, const juce::File
     Written r; auto failed = [&r] (const String& why) { r.ok = false; r.problem = why; return r; }; tries = std::max (1, tries);
     // Whoever writes the same file at the same time waits for the other to finish: a lock of Windows for this computer, and a file beside it for others that share the folder.
     juce::InterProcessLock here ("yosegi-" + cacheKey (target.getFullPathName().toLowerCase())); if (! here.enter (tries * 1000)) return failed ("Another program is saving the same file"); const SaveLock everywhere (target, tries * 1000); if (! everywhere.handle) return failed (fileProblem (everywhere.error));
+    putBack (target, true); // a save that was broken off on a drive that needs two steps
     // Copies that were being written when a program or the computer stopped. They never got their name, and nobody else is writing here now.
-    for (auto* kind : { ".????????.part", ".bak.????????.part" }) for (auto& f : target.getParentDirectory().findChildFiles (juce::File::findFiles, false, target.getFileName() + kind)) if (juce::Time::getCurrentTime() - f.getLastModificationTime() > juce::RelativeTime::hours (1)) f.deleteFile();
+    for (auto* kind : { ".????????.part", ".bak.????????.part", ".????????.before" }) for (auto& f : target.getParentDirectory().findChildFiles (juce::File::findFiles, false, target.getFileName() + kind)) if (juce::Time::getCurrentTime() - f.getLastModificationTime() > juce::RelativeTime::hours (1)) f.deleteFile();
     Temps temp; const auto size = text.getNumBytesAsUTF8(); auto beside = [&temp] (const juce::File& f) { return temp.add (f.getSiblingFile (f.getFileName() + "." + newId().substring (0, 8) + ".part")); }; const auto part = beside (target);
     { juce::FileOutputStream o (part); bool ok = o.openedOk(); if (! ok) return failed (fileProblem (lastFileError())); ok = o.write (text.toRawUTF8(), size); o.flush(); if (! ok || o.getStatus().failed()) return failed (fileProblem (lastFileError())); }
-    if (juce::MemoryBlock back; ! part.loadFileAsData (back) || back.getSize() != size || std::memcmp (back.getData(), text.toRawUTF8(), size) != 0) return failed ("What was written cannot be read back"); const auto hash = contentHash (part, {});
+    if (juce::MemoryBlock back; ! part.loadFileAsData (back) || back.getSize() != size || std::memcmp (back.getData(), text.toRawUTF8(), size) != 0) return failed ("What was written cannot be read back"); const auto hash = contentHash (part, {}); saveStep (1);
     // From here until the new file is in its place, nobody can write into the old one. So what is compared and copied is what is replaced.
-    juce::File copy; for (int i = 0;; ++i)
+    juce::File copy, aside; for (int i = 0;; ++i)
     {
-        std::unique_ptr<FileGuard> old; if (target.existsAsFile()) { old = std::make_unique<FileGuard> (target); if (! old->handle) { if (i + 1 < tries) { juce::Thread::sleep (100); continue; } return failed (fileProblem (old->error)); } }
+        std::unique_ptr<FileGuard> old; if (target.existsAsFile()) { old = std::make_unique<FileGuard> (target); if (! old->handle) { if (i + 1 < tries) { juce::Thread::sleep (100); continue; } return failed (fileProblem (old->error)); } } saveStep (2);
         if (old && expected.kind != Expected::anything && (expected.kind == Expected::nothing || contentHash (target, {}) != expected.hash))
         {
             if (! keepOther) { r.conflict = true; return failed (expected.kind == Expected::nothing ? target.getFileName() + " is already there" : target.getFileName() + " has been changed by somebody else"); }
             const auto other = beside (target); if (! target.copyFileTo (other) || ! other.hasIdenticalContentTo (target)) return failed ("The other version could not be kept"); other.setReadOnly (false); r.other = moveToFree (other, target.getParentDirectory(), target.getFileNameWithoutExtension() + " (other version)", target.getFileExtension()); if (r.other == juce::File()) return failed ("The other version could not be kept. " + fileProblem (lastFileError()));
         }
         // The version before is copied first and gets its name last. So a save that fails leaves the one before that alone, and a copy that fails halfway never gets the name.
-        const bool keep = old && backup != juce::File(); if (keep) { copy = beside (backup); r.backup = target.copyFileTo (copy) && copy.hasIdenticalContentTo (target); copy.setReadOnly (false); }
+        const bool keep = old && backup != juce::File(); if (keep) { copy = beside (backup); r.backup = target.copyFileTo (copy) && copy.hasIdenticalContentTo (target); copy.setReadOnly (false); } saveStep (3);
         if (! old) { if (moveToNew (part, target)) break; const auto e = lastFileError(); if (target.existsAsFile() && i < 20) continue; /* somebody was quicker, so it is looked at */ return failed (fileProblem (e)); }
-        auto e = moveOver (part, target, 1); if (e != 0 && old) { old.reset(); e = moveOver (part, target, 1); } /* some drives cannot replace a file that is open, not even by whoever holds it */
-        if (e == 0) break; if (i + 1 >= tries) return failed (fileProblem (e)); if (keep) copy.deleteFile(); juce::Thread::sleep (100);
+        saveStep (4); const auto e = replaceHeld (part, target, *old, expected.kind == Expected::content, aside); if (e == 0) break; if (keep) copy.deleteFile();
+        // Somebody has put another file here. It is looked at like one that was there from the start. What had to be moved away for that is kept.
+        if (e == 183 && aside != juce::File()) { moveToFree (aside, target.getParentDirectory(), target.getFileNameWithoutExtension() + " (version before)", target.getFileExtension()); aside = {}; } if ((e == replacedMeanwhile || e == 183) && i < 50) continue;
+        if (i + 1 >= tries) return failed (fileProblem (e)); juce::Thread::sleep (100);
     }
-    r.ok = true; r.hash = hash; if (copy != juce::File()) r.backup = r.backup && moveOver (copy, backup, tries) == 0; return r;
+    saveStep (6); r.ok = true; r.hash = hash; if (copy != juce::File()) r.backup = r.backup && moveOver (copy, backup, tries) == 0; saveStep (7); if (aside != juce::File() && (backup == juce::File() || r.backup)) aside.deleteFile(); return r;
 }
 
 String toolPath (const String& name)
@@ -138,7 +141,7 @@ juce::StringArray strangePlaces (const Project& p, const juce::File& project)
 }
 var readJson (const juce::File& f, int64 most, String* hash)
 {
-    if (! f.existsAsFile()) fail ("File not found: " + f.getFullPathName()); juce::MemoryBlock m; if (const auto e = readWhole (f, m, most)) fail (f.getSize() > most ? f.getFileName() + " is too large to be a file of this kind" : f.getFileName() + " cannot be read. " + fileProblem (e)); if (hash) *hash = contentHash (m);
+    for (int i = 0; i < 3 && ! f.existsAsFile(); ++i) putBack (f); /* somebody may be saving it at this moment */ if (! f.existsAsFile()) fail ("File not found: " + f.getFullPathName()); juce::MemoryBlock m; if (const auto e = readWhole (f, m, most)) fail (f.getSize() > most ? f.getFileName() + " is too large to be a file of this kind" : f.getFileName() + " cannot be read. " + fileProblem (e)); if (hash) *hash = contentHash (m);
     var v; if (const auto r = juce::JSON::parse (String::createStringFromData (m.getData(), (int) m.getSize()), v); r.failed()) fail (f.getFileName() + " is damaged (" + r.getErrorMessage() + ")"); return v;
 }
 juce::File recoveryFile (const juce::File& folder, const String& id) { return folder.getChildFile ((safeName (id) ? id : cacheKey (id)) + ".json"); }

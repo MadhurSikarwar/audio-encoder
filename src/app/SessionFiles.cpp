@@ -47,7 +47,7 @@ void Session::open (const File& f)
 {
     try
     {
-        String was; auto v = readJson (f, mostBytes, &was); if (auto* a = v["media"].getArray()) for (auto& m : *a) if (auto* o = m.getDynamicObject(); o && ! reachable (m["originalPath"].toString(), f).existsAsFile()) if (const auto r = m["relativePath"].toString(); r.isNotEmpty()) if (const auto x = reachable (f.getParentDirectory().getChildFile (r).getFullPathName(), f); x.existsAsFile()) o->setProperty ("originalPath", x.getFullPathName());
+        if (putBack (f)) say (f.getFileName() + " was found under another name, because saving it was broken off. It is the version before that.", true); String was; auto v = readJson (f, mostBytes, &was); if (auto* a = v["media"].getArray()) for (auto& m : *a) if (auto* o = m.getDynamicObject(); o && ! reachable (m["originalPath"].toString(), f).existsAsFile()) if (const auto r = m["relativePath"].toString(); r.isNotEmpty()) if (const auto x = reachable (f.getParentDirectory().getChildFile (r).getFullPathName(), f); x.existsAsFile()) o->setProperty ("originalPath", x.getFullPathName());
         restore (projectFrom (v), f, false, was);
     }
     catch (const std::exception& e) { say (f.existsAsFile() ? f.getFileName() + ": " + e.what() : "File not found: " + f.getFullPathName(), true); }
@@ -141,7 +141,7 @@ void Session::discard (const Autosaved& a) { a.file.deleteFile(); }
 
 /* ---------- lists and presets ---------- */
 static File recentFile() { return Folders::home().getChildFile ("recent.txt"); }
-juce::StringArray Session::recent() const { juce::StringArray a; a.addLines (recentFile().loadFileAsString()); for (int i = a.size(); --i >= 0;) if (! File::isAbsolutePath (a[i]) || ! File (a[i]).existsAsFile()) a.remove (i); return a; }
+juce::StringArray Session::recent() const { juce::StringArray a; a.addLines (recentFile().loadFileAsString()); for (int i = a.size(); --i >= 0;) if (! File::isAbsolutePath (a[i])) a.remove (i); else if (const File f (a[i]); ! f.existsAsFile() && ! putBack (f)) a.remove (i); return a; }
 void Session::remember (const File& f) { auto a = recent(); a.removeString (f.getFullPathName(), true); a.insert (0, f.getFullPathName()); a.removeRange (10, 100); writeSafely (recentFile(), a.joinIntoString ("\n"), {}, 1); }
 File Session::presetFile (const char* kind) { return Folders::home().getChildFile (String ("presets-") + kind + ".json"); }
 static std::vector<std::pair<String, var>> readPresets (const File& f) { std::vector<std::pair<String, var>> r; const auto v = juce::JSON::parse (f.loadFileAsString()); if (auto* o = v.getDynamicObject()) for (auto& p : o->getProperties()) r.emplace_back (p.name.toString(), p.value); return r; }

@@ -112,6 +112,32 @@ static juce::uint32 renameOver (const juce::String& from, const juce::String& to
     const auto* name = to.toWideCharPointer(); const auto bytes = wcslen (name) * sizeof (wchar_t); std::vector<juce::uint64> room ((sizeof (FILE_RENAME_INFO) + bytes) / 8 + 1); auto* r = reinterpret_cast<FILE_RENAME_INFO*> (room.data()); r->Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS; r->FileNameLength = (DWORD) bytes; std::memcpy (r->FileName, name, bytes);
     const auto e = SetFileInformationByHandle (h, FileRenameInfoEx, r, (DWORD) (room.size() * 8)) ? 0u : std::max (1u, (juce::uint32) GetLastError()); if (! e) FlushFileBuffers (h); CloseHandle (h); return e;
 }
+static bool sameFile (HANDLE h, const juce::String& name)
+{
+    auto* o = CreateFileW (name.toWideCharPointer(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr); if (o == INVALID_HANDLE_VALUE) return false; FILE_ID_INFO a {}, b {}; BY_HANDLE_FILE_INFORMATION x {}, y {};
+    const bool same = GetFileInformationByHandleEx (h, FileIdInfo, &a, sizeof (a)) && GetFileInformationByHandleEx (o, FileIdInfo, &b, sizeof (b)) ? a.VolumeSerialNumber == b.VolumeSerialNumber && std::memcmp (&a.FileId, &b.FileId, sizeof (a.FileId)) == 0
+                    : GetFileInformationByHandle (h, &x) && GetFileInformationByHandle (o, &y) && x.dwVolumeSerialNumber == y.dwVolumeSerialNumber && x.nFileIndexHigh == y.nFileIndexHigh && x.nFileIndexLow == y.nFileIndexLow; CloseHandle (o); return same;
+}
+void saveStep (int k) { if (testStopAt == k) TerminateProcess (GetCurrentProcess(), 42); }
+static juce::String asideName (const juce::File& f, const juce::String& id) { return f.getFileName() + "." + id + ".before"; }
+juce::uint32 replaceHeld (const juce::File& part, const juce::File& target, const FileGuard& held, bool surely, juce::File& aside)
+{
+    const auto a = part.getFullPathName(), b = target.getFullPathName(); if (const auto at = GetFileAttributesW (b.toWideCharPointer()); at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_READONLY)) return ERROR_ACCESS_DENIED; takeAfter (b, a);
+    auto rename = [] (HANDLE h, const juce::String& to, FILE_INFO_BY_HANDLE_CLASS how, DWORD flags) { const auto* name = to.toWideCharPointer(); const auto bytes = wcslen (name) * sizeof (wchar_t); std::vector<juce::uint64> room ((sizeof (FILE_RENAME_INFO) + bytes) / 8 + 1); auto* r = reinterpret_cast<FILE_RENAME_INFO*> (room.data()); r->Flags = flags; r->FileNameLength = (DWORD) bytes; std::memcpy (r->FileName, name, bytes); return SetFileInformationByHandle (h, how, r, (DWORD) (room.size() * 8)) != FALSE; };
+    if (! surely && ! testOldDrive)
+    {
+        auto* h = CreateFileW (a.toWideCharPointer(), DELETE | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr); if (h == INVALID_HANDLE_VALUE) return std::max (1u, (juce::uint32) GetLastError()); if (! sameFile (held.handle, b)) { CloseHandle (h); return replacedMeanwhile; }
+        const bool ok = rename (h, b, FileRenameInfoEx, FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS); if (ok) FlushFileBuffers (h); CloseHandle (h); if (ok) return 0;
+    }
+    auto* old = CreateFileW (b.toWideCharPointer(), DELETE | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr); if (old == INVALID_HANDLE_VALUE) return std::max (1u, (juce::uint32) GetLastError()); if (! sameFile (held.handle, b)) { CloseHandle (old); return replacedMeanwhile; }
+    const auto away = target.getSiblingFile (asideName (target, juce::Uuid().toString().substring (0, 8))); const bool moved = rename (old, away.getFullPathName(), FileRenameInfo, 0); const auto e = moved ? 0u : std::max (1u, (juce::uint32) GetLastError()); CloseHandle (old); if (! moved) return e; saveStep (5);
+    if (moveToNew (part, target)) { aside = away; return 0; } const auto why = std::max (1u, (juce::uint32) GetLastError()); if (moveToNew (away, target)) return why; aside = away; return ERROR_ALREADY_EXISTS;
+}
+static juce::File lyingAside (const juce::File& target) { juce::File newest; for (auto& f : target.getParentDirectory().findChildFiles (juce::File::findFiles, false, asideName (target, "????????"))) if (newest == juce::File() || f.getLastModificationTime() > newest.getLastModificationTime()) newest = f; return newest; }
+bool putBack (const juce::File& target, bool locked)
+{
+    if (target.exists() || lyingAside (target) == juce::File()) return false; std::unique_ptr<SaveLock> lock; if (! locked) { lock = std::make_unique<SaveLock> (target, 5000); if (! lock->handle || target.exists()) return false; } const auto f = lyingAside (target); return f != juce::File() && moveToNew (f, target);
+}
 juce::uint32 moveOver (const juce::File& from, const juce::File& to, int tries)
 {
     // ReplaceFile would keep all that by itself. But it moves the old file away first and the new one in after that, and a program that ends in between leaves none. This is one step.
