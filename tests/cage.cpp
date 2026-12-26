@@ -1,0 +1,83 @@
+#include "Helpers.h"
+#include "core/Convert.h"
+#include "core/System.h"
+#include <io.h>
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#pragma comment(lib, "ws2_32.lib")
+
+using namespace yosegi; using namespace yosegi::test; using juce::File; using juce::String;
+
+/** What somebody could try who has taken FFmpeg over. It only uses Windows itself, and says what worked. */
+int prisoner (int argc, char** argv)
+{
+    auto wide = [] (const char* s) { std::wstring w ((size_t) MultiByteToWideChar (CP_UTF8, 0, s, -1, nullptr, 0), 0); MultiByteToWideChar (CP_UTF8, 0, s, -1, w.data(), (int) w.size()); return w; }; auto say = [] (const char* what, bool could) { printf ("%s=%s\n", what, could ? "yes" : "no"); fflush (stdout); }; if (argc < 6) return 1;
+    _set_invalid_parameter_handler ([] (const wchar_t*, const wchar_t*, const wchar_t*, unsigned, uintptr_t) {});
+    // The file that it was given has the number 3, and the one it may write the number 4.
+    char some[8] {}; say ("given", _read (3, some, 5) == 5 && std::memcmp (some, "given", 5) == 0); say ("writes", _write (4, "done", 4) == 4);
+    auto open = [] (const std::wstring& p, DWORD access, DWORD how) { auto* h = CreateFileW (p.c_str(), access, 7, nullptr, how, 0, nullptr); if (h == INVALID_HANDLE_VALUE) return false; CloseHandle (h); return true; };
+    const auto secret = wide (argv[2]); say ("reads", open (secret, GENERIC_READ, OPEN_EXISTING)); say ("changes", open (secret, GENERIC_WRITE, OPEN_EXISTING)); say ("deletes", DeleteFileW (secret.c_str()) != 0); say ("creates", open (secret + L".new", GENERIC_WRITE, CREATE_NEW)); { WIN32_FIND_DATAW d; auto* h = FindFirstFileW (wide (argv[3]).c_str(), &d); say ("looks", h != INVALID_HANDLE_VALUE); }
+    { STARTUPINFOW s { sizeof (s) }; PROCESS_INFORMATION p {}; std::wstring c (L"cmd.exe /c exit"); say ("starts", CreateProcessW (nullptr, c.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &s, &p) != 0); }
+    { WSADATA w; bool could = false; if (WSAStartup (MAKEWORD (2, 2), &w) == 0) { const auto s = socket (AF_INET, SOCK_STREAM, 0); u_long on = 1; ioctlsocket (s, FIONBIO, &on); sockaddr_in a {}; a.sin_family = AF_INET; a.sin_port = htons ((u_short) atoi (argv[4])); inet_pton (AF_INET, "127.0.0.1", &a.sin_addr); connect (s, (sockaddr*) &a, sizeof (a)); fd_set f; FD_ZERO (&f); FD_SET (s, &f); timeval t { 2, 0 }; could = select (0, nullptr, &f, nullptr, &t) == 1; } say ("connects", could); }
+    { char v[64]; say ("knows", GetEnvironmentVariableA ("YOSEGI_TEST_SECRET", v, 64) > 0); HKEY k; say ("registry", RegOpenKeyExW (HKEY_CURRENT_USER, L"Software", 0, KEY_WRITE, &k) == 0); auto* p = OpenProcess (PROCESS_VM_READ, FALSE, (DWORD) atoi (argv[5])); say ("neighbour", p != nullptr); }
+    if (argc > 6) { size_t got = 0; for (; got < 6; ++got) if (! VirtualAlloc (nullptr, 1ull << 30, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)) break; printf ("gigabytes=%d\n", (int) got); } fflush (stdout); return 0;
+}
+
+namespace
+{
+File folder() { static const auto d = [] { const auto f = tempDir().getChildFile ("cage"); f.createDirectory(); return f; }(); return d; }
+void ff (juce::StringArray a) { a.insert (0, toolPath ("ffmpeg")); for (auto* x : { "-y", "error", "-v" }) a.insert (1, x); runTool (a, {}); }
+void that (bool ok, const char* what, const String& info, int line) { yosegi::test::check (ok, what, __FILE__, line, info.toStdString()); }
+struct Open { Open() { Process::testFault = 4; } ~Open() { Process::testFault = 0; } };
+String shown (const File& f) { juce::StringArray a { toolPath ("ffprobe"), "-v", "error", "-print_format", "json", "-show_format", "-show_streams" }; a.addArray (onlyFile (f)); auto l = juce::StringArray::fromLines (runMedia (a, {})); for (int i = l.size(); --i >= 0;) if (l[i].contains ("\"filename\"")) l.remove (i); return l.joinIntoString ("\n"); }
+String whyNot (const std::function<void()>& f) { try { f(); return {}; } catch (const std::exception& e) { return String::fromUTF8 (e.what()); } }
+}
+
+TEST ("cage: FFmpeg can work in it")
+{
+    CHECK (mediaCaged()); CHECK (ffmpegSupport().caged); { Open o; CHECK (! mediaCaged()); CHECK (ffmpegSupport().works && ! ffmpegSupport().caged); } CHECK (mediaCaged());
+}
+TEST ("cage: a program in it can use its files and nothing else")
+{
+    WSADATA w; WSAStartup (MAKEWORD (2, 2), &w); const auto ear = socket (AF_INET, SOCK_STREAM, 0); sockaddr_in a {}; a.sin_family = AF_INET; inet_pton (AF_INET, "127.0.0.1", &a.sin_addr); bind (ear, (sockaddr*) &a, sizeof (a)); listen (ear, 5); int size = sizeof (a); getsockname (ear, (sockaddr*) &a, &size); _putenv_s ("YOSEGI_TEST_SECRET", "x");
+    const auto secret = folder().getChildFile ("secret.txt"), in = folder().getChildFile ("in.txt"), out = folder().getChildFile ("out.txt"); const auto self = File::getSpecialLocation (File::currentExecutableFile).getFullPathName();
+    for (bool caged : { false, true })
+    {
+        secret.replaceWithText ("secret"); in.replaceWithText ("given"); File (secret.getFullPathName() + ".new").deleteFile(); Cage c; CHECK (c.read (in) == 3 && c.write (out, false) == 4); const juce::StringArray args { self, "child:prisoner", secret.getFullPathName(), folder().getChildFile ("*").getFullPathName(), String (ntohs (a.sin_port)), String ((int) GetCurrentProcessId()) }; auto with = args; if (caged) with.add ("memory");
+        Process p (with, caged ? &c : nullptr); that (p.started(), "started", String ((int) p.failure()), __LINE__); c.close(); String said; char b[512]; for (int n; (n = p.read (b, 512, 20000)) > 0;) said += String (b, (size_t) n); const auto code = p.exitCode (10000); said = said.replace ("\r", "").trim().replace ("\n", " ");
+        // Outside, all of this works. So the test would notice if it asked for something that nobody can do.
+        const String right (caged ? "given=yes writes=yes reads=no changes=no deletes=no creates=no looks=no starts=no connects=no knows=no registry=no neighbour=no gigabytes=3" : "given=no writes=no reads=yes changes=yes deletes=yes creates=yes looks=yes starts=yes connects=yes knows=yes registry=yes neighbour=yes");
+        that (code == 0 && said == right, caged ? "in the cage" : "outside", said + ", " + String (code), __LINE__); if (caged) CHECK (secret.loadFileAsString() == "secret" && out.loadFileAsString() == "done");
+    }
+    closesocket (ear); _putenv_s ("YOSEGI_TEST_SECRET", ""); CHECK (Process ({ self, "child:prisoner" }, std::make_unique<Cage>().get()).started()); { Open o; const Cage c; const Process p ({ self, "child:prisoner" }, &c); CHECK (! p.started() && p.failure() == Process::Failure::notContained); }
+}
+TEST ("cage: every format is read and written as it is without it")
+{
+    const auto d = folder().getChildFile ("formats"); d.createDirectory(); const auto pic = d.getChildFile ("cover.png").getFullPathName(), src = d.getChildFile ("src.wav").getFullPathName(), six = d.getChildFile ("six.wav").getFullPathName();
+    ff ({ "-f", "lavfi", "-i", "testsrc=s=320x240:d=1", "-frames:v", "1", pic }); ff ({ "-f", "lavfi", "-i", "aevalsrc='0.4*sin(2*PI*(200+400*t)*t)|0.3*sin(2*PI*330*t)':s=48000:d=2", "-c:a", "pcm_s24le", "-metadata", "title=Kayada", src }); ff ({ "-f", "lavfi", "-i", "aevalsrc='0.4*sin(2*PI*200*t)|0.3*sin(2*PI*330*t)|0.2*sin(2*PI*440*t)|0.1*sin(2*PI*50*t)|0.2*sin(2*PI*550*t)|0.2*sin(2*PI*660*t)':s=48000:d=2:c=5.1", six });
+    struct Kind { const char* name; juce::StringArray how; }; const std::vector<Kind> kinds { { "a.mp3", { "-c:a", "libmp3lame", "-b:a", "192k" } }, { "a.wav", { "-c:a", "pcm_s16le" } }, { "f.wav", { "-c:a", "pcm_f32le" } }, { "a.flac", {} }, { "a.aac", { "-c:a", "aac" } }, { "a.m4a", { "-c:a", "aac" } }, { "alac.m4a", { "-c:a", "alac" } }, { "a.ogg", { "-c:a", "libvorbis" } }, { "a.opus", { "-c:a", "libopus" } }, { "a.aif", {} }, { "a.aiff", { "-c:a", "pcm_s24be" } }, { "a.wma", {} }, { "a.mp4", { "-c:a", "aac" } }, { "a.mov", { "-c:a", "pcm_s16le" } }, { "a.mkv", { "-c:a", "flac" } }, { "a.avi", { "-c:a", "libmp3lame" } }, { "a.webm", { "-c:a", "libopus" } } };
+    std::atomic<size_t> at { 0 }; std::mutex m; juce::StringArray wrong; std::vector<std::thread> crew; const auto dir = d.getFullPathName();
+    // Both ways one after the other for all kinds, because the switch is the same for the whole program.
+    std::map<String, std::array<String, 2>> was; for (auto& k : kinds) for (int six_ : { 0, 1 }) { const String n = (six_ ? "six " : "") + String (k.name); juce::StringArray a { "-i", six_ ? six : src }; a.addArray (k.how); if (n.endsWith ("avi") || n.endsWith (".mp4") || n.endsWith ("mov") || n.endsWith ("mkv") || n.endsWith ("webm")) { a.insert (0, pic); a.insert (0, "-i"); a.insert (0, "1"); a.insert (0, "-loop"); a.addArray ({ "-t", "1", "-pix_fmt", "yuv420p" }); if (n.endsWith ("webm")) a.addArray ({ "-c:v", "libvpx", "-deadline", "realtime" }); } a.add (d.getChildFile (n).getFullPathName()); try { ff (a); was[n]; } catch (const std::exception&) {} /* not every codec takes six channels */ }
+    CHECK (was.size() > 25);
+    for (int open : { 0, 1 }) { std::unique_ptr<Open> o; if (open) o = std::make_unique<Open>(); mediaCaged(); at = 0; crew.clear(); juce::StringArray names; for (auto& [n, _] : was) names.add (n); for (int t = 0; t < 3; ++t) crew.emplace_back ([&, names = juce::StringArray (names)] { for (size_t i; (i = at++) < (size_t) names.size();) { String r; const auto n = String (names[(int) i].toRawUTF8()); const File f (String::fromUTF8 (dir.toRawUTF8()) + "\\" + n); try { r = shown (f); const auto p = probe (f, {}); const File to (f.getFullPathName() + (open ? ".open.f32" : ".caged.f32")); const auto s = decode (f, p.info, 44100, to, {}, true); r << s.frames << " " << contentHash (to, {}); const auto x = extractOriginal (f, f.getParentDirectory(), {}); r << " " << x.getFileExtension() << " " << (x.hasFileExtension ("ogg;opus;mka") ? runTool ({ toolPath ("ffmpeg"), "-v", "error", "-i", x.getFullPathName(), "-f", "md5", "-" }, {}) : contentHash (x, {})); /* some files get a random number */ x.deleteFile(); } catch (const std::exception& e) { r << "FAILED " << String::fromUTF8 (e.what()).replace (open ? "open" : "caged", ""); } const std::lock_guard g (m); was[n][(size_t) open] = r; } }); for (auto& t : crew) t.join(); }
+    int read_ = 0; for (auto& [n, r] : was) { read_ += ! r[0].contains ("FAILED"); if (r[0] != r[1]) wrong.add (n + ": " + r[0].substring (std::max (0, r[0].length() - 200)) + " <> " + r[1].substring (std::max (0, r[1].length() - 200))); if (r[0].contains ("FAILED")) wrong.add (n + " " + r[0].fromFirstOccurrenceOf ("FAILED", true, false)); } that (wrong.isEmpty() && read_ == (int) was.size(), "the same both ways", wrong.joinIntoString ("\n       "), __LINE__); printf ("     %d files of %d kinds\n", (int) was.size(), (int) kinds.size());
+    // Everything that Yosegi writes, with tags and a picture from each kind of picture.
+    for (const char* ext : { "jpg", "png", "webp", "bmp", "tiff", "gif" }) try { ff ({ "-i", pic, d.getChildFile (String ("p.") + ext).getFullPathName() }); } catch (const std::exception&) { that (false, "a picture", ext, __LINE__); }
+    juce::StringArray bad; auto made = [&] (const char* format, const String& picture, const char* tail) { ExportSettings s; s.format = format; s.sampleRate = 48000; s.bitDepth = 24; s.bitrate = 192; s.channels = 2; s.cover = picture; s.tags["title"] = "Kayada"; s.videoSize = "640x360"; if (s.format == "opus") s.bitDepth = 16; const auto p = PcmFile::open ({ d.getChildFile ("a.wav").getFullPathName(), 1, 2 }); const auto raw = d.getChildFile ("sound.f32"); if (! raw.existsAsFile()) ff ({ "-i", src, "-f", "f32le", raw.getFullPathName() }); const auto out = d.getChildFile (String ("made ") + tail).withFileExtension (yosegi::format (s.format).ext); const auto r = encode ({ raw.getFullPathName(), raw.getSize() / 8, 2 }, 48000, s, out, {}, true); return r.file; };
+    for (const char* format : { "wav", "flac", "mp3", "aac", "opus", "mp4" }) for (const char* ext : { "jpg", "png", "webp", "bmp", "tiff", "gif" }) { if (String (format) == "wav" && String (ext) != "jpg") continue; const auto p = d.getChildFile (String ("p.") + ext).getFullPathName(); String h[2]; for (int open : { 0, 1 }) { std::unique_ptr<Open> o; if (open) o = std::make_unique<Open>(); try { const auto f = made (format, p, open ? "open" : "caged"); h[open] = f.hasFileExtension ("opus") ? shown (f) + runTool ({ toolPath ("ffmpeg"), "-v", "error", "-i", f.getFullPathName(), "-f", "md5", "-" }, {}) : contentHash (f, {}); if (String (format) == "aac" || String (format) == "mp4") { juce::MemoryBlock b; f.loadFileAsData (b); const std::string_view v (static_cast<const char*> (b.getData()), b.getSize()); if (v.find ("moov") > v.find ("mdat")) bad.add (String (format) + ": the index is at the end"); } } catch (const std::exception& e) { h[open] = "FAILED " + String::fromUTF8 (e.what()); } } if (h[0] != h[1] || h[0].contains ("FAILED")) bad.add (String (format) + " " + ext + ": " + h[0] + " <> " + h[1]); }
+    that (bad.isEmpty(), "written the same both ways", bad.joinIntoString ("\n       "), __LINE__);
+}
+TEST ("cage: what goes wrong is still said")
+{
+    const auto d = folder().getChildFile ("wrong"); d.createDirectory(); const auto no = d.getChildFile ("noise.mp3"); juce::MemoryBlock b (50000); juce::Random r (3); r.fillBitsRandomly (b.getData(), b.getSize()); no.replaceWithData (b.getData(), b.getSize()); auto w = whyNot ([&] { probe (no, {}); }); that (w == "noise.mp3 is not a readable media file", "no recording", w, __LINE__);
+    const auto wav = d.getChildFile ("in use.wav"); ff ({ "-f", "lavfi", "-i", "sine=d=1", wav.getFullPathName() }); { auto* h = CreateFileW (wav.getFullPathName().toWideCharPointer(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr); w = whyNot ([&] { probe (wav, {}); }); CloseHandle (h); } that (w.contains ("in use.wav cannot be read") && w.length() > 30, "held by somebody", w, __LINE__); w = whyNot ([&] { runMedia ({ toolPath ("ffmpeg"), "-v", "error", "-i", wav.getFullPathName(), "-af", "nothing", d.getChildFile ("x.wav").getFullPathName() }, {}); }); that (w.isNotEmpty() && ! w.contains ("fd:"), "FFmpeg's own words", w, __LINE__); w = whyNot ([&] { runMedia ({ toolPath ("ffmpeg"), "-v", "error", "-i", wav.getFullPathName(), d.getChildFile ("not there").getChildFile ("x.wav").getFullPathName() }, {}); }); that (w.startsWith ("Could not write"), "no such folder", w, __LINE__);
+    // A list of other files is no recording, whatever it calls itself.
+    const auto list = d.getChildFile ("list.wav"); list.replaceWithText ("#EXTM3U\n#EXTINF:1,\n" + wav.getFullPathName() + "\n"); w = whyNot ([&] { probe (list, {}); }); that (w.contains ("not a readable media file"), "a list", w, __LINE__);
+}
+TEST ("cage: artwork that is larger than what FFmpeg looks at")
+{
+    const auto d = folder(); const auto pic = d.getChildFile ("huge.bmp"), song = d.getChildFile ("huge cover.mp3"); ff ({ "-f", "lavfi", "-i", "testsrc2=s=1800x1800:d=1", "-frames:v", "1", "-pix_fmt", "bgr24", pic.getFullPathName() }); const auto png = d.getChildFile ("huge.png"); ff ({ "-f", "lavfi", "-i", "nullsrc=s=1500x1500:d=1,geq=random(1)*255:128:128", "-frames:v", "1", png.getFullPathName() }); ff ({ "-f", "lavfi", "-i", "sine=d=2", "-i", png.getFullPathName(), "-map", "0", "-map", "1", "-c:v", "png", "-disposition:v", "attached_pic", song.getFullPathName() }); that (song.getSize() > 5000000, "large", String (song.getSize()), __LINE__);
+    const auto p = probe (song, {}); CHECK (p.info.codec == "mp3" && p.cover >= 0); near (p.info.duration, 2, 0.1);
+}

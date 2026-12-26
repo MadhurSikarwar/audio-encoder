@@ -3,18 +3,36 @@
 
 namespace yosegi
 {
+/** Where a program works that reads files of strangers. It gets the files it needs already open, and nothing else: it cannot open any by their names, reaches no network, starts no other program, and has only so much memory. So a file that takes the program over has won very little.
+    Windows calls this an AppContainer. It needs no rights that a user does not have. */
+class Cage
+{
+public:
+    Cage() = default; ~Cage() { close(); }
+    /** Opens a file for the program and returns its number there, or 0. What went wrong is in lastFileError. */
+    int read (const juce::File&); int write (const juce::File&, bool onlyNew);
+    /** Lets go of the files. The program keeps its own hold on them. */
+    void close();
+    /** The most that the program may use. A picture of a hundred megapixels takes less than half of it. */
+    static constexpr juce::int64 memory = 4LL << 30;
+    /** Takes away what Windows keeps for the cage of this user: a name and an empty folder. */
+    static bool remove();
+
+private:
+    friend class Process; std::vector<void*> files; void* again = nullptr; JUCE_DECLARE_NON_COPYABLE (Cage)
+};
 /** A program running without a window, together with every program it starts. Its output can be read as it arrives, and unlike juce::ChildProcess it can be held for a while. No shell is involved. */
 class Process
 {
 public:
     /** The first argument is the full path of the program. It runs in its own folder. */
-    explicit Process (const juce::StringArray& args);
+    explicit Process (const juce::StringArray& args, const Cage* = nullptr);
     /** Ends the program, and whatever it started, if any of it still runs. */
     ~Process();
     bool started() const { return process != nullptr; }
     /** Why it did not start. notContained means that Windows would not promise that the program and all it starts can be ended, so it was not started. */
     enum class Failure { none, notFound, notStarted, notContained }; Failure failure() const { return why; }
-    /** For tests: the group cannot be made (1), not be set up (2), or does not hold the program (3). */
+    /** For tests: the group cannot be made (1), not be set up (2), or does not hold the program (3). There is no cage (4). */
     static inline std::atomic<int> testFault { 0 };
     /** Waits up to `ms` for output. Returns the bytes read, 0 when there were none in time, and -1 once the program has ended and everything is read. */
     int read (char* to, int size, int ms);

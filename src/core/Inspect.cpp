@@ -41,7 +41,7 @@ static void measure (Inspection& r, const Job& job)
 Inspection inspect (const juce::File& f, const Job& job)
 {
     if (! f.existsAsFile()) throw std::runtime_error (("File not found: " + f.getFullPathName()).toStdString()); job.update (0, "Reading"); Inspection r; r.file = f; r.hash = contentHash (f, job); r.info = probe (f, job).info; r.bytes = f.getSize(); r.files = std::make_shared<Temps>(); const int ch = r.info.channels; const auto raw = (*r.files) (".f32"); const auto show = job.part (0.02, 0.55, "Reading");
-    juce::StringArray a { toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y", "-progress", "pipe:1", "-stats_period", "0.2" }; a.addArray (onlyFile (f)); a.addArray ({ "-map", "0:a:0", "-vn", "-f", "f32le", "-c:a", "pcm_f32le", raw.getFullPathName() }); runTool (a, show, [&] (const String& l) { if (l.startsWith ("out_time_us=") && r.info.duration > 0) show.update (l.substring (12).getDoubleValue() / 1e6 / r.info.duration); });
+    juce::StringArray a { toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y", "-progress", "pipe:1", "-stats_period", "0.2" }; a.addArray (onlyFile (f)); a.addArray ({ "-map", "0:a:0", "-vn", "-f", "f32le", "-c:a", "pcm_f32le", raw.getFullPathName() }); runMedia (a, show, [&] (const String& l) { if (l.startsWith ("out_time_us=") && r.info.duration > 0) show.update (l.substring (12).getDoubleValue() / 1e6 / r.info.duration); });
     r.frames = raw.getSize() / (4 * ch); r.sound = { raw.getFullPathName(), r.frames, ch };
     measure (r, job.part (0.55, 0.9)); if (ch > 2) r.loudness = measureFile (f, job.part (0.9, 1, "Measuring")); return r;
 }
@@ -119,7 +119,7 @@ Inspection treated (const Inspection& i, const Treatment& t, const Job& job)
 Source playable (const Inspection& i, int rate, const Job& job)
 {
     auto& temp = *i.files; if (i.info.channels > 2) return decode (i.file, i.info, rate, temp (".heard.f32"), job, true); const auto& s = i.sound; if (i.rate() == rate) return s;
-    const auto to = temp (".heard.f32"); runTool ({ toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y", "-progress", "pipe:1", "-f", "f32le", "-ar", String (i.rate()), "-ac", String (s.channels), "-i", s.path, "-af", "aresample=" + String (rate) + ":resampler=soxr:precision=28", "-f", "f32le", to.getFullPathName() }, job); return { to.getFullPathName(), to.getSize() / (4 * s.channels), s.channels };
+    const auto to = temp (".heard.f32"); runMedia ({ toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y", "-progress", "pipe:1", "-f", "f32le", "-ar", String (i.rate()), "-ac", String (s.channels), "-i", s.path, "-af", "aresample=" + String (rate) + ":resampler=soxr:precision=28", "-f", "f32le", to.getFullPathName() }, job); return { to.getFullPathName(), to.getSize() / (4 * s.channels), s.channels };
 }
 
 Converted repair (const Inspection& i, const Treatment& t, const juce::File& to, bool replace, const Job& job)

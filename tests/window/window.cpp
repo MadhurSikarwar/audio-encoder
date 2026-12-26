@@ -1,4 +1,5 @@
 // Uses the application the way a person does: imports, edits, listens, separates, exports, saves and recovers.
+#include "core/System.h"
 #include "app/Shell.h"
 #include "core/Encode.h"
 #include "core/Inspect.h"
@@ -582,7 +583,7 @@ void operator delete (void* p, size_t) noexcept { if (inside::on && p) ++inside:
 int main (int argc, char** argv)
 {
     if (argc > 2 && String (argv[1]) == lookAtPluginSwitch) { juce::ScopedJuceInitialiser_GUI init; const int r = lookAtPlugin (File (String (argv[2]))); std::_Exit (r); }
-    const String only = argc > 1 ? argv[1] : ""; work = File::getSpecialLocation (File::tempDirectory).getChildFile ("yosegi-window-" + String (juce::Time::getHighResolutionTicks())); work.createDirectory(); shots = File::getCurrentWorkingDirectory().getChildFile ("window-output"); shots.createDirectory(); _putenv_s ("YOSEGI_HOME", work.getChildFile ("home").getFullPathName().toRawUTF8()); _putenv_s ("YOSEGI_RECORDINGS", work.getChildFile ("recordings").getFullPathName().toRawUTF8());
+    const String only = argc > 1 ? argv[1] : ""; work = File::getSpecialLocation (File::tempDirectory).getChildFile ("yosegi-window-" + String (juce::Time::getHighResolutionTicks())); work.createDirectory(); shots = File::getCurrentWorkingDirectory().getChildFile ("window-output"); shots.createDirectory(); _putenv_s ("YOSEGI_HOME", work.getChildFile ("home").getFullPathName().toRawUTF8()); _putenv_s ("YOSEGI_RECORDINGS", work.getChildFile ("recordings").getFullPathName().toRawUTF8()); _putenv_s ("YOSEGI_CAGE", ("Yosegi.Tests." + String (juce::Time::getHighResolutionTicks())).toRawUTF8());
     if (! separationPython().existsAsFile()) _putenv_s ("YOSEGI_PYTHON", YOSEGI_FAKE_PYTHON); // without Demucs, everything around it is still tried
     juce::ScopedJuceInitialiser_GUI init; ui::Look look; juce::LookAndFeel::setDefaultLookAndFeel (&look);
     std::thread tester ([&]
@@ -595,5 +596,5 @@ int main (int argc, char** argv)
         catch (const std::exception& e) { ++failed; std::cout << "FAIL " << step << " stopped: " << e.what() << std::endl; if (shell) shot (String ("failure-") + step); }
         closeShell(); juce::MessageManager::callAsync ([] { juce::MessageManager::getInstance()->stopDispatchLoop(); });
     });
-    juce::MessageManager::getInstance()->runDispatchLoop(); tester.join(); juce::LookAndFeel::setDefaultLookAndFeel (nullptr); work.deleteRecursively(); std::cout << passed << " passed, " << failed << " failed" << std::endl; return failed ? 1 : 0;
+    juce::MessageManager::getInstance()->runDispatchLoop(); tester.join(); juce::LookAndFeel::setDefaultLookAndFeel (nullptr); Cage::remove(); work.deleteRecursively(); std::cout << passed << " passed, " << failed << " failed" << std::endl; return failed ? 1 : 0;
 }

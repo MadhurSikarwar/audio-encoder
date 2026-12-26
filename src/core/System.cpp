@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <aclapi.h>
 #include <bcrypt.h>
+#include <userenv.h>
 
 namespace yosegi
 {
@@ -14,20 +15,42 @@ static juce::String quoted (const juce::String& a)
     return o + juce::String::repeatedString ("\\", slashes) + "\"";
 }
 
-Process::Process (const juce::StringArray& args)
+static const wchar_t* cageName() { static const std::wstring name = [] { auto s = juce::SystemStats::getEnvironmentVariable ("YOSEGI_CAGE", "Yosegi.Media").substring (0, 60); return std::wstring (s.toWideCharPointer()); }(); return name.c_str(); }
+static PSID cageId()
+{
+    static const PSID id = [] { PSID r = nullptr; if (CreateAppContainerProfile (cageName(), L"Yosegi media tools", L"Where Yosegi lets FFmpeg read and write recordings", nullptr, 0, &r) == HRESULT_FROM_WIN32 (ERROR_ALREADY_EXISTS)) DeriveAppContainerSidFromAppContainerName (cageName(), &r); return r; }(); return id;
+}
+bool Cage::remove() { return SUCCEEDED (DeleteAppContainerProfile (cageName())); }
+static HANDLE openFor (const juce::File& f, DWORD access, DWORD share, DWORD how) { SECURITY_ATTRIBUTES open { sizeof (SECURITY_ATTRIBUTES), nullptr, TRUE }; return CreateFileW (f.getFullPathName().toWideCharPointer(), access, share, &open, how, FILE_ATTRIBUTE_NORMAL, nullptr); }
+int Cage::read (const juce::File& f) { auto* h = openFor (f, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING); if (h == INVALID_HANDLE_VALUE) return 0; files.push_back (h); return (int) files.size() + 2; }
+int Cage::write (const juce::File& f, bool onlyNew)
+{
+    auto* h = openFor (f, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, onlyNew ? CREATE_NEW : CREATE_ALWAYS); if (h == INVALID_HANDLE_VALUE) return 0; files.push_back (h);
+    // Where the index of an MP4 file belongs at its beginning, FFmpeg opens what it has written once more to read it. Without a number of its own it takes the standard input for that.
+    again = openFor (f, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING); if (again == INVALID_HANDLE_VALUE) { again = nullptr; return 0; } return (int) files.size() + 2;
+}
+void Cage::close() { for (auto* h : files) CloseHandle (h); files.clear(); if (again) CloseHandle (again); again = nullptr; }
+
+Process::Process (const juce::StringArray& args, const Cage* cage)
 {
     // A name without a folder would be looked for in the current folder too, which may be one that somebody was sent.
     if (args.isEmpty() || ! juce::File::isAbsolutePath (args[0]) || ! juce::File (args[0]).existsAsFile()) { why = Failure::notFound; return; } const auto program = juce::File (args[0]); const int fault = testFault;
     // It belongs to a group from its first moment, and so does what it starts. The group is held together, ends together, and ends with Yosegi, even when that is ended itself. Without a group nothing is started, because nobody could promise that it ever ends.
-    group = fault == 1 ? nullptr : CreateJobObjectW (nullptr, nullptr); JOBOBJECT_EXTENDED_LIMIT_INFORMATION l {}; l.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION; /* a crash is an end, and not a window that waits for somebody */ why = Failure::notContained;
-    if (! group) return; if (fault == 2 || ! SetInformationJobObject (group, JobObjectExtendedLimitInformation, &l, sizeof (l))) { CloseHandle (group); group = nullptr; return; }
+    group = fault == 1 ? nullptr : CreateJobObjectW (nullptr, nullptr); JOBOBJECT_EXTENDED_LIMIT_INFORMATION l {}; l.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION; /* a crash is an end, and not a window that waits for somebody */ if (cage) { l.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_PROCESS_MEMORY; l.BasicLimitInformation.ActiveProcessLimit = 1; l.ProcessMemoryLimit = (SIZE_T) Cage::memory; } JOBOBJECT_BASIC_UI_RESTRICTIONS ui { JOB_OBJECT_UILIMIT_ALL }; why = Failure::notContained;
+    if (! group) return; if (fault == 2 || ! SetInformationJobObject (group, JobObjectExtendedLimitInformation, &l, sizeof (l)) || (cage && (fault == 4 || ! cageId() || ! SetInformationJobObject (group, JobObjectBasicUIRestrictions, &ui, sizeof (ui))))) { CloseHandle (group); group = nullptr; return; }
     SECURITY_ATTRIBUTES open { sizeof (SECURITY_ATTRIBUTES), nullptr, TRUE }; HANDLE in = nullptr, out = nullptr; if (! CreatePipe (&in, &out, &open, 0)) { why = Failure::notStarted; return; } SetHandleInformation (in, HANDLE_FLAG_INHERIT, 0); HANDLE none = CreateFileW (L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &open, OPEN_EXISTING, 0, nullptr);
     juce::StringArray q; for (auto& a : args) q.add (quoted (a)); const auto line = q.joinIntoString (" "); std::vector<wchar_t> text (line.toWideCharPointer(), line.toWideCharPointer() + wcslen (line.toWideCharPointer()) + 1);
-    // The program gets these two handles and no others, so it cannot hold on to files or pipes that belong to something else.
-    HANDLE given[] { out, none }, groups[] { group }; SIZE_T size = 0; InitializeProcThreadAttributeList (nullptr, 2, 0, &size); std::vector<char> room (size); auto* list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST> (room.data()); bool ok = none != INVALID_HANDLE_VALUE && list != nullptr && InitializeProcThreadAttributeList (list, 2, 0, &size) != FALSE; const bool made = ok;
-    ok = ok && UpdateProcThreadAttribute (list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, given, sizeof (given), nullptr, nullptr) && UpdateProcThreadAttribute (list, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, groups, sizeof (groups), nullptr, nullptr);
-    STARTUPINFOEXW s {}; s.StartupInfo.cb = sizeof (s); s.StartupInfo.dwFlags = STARTF_USESTDHANDLES; s.StartupInfo.hStdInput = none; s.StartupInfo.hStdOutput = s.StartupInfo.hStdError = out; s.lpAttributeList = list; PROCESS_INFORMATION p {};
-    ok = ok && CreateProcessW (program.getFullPathName().toWideCharPointer(), text.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, nullptr, program.getParentDirectory().getFullPathName().toWideCharPointer(), &s.StartupInfo, &p) != FALSE;
+    // The program gets these handles and no others, so it cannot hold on to files or pipes that belong to something else.
+    std::vector<HANDLE> given { out, none }; if (cage) { given.insert (given.end(), cage->files.begin(), cage->files.end()); if (cage->again) given.push_back (cage->again); } HANDLE groups[] { group }; SIZE_T size = 0; InitializeProcThreadAttributeList (nullptr, 5, 0, &size); std::vector<char> room (size); auto* list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST> (room.data()); bool ok = none != INVALID_HANDLE_VALUE && list != nullptr && InitializeProcThreadAttributeList (list, 5, 0, &size) != FALSE; const bool made = ok;
+    ok = ok && UpdateProcThreadAttribute (list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, given.data(), given.size() * sizeof (HANDLE), nullptr, nullptr) && UpdateProcThreadAttribute (list, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, groups, sizeof (groups), nullptr, nullptr);
+    // In the cage it has no rights of its own, may start nothing, and loads nothing that others put in its way. It learns nothing of the settings and secrets that programs hand on to each other, and has no console, because that would be a second program.
+    SECURITY_CAPABILITIES nobody { cage ? cageId() : nullptr, nullptr, 0, 0 }; DWORD alone = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED; DWORD64 strict = PROCESS_CREATION_MITIGATION_POLICY_EXTENSION_POINT_DISABLE_ALWAYS_ON | PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_REMOTE_ALWAYS_ON | PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_LOW_LABEL_ALWAYS_ON | PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_PREFER_SYSTEM32_ALWAYS_ON;
+    if (cage) ok = ok && UpdateProcThreadAttribute (list, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &nobody, sizeof (nobody), nullptr, nullptr) && UpdateProcThreadAttribute (list, 0, PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &alone, sizeof (alone), nullptr, nullptr) && UpdateProcThreadAttribute (list, 0, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &strict, sizeof (strict), nullptr, nullptr);
+    std::vector<wchar_t> settings; if (cage) { for (auto* n : { "LOCALAPPDATA" /* Windows asks for it, and puts the folder of the cage in its place */, "SystemDrive", "SystemRoot", "windir" }) { const auto x = juce::String (n) + "=" + juce::SystemStats::getEnvironmentVariable (n, {}); const auto* w = x.toWideCharPointer(); settings.insert (settings.end(), w, w + wcslen (w) + 1); } settings.push_back (0); }
+    // Programs written in C find open files after the first three in a block that their own library reads: how many there are, what each is, and the handles.
+    std::vector<BYTE> numbers; if (cage && ! cage->files.empty()) { HANDLE first[] { cage->again ? cage->again : none, out, out }; const int n = (int) cage->files.size() + 3; numbers.resize (4 + (size_t) n * (1 + sizeof (HANDLE))); std::memcpy (numbers.data(), &n, 4); for (int i = 0; i < n; ++i) { const auto h = i < 3 ? first[i] : cage->files[(size_t) i - 3]; const auto kind = GetFileType (h); numbers[4 + (size_t) i] = (BYTE) (0x01 | (kind == FILE_TYPE_PIPE ? 0x08 : kind == FILE_TYPE_CHAR ? 0x40 : 0)); std::memcpy (numbers.data() + 4 + n + (size_t) i * sizeof (HANDLE), &h, sizeof (HANDLE)); } }
+    STARTUPINFOEXW s {}; s.StartupInfo.cb = sizeof (s); s.StartupInfo.dwFlags = STARTF_USESTDHANDLES; s.StartupInfo.hStdInput = cage && cage->again ? cage->again : none; s.StartupInfo.cbReserved2 = (WORD) numbers.size(); s.StartupInfo.lpReserved2 = numbers.empty() ? nullptr : numbers.data(); s.StartupInfo.hStdOutput = s.StartupInfo.hStdError = out; s.lpAttributeList = list; PROCESS_INFORMATION p {};
+    ok = ok && CreateProcessW (program.getFullPathName().toWideCharPointer(), text.data(), nullptr, nullptr, TRUE, (cage ? DETACHED_PROCESS : CREATE_NO_WINDOW) | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, cage ? settings.data() : nullptr, (cage ? juce::File::getSpecialLocation (juce::File::windowsSystemDirectory) /* the cage cannot enter others */ : program.getParentDirectory()).getFullPathName().toWideCharPointer(), &s.StartupInfo, &p) != FALSE;
     if (made) DeleteProcThreadAttributeList (list); CloseHandle (out); if (none != INVALID_HANDLE_VALUE) CloseHandle (none); if (! ok) { CloseHandle (in); why = Failure::notStarted; return; }
     // It stands still until it is certain that it is where it belongs.
     BOOL inside = FALSE; const bool held_ = fault != 3 && IsProcessInJob (p.hProcess, group, &inside) && inside; if (! held_ || ResumeThread (p.hThread) == (DWORD) -1) { TerminateProcess (p.hProcess, 1); WaitForSingleObject (p.hProcess, 5000); CloseHandle (p.hThread); CloseHandle (p.hProcess); CloseHandle (in); if (held_) why = Failure::notStarted; return; }

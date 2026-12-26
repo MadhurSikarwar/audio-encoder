@@ -68,7 +68,7 @@ set_target_properties(yosegi_juce PROPERTIES POSITION_INDEPENDENT_CODE ON)
 file(GLOB CORE_SOURCES CONFIGURE_DEPENDS src/core/*.cpp)
 add_library(yosegi_core STATIC ${CORE_SOURCES})
 target_include_directories(yosegi_core PUBLIC src)
-target_link_libraries(yosegi_core PUBLIC yosegi_juce bcrypt advapi32 PRIVATE yosegi_checks)
+target_link_libraries(yosegi_core PUBLIC yosegi_juce bcrypt advapi32 userenv PRIVATE yosegi_checks)
 target_precompile_headers(yosegi_core PRIVATE src/core/Juce.h)
 
 juce_add_binary_data(yosegi_assets SOURCES

@@ -54,7 +54,7 @@ static String pictureBlock (const juce::File& jpg)
 void coverJpeg (const juce::File& from, const juce::File& jpg, const Job& job)
 {
     juce::MemoryBlock d; from.loadFileAsData (d); if (const auto [w, h] = jpegSize (d); w > 0 && h > 0 && std::max (w, h) <= 1600 && jpg.replaceWithData (d.getData(), d.getSize())) return;
-    try { juce::StringArray a { toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y" }; a.addArray (onlyFile (from, true)); a.addArray ({ "-frames:v", "1", "-vf", "scale='min(1600,iw)':'min(1600,ih)':force_original_aspect_ratio=decrease", "-pix_fmt", "yuvj420p", "-q:v", "2", jpg.getFullPathName() }); runTool (a, job); } catch (const Cancelled&) { throw; } catch (...) { throw std::runtime_error ("The cover image could not be read"); }
+    try { juce::StringArray a { toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y" }; a.addArray (onlyFile (from, true)); a.addArray ({ "-frames:v", "1", "-vf", "scale='min(1600,iw)':'min(1600,ih)':force_original_aspect_ratio=decrease", "-pix_fmt", "yuvj420p", "-q:v", "2", jpg.getFullPathName() }); runMedia (a, job); } catch (const Cancelled&) { throw; } catch (...) { throw std::runtime_error ("The cover image could not be read"); }
 }
 
 void putInPlace (const juce::File& part, const juce::File& to, bool replace)
@@ -73,15 +73,21 @@ static std::function<void (const String&)> progressOf (const Job& job, double lo
 static Encoded pack (const juce::StringArray& sound, const juce::StringArray& codec, const ExportSettings& s, double secs, const juce::File& out, Temps& temp, const Job& job, double from, bool replace)
 {
     Encoded r; const bool video = s.format == "mp4", opus = s.format == "opus", art = s.cover.isNotEmpty() && s.format != "wav" && ! video; juce::StringArray a { toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y", "-progress", "pipe:1", "-stats_period", "0.2" }; const auto jpg = temp (".jpg"), meta = temp (".txt");
-    if (video) { a.addArray ({ "-loop", "1", "-framerate", "10" }); a.addArray (onlyFile (s.cover, true)); } else if (art) { coverJpeg (s.cover, jpg, job); r.art = opus ? jpg.getSize() * 4 / 3 : jpg.getSize(); }
+    if (video)
+    {
+        // The picture is read once and gets the size of the video, instead of being read again in its own size for every moment that it is shown. With a large one that took many gigabytes.
+        const auto still = temp (".rgb"); const auto w = s.videoSize.upToFirstOccurrenceOf ("x", false, false), h = s.videoSize.fromFirstOccurrenceOf ("x", false, false); juce::StringArray p { toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y" }; p.addArray (onlyFile (s.cover, true)); p.addArray ({ "-frames:v", "1", "-vf", "scale=" + w + ":" + h + ":force_original_aspect_ratio=decrease,pad=" + w + ":" + h + ":(ow-iw)/2:(oh-ih)/2,format=rgb24" /* plain colours need no note about how they are meant, which this kind of file could not hold */, "-f", "rawvideo", still.getFullPathName() });
+        try { runMedia (p, job); } catch (const ToolFailure& e) { if (e.kind != ToolFailure::failed) throw; } if (still.getSize() == 0) throw std::runtime_error ("The cover image could not be read"); a.addArray ({ "-f", "rawvideo", "-video_size", s.videoSize, "-pixel_format", "rgb24", "-framerate", "10", "-stream_loop", "-1", "-i", still.getFullPathName() });
+    }
+    else if (art) { coverJpeg (s.cover, jpg, job); r.art = opus ? jpg.getSize() * 4 / 3 : jpg.getSize(); }
     String tags = ";FFMETADATA1\n"; for (auto& [k, v] : s.tags) if (v.isNotEmpty() && k.isNotEmpty()) tags << metaEscape (k) << "=" << metaEscape (v) << "\n"; if (art && opus) tags << "METADATA_BLOCK_PICTURE=" << metaEscape (pictureBlock (jpg)) << "\n"; meta.replaceWithText (tags, false, false, "\n");
     a.addArray (sound); a.addArray ({ "-f", "ffmetadata", "-i", meta.getFullPathName() }); const int audio = video ? 1 : 0, metaIn = audio + 1;
     if (art && ! opus) a.addArray ({ "-i", jpg.getFullPathName(), "-map", "0:a:0", "-map", String (metaIn + 1) + ":v", "-c:v", "copy", "-disposition:v", "attached_pic", "-metadata:s:v", "title=Cover", "-metadata:s:v", "comment=Cover (front)" });
-    else if (video) { const auto w = s.videoSize.upToFirstOccurrenceOf ("x", false, false), h = s.videoSize.fromFirstOccurrenceOf ("x", false, false); a.addArray ({ "-map", "0:v", "-map", "1:a", "-vf", "scale=" + w + ":" + h + ":force_original_aspect_ratio=decrease,pad=" + w + ":" + h + ":(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage", "-crf", "18", "-t", String (secs, 6) }); }
+    else if (video) a.addArray ({ "-map", "0:v", "-map", "1:a", "-vf", "setsar=1,format=yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage", "-crf", "18", "-t", String (secs, 6) });
     else a.addArray ({ "-map", "0:a:0" });
     a.addArray ({ "-map_metadata", String (metaIn) }); if (opus) a.addArray ({ "-map_metadata:s:a", String (metaIn) + ":g" }); a.addArray (codec); if (s.format == "wav") a.addArray ({ "-rf64", "auto" }); else if (s.format == "mp3") a.addArray ({ "-id3v2_version", "3" }); else if (video || s.format == "aac") a.addArray ({ "-movflags", "+faststart" });
     const auto part = temp.add (out.getSiblingFile (out.getFileNameWithoutExtension() + "." + temp.id.substring (0, 6) + ".part" + out.getFileExtension())); a.add (part.getFullPathName());
-    runTool (a, job, progressOf (job, from, 0.98, secs, "Encoding")); job.update (0.98, "Checking"); r.info = probe (part, job).info; r.bytes = part.getSize(); job.check(); putInPlace (part, out, replace);
+    runMedia (a, job, progressOf (job, from, 0.98, secs, "Encoding")); job.update (0.98, "Checking"); r.info = probe (part, job).info; r.bytes = part.getSize(); job.check(); putInPlace (part, out, replace);
     r.file = out; if (opus && r.info.duration > 0) r.info.bitRate -= (int) ((double) r.art * 8 / r.info.duration); /* only the whole file is known, and the picture is not sound */ return r;
 }
 
@@ -104,7 +110,7 @@ Encoded encode (const Source& src, int rate, const ExportSettings& asked, const 
     {
         // Sample by sample, a value that is no number is read as silence. The resampler would spread it over everything near it.
         auto from = src.path; if (! allFinite (*input, total, job)) { const auto clean = temp (".clean.f32"); PcmWriter w (clean); std::vector<float> L (1 << 14), R (1 << 14), x (2 << 14); for (int64 at = 0; at < total; at += 1 << 14) { job.check(); const int n = (int) std::min<int64> (1 << 14, total - at); input->read (at, n, L.data(), R.data()); if (src.channels == 1) w.write (L.data(), n); else { for (int i = 0; i < n; ++i) { x[(size_t) i * 2] = L[(size_t) i]; x[(size_t) i * 2 + 1] = R[(size_t) i]; } w.write (x.data(), n * 2); } } w.finish(); from = clean.getFullPathName(); }
-        const int had = from == src.path ? src.channels : std::min (2, src.channels); const auto f = temp (".rate.f32"); runTool ({ ffmpeg, "-v", "error", "-nostdin", "-y", "-progress", "pipe:1", "-f", "f32le", "-ar", String (rate), "-ac", String (had), "-i", from, "-af", "aresample=" + String (s.sampleRate) + ":resampler=soxr:precision=33", "-f", "f32le", f.getFullPathName() }, job, progressOf (job, 0, 0.25, secs, "Converting sample rate"));
+        const int had = from == src.path ? src.channels : std::min (2, src.channels); const auto f = temp (".rate.f32"); runMedia ({ ffmpeg, "-v", "error", "-nostdin", "-y", "-progress", "pipe:1", "-f", "f32le", "-ar", String (rate), "-ac", String (had), "-i", from, "-af", "aresample=" + String (s.sampleRate) + ":resampler=soxr:precision=33", "-f", "f32le", f.getFullPathName() }, job, progressOf (job, 0, 0.25, secs, "Converting sample rate"));
         total = f.getSize() / (4 * had); input = PcmFile::open ({ f.getFullPathName(), total, had }); if (! input) throw std::runtime_error ("Sample rate conversion failed");
     }
     // Quantising here, once, from floating point is what keeps the dither meaningful.
@@ -153,7 +159,7 @@ static LoudnessReport measureSurround (const juce::File& f, const MediaInfo& inf
 {
     juce::StringArray a { toolPath ("ffmpeg"), "-hide_banner", "-nostdin", "-nostats", "-progress", "pipe:1", "-stats_period", "0.2" }; a.addArray (onlyFile (f)); const String fine (info.sampleRate * (info.sampleRate > 96000 ? 4 : 8));
     a.addArray ({ "-filter_complex", "[0:a:0]asplit=2[a][b];[a]ebur128=peak=true:framelog=quiet[x];[b]aresample=" + fine + ":resampler=soxr:precision=28:cutoff=0.99:osf=fltp,astats=measure_perchannel=none:measure_overall=Peak_level[y]", "-map", "[x]", "-f", "null", "-", "-map", "[y]", "-f", "null", "-" });
-    const auto all = runTool (a, job, progressOf (job, 0, 1, std::max (0.01, info.duration), "")), text = all.fromLastOccurrenceOf ("Summary:", false, false); if (! text.contains ("I:") || ! all.contains ("Peak level dB:")) throw std::runtime_error (("Could not measure " + f.getFileName()).toStdString());
+    const auto all = runMedia (a, job, progressOf (job, 0, 1, std::max (0.01, info.duration), "")), text = all.fromLastOccurrenceOf ("Summary:", false, false); if (! text.contains ("I:") || ! all.contains ("Peak level dB:")) throw std::runtime_error (("Could not measure " + f.getFileName()).toStdString());
     auto value = [] (const String& t, const char* name) { const auto v = t.fromLastOccurrenceOf (name, false, false).trimStart(); return v.startsWith ("-inf") ? -INFINITY : v.getDoubleValue(); }; LoudnessReport r; r.integrated = value (text.upToFirstOccurrenceOf ("Threshold:", false, false), "I:"); if (r.integrated <= -70) r.integrated = -INFINITY; r.range = value (text, "LRA:"); r.samplePeakDb = value (text, "Peak:"); r.truePeakDb = std::max (r.samplePeakDb, value (all, "Peak level dB:")); return r;
 }
 

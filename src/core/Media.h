@@ -43,11 +43,11 @@ Written writeSafely (const juce::File& target, const String& text, const juce::F
 /** Finds ffmpeg or ffprobe next to the app, then on PATH. */
 String toolPath (const String& name);
 /** What the FFmpeg on this computer can do. It works when it has all that Yosegi needs. */
-struct FFmpegSupport { bool works = false; String version; bool old = false; /* the setup would install a newer one */ }; FFmpegSupport ffmpegSupport();
+struct FFmpegSupport { bool works = false; String version; bool old = false; /* the setup would install a newer one */ bool caged = false; /* it cannot reach other files or the network */ }; FFmpegSupport ffmpegSupport();
 /** Compares versions like 8.1.1. False if one of them is no such number, as with builds of a certain day. */
 bool olderThan (const String& version, const String& other);
 /** Why a program did not do its work. Somebody who stopped it gets Cancelled instead. */
-struct ToolFailure : std::runtime_error { enum Kind { notStarted, notContained, failed, silent, tooLong, tooMuch } kind; ToolFailure (Kind k, const String& m) : std::runtime_error (m.toStdString()), kind (k) {} };
+struct ToolFailure : std::runtime_error { enum Kind { notStarted, notContained, failed, silent, tooLong, tooMuch, noFile } kind; ToolFailure (Kind k, const String& m) : std::runtime_error (m.toStdString()), kind (k) {} };
 /** Seconds without any progress after which a program is given up. Ten minutes, or YOSEGI_TOOL_PATIENCE. A program that gets on may take as long as it likes. */
 int toolPatience();
 /** Seconds after which a program is stopped whatever it says. A day, or YOSEGI_TOOL_DEADLINE. Time in which it was paused does not count. */
@@ -60,6 +60,10 @@ inline size_t mostToolOutput = 256 << 20;
 juce::StringArray onlyFile (const juce::File&, bool picture = false);
 /** Runs a program without a window and returns its output, or the end of it if every line went to `onLine`. Throws with the program's own message on failure. */
 String runTool (const juce::StringArray& args, const Job&, const std::function<void (const String& line)>& onLine = {}, const ToolLimits& = {});
+/** The same for FFmpeg and ffprobe when they read or write files: they work in a cage. What follows -i with its full path is read, and a full path at the end is written. */
+String runMedia (const juce::StringArray& args, const Job&, const std::function<void (const String& line)>& onLine = {}, const ToolLimits& = {});
+/** Whether the FFmpeg on this computer can work in the cage. Yosegi tries it once with a sound of its own. A build that cannot still works, held together and watched as before, but with the rights of whoever uses Yosegi: one with parts in other files, or one that a small program of the same name starts. */
+bool mediaCaged();
 
 bool isMediaFile (const juce::File&);
 /** What a file holds. Tags leave out what only describes the old file, such as the program that made it. `cover` is the number of the stream with the front cover, or -1. */
