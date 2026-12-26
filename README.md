@@ -20,20 +20,20 @@ It handles songs, vocals, drums, podcasts and instrument covers alike, and every
 - **Automate** any setting, by drawing a curve or by moving a control while the song plays.
 - **Inspect** a file before you use it (**File, Inspect a file**, or from the converter and the media list). It shows loudness, peaks and format, finds cut off peaks, clicks, silence, a wave that is off centre and channels that are silent or cancel each other, and plays each place. Repairs can be compared with the original and are saved as a new file.
 - **Master** with loudness, true-peak, spectrum and stereo metering, next to a reference song played at the same loudness.
-- **Export** WAV, FLAC, MP3, AAC, Opus or MIDI, or a video with a still picture, at a loudness you choose, with tags and artwork.
+- **Export** WAV, FLAC, MP3, AAC, Opus or MIDI, or a video with a still picture, at a loudness you choose, with tags and artwork. The peaks of the finished file are measured. With a strict ceiling, a file that goes above it is not written at all.
 - **Convert** files and whole folders without opening a project (**File, Convert files**). Each file can be paused, cancelled and tried again, and shows its measured loudness, true peak, bitrate and length. Tags and artwork come along unless you change or remove them, sound that is already in the right format is copied instead of compressed again, and a size limit works out the bitrate. Surround sound stays surround, except in MP3 files or when you set a loudness. AAC and Opus know fewer arrangements, so a 2.1 file becomes 5.1 with silent extra channels. More than eight channels, as in 7.1.4, fit only into WAV files. M4A files hold only common tags, and WAV files only a few and no artwork.
 
 Projects are saved as `.yosegi` files. Your recordings are never changed, a recovery copy is written every few seconds while you work, and the version before your last save is kept beside the project as `.yosegi.bak`. A project from somebody else runs no plugin that was not found on your computer, and looks at no network folder unless you allow it.
 
 ## Install
 
-`scripts\package.ps1` builds `YosegiSetup.exe`, a single file that installs Yosegi for the current user on Windows 10 or 11. It needs no administrator rights, and Yosegi can be removed again in the Windows settings. The file is not signed, so Windows asks before it runs one from the internet.
+`scripts\package.ps1` builds `YosegiSetup.exe`, a single file that installs Yosegi for the current user on Windows 10 or 11. It needs no administrator rights, and Yosegi can be removed again in the Windows settings. The file is not signed, so Windows asks before it runs one from the internet. `docs/RELEASE.md` says what a release takes, and how signing works once there is a certificate.
 
-Yosegi uses FFmpeg to read and write audio files, and Demucs for separation. **File, Set up extras** installs both. The Python packages for separation are checked against the checksums in `helper/requirements*.txt` first. `YOSEGI_HOME` moves the folder for the cache and for Demucs, and `YOSEGI_PYTHON` names a Python of your own to run it in.
+Yosegi uses FFmpeg to read and write audio files, and Demucs for separation. **File, Set up extras** installs both, and says when a newer version than yours can be installed. FFmpeg, the Python packages and the models are used only if they are the files that Yosegi was tested with, to the last bit. An FFmpeg that is there already is used as it is if it can do the same. `YOSEGI_HOME` moves the folder for the cache and for Demucs, and `YOSEGI_PYTHON` names a Python of your own to run it in.
 
 ## Build and run
 
-You need Windows 10 or 11, [FFmpeg](https://ffmpeg.org) on PATH, and the Visual Studio 2022 C++ build tools. JUCE is downloaded during the first build.
+You need Windows 10 or 11, [FFmpeg](https://ffmpeg.org), which the first command below installs if it is missing, and the Visual Studio 2022 C++ build tools. JUCE is downloaded during the first build.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\setup.ps1

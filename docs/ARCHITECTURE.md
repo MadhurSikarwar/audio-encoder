@@ -62,7 +62,7 @@ A project may come from anywhere, so nothing in it is taken on trust (`ModelJson
 
 - **Ids** are plain names and there once. Others are exchanged, and whatever refers to them follows. The recovery copy lies in its folder whatever the id says (`recoveryFile`).
 - **Numbers** are held to what can be worked with, lists to a length that fits in memory, and values of the wrong kind count as missing. Positions stay below `maxFrames`, so sums of them never overflow. Links that feed a track back to itself are dropped.
-- **Plugins** are programs. A project says which one it wants, and `Plugins::find` looks for it among those that a scan of this computer found. The path in the project is not used. One that is not found is left out, with its place in the chain and its settings kept, and starts as soon as it is found. One that ended Yosegi while starting stays off until somebody looks for plugins again.
+- **Plugins** are programs. A project says which one it wants, and `Plugins::find` looks for it among those that a scan of this computer found. The path in the project is not used. One that is not found is left out, with its place in the chain and its settings kept, and starts as soon as it is found. A second, hidden Yosegi looks for plugins and starts each of them first, with the settings it is to get, and only what survives that is started here. While it plays, a fault switches it off. `docs/PLUGINS.md` has the details, and the plan for a process for each plugin.
 - **Sounds** are read only from the cache of this installation (`ownCache`), and only within their real size (`pcmBytes`).
 - **Places on the network** are used when the project lies there itself, or after somebody chose a file there or allowed it (`mayOpen`). Asking another computer for a file already tells it who is asking.
 
@@ -71,7 +71,19 @@ A project may come from anywhere, so nothing in it is taken on trust (`ModelJson
 
 FFmpeg, Python and the setup run through `Process` in `System.cpp`, which reads their output as it comes, so progress and a cancel show at once. They start by their full path, in their own folder and without a shell, and inherit nothing but their pipe. Each forms a group with whatever it starts (a Windows job object). Pausing suspends all of it, stopping ends all of it, and it ends with Yosegi. A program that gets no further for ten minutes is given up (`YOSEGI_TOOL_PATIENCE` in seconds). FFmpeg reads one file and nothing else (`onlyFile`), so a list of other files that calls itself a recording is refused. Every step of a job takes a `Job`, and `Job::check` is where a paused job waits and a cancelled one ends.
 
-**Separation** (`Separate.cpp`, `helper/separate.py`) runs once at a time on the whole computer. The script reads and writes in pieces and keeps what lies between on the disk. When the graphics card runs full, the processor goes on from the same place. Its models are pickles, which can run programs when they are opened, so their SHA-256 is compared first. The stems get the name of their folder in one step, together with a list of what they were made from.
+**Separation** (`Separate.cpp`, `helper/separate.py`) runs once at a time on the whole computer. The script reads and writes in pieces and keeps what lies between on the disk. When the graphics card runs full, the processor goes on from the same place. Its models are safetensors files, which hold only numbers. The script downloads them from a fixed revision and compares their SHA-256 before it opens them. Nothing is unpickled. The stems get the name of their folder in one step, together with a list of what they were made from.
+
+## The cache
+
+`Cache.cpp` keeps what can be made again: decoded recordings, edited clips and stems. Each sound has a list beside it, `name.json`, with its SHA-256, its shape and a fingerprint of the recipe it was made from. The recipe starts with the SHA-256 of the recording and names every setting and the version of the method. A sound is used only if all of that is right, and is made again otherwise. One program at a time makes a sound, and what is open cannot be deleted. The 20 GB are a goal: what the open project, its history and the clipboard use stays, and so does what was used in the last twelve hours. Decoded recordings do not count, because their originals may lie on a disk that is not connected. A checksum is not read again while size and time of a file stay the same during one run.
+
+## Saving
+
+`writeSafely` writes beside the target, reads that back, and puts it in place in one step that Windows calls a POSIX rename, so there is a whole file at every moment. While it does, a lock file keeps other Yosegis out, and the target is compared with what it was when it was opened. If somebody has changed it, saving asks, and "Save anyway" keeps the other version under a name of its own.
+
+## Peaks
+
+The meters that run along follow ITU-R BS.1770 with four points per sample. Finished sound, and the limiter that exports use, are measured with `FinePeak` as well, which looks at eight points through a longer filter, and the higher of the two counts. A finished file may lie 0.05 dB above its ceiling. `underCeiling` makes it again until that is so, and in strict mode writes nothing if it does not succeed.
 
 ## Finding mistakes
 
@@ -83,7 +95,9 @@ FFmpeg, Python and the setup run through `Process` in `System.cpp`, which reads 
 | `YOSEGI_ANALYSE` | The compiler's own analysis of Yosegi's files |
 | `YOSEGI_STRICT` | Warnings are errors |
 
-`yosegi_tests stress` handles an hour of sound from import to export and prints time, memory and disk. `docs/HARDENING.md` tells what was found and what remains.
+Races are looked for on Linux, because ThreadSanitizer does not exist for Windows: `tests/race/build.sh` builds the engine and the player and lets them play while they are changed. The workflow in `.github/workflows/ci.yml` runs all of this with every push, installs and removes Yosegi, fills a small disk, and compares every package and FFmpeg with what is known about them (`scripts/lock.py --check`).
+
+`yosegi_tests stress` handles an hour of sound from import to export and prints time, memory and disk. `yosegi_tests bench` is for comparing two versions, in sound and in time. `docs/HARDENING.md` and `docs/HARDENING-2.md` tell what was found and what remains.
 
 ## Recording
 

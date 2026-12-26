@@ -2,6 +2,8 @@
 
 A review of version `53e1a83` listed eighteen findings. Each was checked against the source first, and where it could be, reproduced with a build of that version. This is what was true, what was changed, and how it is tested. It is not a claim that Yosegi is free of mistakes.
 
+A second pass followed. [HARDENING-2.md](HARDENING-2.md) says what it found, also in what is written here. Of "What remains" below, it settled PyTorch, FFmpeg, ThreadSanitizer, the meters, the quick checksums of the cache and the strict ceiling, and plugins in part.
+
 **Reproduced** means that the old version was built and did it. **Read** means that the source shows it. Tests are named by their beginning: `untrusted`, `files`, `stems`, `peaks`, `realtime` and `stress` belong to `yosegi_tests`, and names in quotes to `yosegi_window_tests`.
 
 ## Security and memory
