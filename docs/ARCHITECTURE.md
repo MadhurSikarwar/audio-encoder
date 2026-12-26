@@ -105,6 +105,8 @@ A take starts at the timeline frame that was leaving the engine, minus the sound
 
 ## Threads
 
+Threads never share a `juce::File`, not even a const one: asking Windows about it rebuilds the text inside. Each job captures copies.
+
 | Thread | Work |
 |---|---|
 | Message | Interface, and all changes to the project |

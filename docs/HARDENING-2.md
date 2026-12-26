@@ -11,7 +11,7 @@ It is not a claim that Yosegi is free of mistakes. Words mean the same as there:
 | 1 | CI: the jobs "helper" and "undefined" fail | Yes, two causes in the code and five more in the tests | `5ad6382`, `d09fed9`, `44c7740`, `bdf5bb7`, `b962043`, `d5ff33f` |
 | 2 | Saving at the same time loses data | Yes, reproduced with several programs. One moment without any project file came on top | `ff577ce` |
 | 3 | Programs run without being contained | Yes, read, and reproduced by making the job object fail | `d36c583` |
-| 4 | Data races between sound and window | Partly. Two were real, one of them wrote outside of memory | `896a10e` |
+| 4 | Data races | Partly. Three were real, one of them wrote outside of memory | `896a10e`, and the commit "Give every thread its own files" |
 | 5 | PyTorch 2.6.0 and its known problems | Yes, 66. Found on top: 229 in FFmpeg 8.1.1 | `8246eb1`, `7d51bf2` |
 | 6 | The cache trusts names and sizes | Yes, reproduced for all three kinds | `9ae4ac2` |
 | 7 | The ceiling is a goal, not a limit | Yes. Found on top: our meter missed up to 0.7 dB of a sharp stroke | `ec67dae`, `bffd357` |
@@ -45,6 +45,7 @@ It is not a claim that Yosegi is free of mistakes. Words mean the same as there:
 
 - **Real, and it wrote outside of memory:** the start and end of the loop were two variables. Moving the loop while it played could give a block an end before its start. With the old player, AddressSanitizer reports a write past the end of the buffer within seconds. They are one value now that is taken over as a whole.
 - **Real, without harm:** the stereo meter read samples while they were written (2 reports from ThreadSanitizer, 0 now).
+- **Found last, by a red run on GitHub:** AddressSanitizer reported a use of freed memory in a run that differed from a green one only in this page. In JUCE, asking Windows about a `const File` rebuilds the text inside it, so two threads may not even read the same one. A loop that does only that crashes within a second. A copy of JUCE that reports every string which threads use in turns while one of them changes it then ran all tests. It found five places in the tests, which are mended. In Yosegi all such strings lie behind a lock, except for one that no test reached and that was found by reading: saving a repaired file in the inspector while another repair was being worked out. That is mended too. Which of the five places it was on GitHub cannot be said, because 600 tries here did not repeat it.
 - **Rejected:** the other shared values are atomics, or belong to a plan that is swapped as a whole. The callback takes two locks, for a reference song and for notes from a keyboard, each for a few instructions. It takes no memory, which a test counts, and starts no program and touches no window.
 - ThreadSanitizer runs on Linux, with the engine and the player as they are and a stand-in for the sound card. The rest of the program is not covered by it.
 
@@ -110,13 +111,14 @@ clang-tidy looked at all 51 source files. None of its remarks, fewer than a hund
 
 ## What ran
 
-[The last run on GitHub](https://github.com/MadhurSikarwar/yosegi/actions/runs/51908765724) before this page was written, of commit `7f5bdff`, passed in all seven jobs. They use FFmpeg 9.1, and the tests on the development computer used 8.1.1, so both are covered.
+[A run on GitHub](https://github.com/MadhurSikarwar/yosegi/actions/runs/51908765724), of commit `7f5bdff`, passed in all seven jobs. The next one, with only this page added, failed under AddressSanitizer, which led to the last find under 4. `main` was moved only after a run of its very commit had passed: [all runs](https://github.com/MadhurSikarwar/yosegi/actions). They use FFmpeg 9.1, and the tests on the development computer used 8.1.1, so both are covered.
 
 | Check | Where | Result |
 |---|---|---|
 | Engine tests | Here and on GitHub | 158 of 158. There were 134 before |
 | Window tests | Here and on GitHub | All 45 groups, 474 checks with those of the import counted in each of four parts. One failed in the full run, because it did not know that an update can be offered. It was mended and its group ran again |
-| Engine tests under AddressSanitizer | GitHub | 158 of 158, nothing found |
+| Engine tests under AddressSanitizer | GitHub, and here | 158 of 158. It found the shared files, see 4 |
+| All tests with a JUCE that watches shared strings | Here | Six reports from the engine tests and 42 from the window, all of strings behind a lock or of test threads that wait for each other |
 | Window tests under AddressSanitizer | Here | Nothing found in 44 groups. 11 of 454 checks failed on limits of time that such a slow build cannot keep. The two groups with checks that did not look like that passed when they ran alone. The group with plugins that crash on purpose was left out |
 | Engine tests under UBSan, with clang | GitHub | 158 of 158 |
 | Engine and player under ThreadSanitizer, AddressSanitizer and UBSan | GitHub, and here | No reports. The player before has two, and a write outside of memory |
@@ -192,7 +194,7 @@ Memory is what the step added, or what the program had committed at most. In the
 - **Nothing is signed.**
 - **FFmpeg reads files from anywhere with the rights of the user.** It gets one file, a list of formats and no network, but no sandbox. A list of decoders was tried and does not work: ffprobe refuses films whose picture it may not decode.
 - **An older FFmpeg or PyTorch stays in use** until somebody presses Update.
-- **ThreadSanitizer covers the engine and the player**, not the window, the jobs or the plugins.
+- **ThreadSanitizer covers the engine and the player**, not the window, the jobs or the plugins. Those were only searched for shared strings, once, and by hand.
 - **Bad places on a disk** are found when a sound is read for the first time in a run of Yosegi. If its size and time stay the same, it is not read again until the next.
 - **Two people who build Yosegi get programs that differ** in a few places. The same programs give the same installer.
 - **The benchmark for plugins** has to be repeated on a slow computer before that work goes on.

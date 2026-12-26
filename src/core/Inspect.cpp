@@ -124,8 +124,9 @@ Source playable (const Inspection& i, int rate, const Job& job)
 
 Converted repair (const Inspection& i, const Treatment& t, const juce::File& to, bool replace, const Job& job)
 {
-    if (i.file.existsAsFile() && contentHash (i.file, job) != i.hash) throw std::runtime_error ((i.file.getFileName() + " has changed since it was inspected. Open it here again to look at it as it is now.").toStdString());
+    // The window and another repair may use the same inspection. Asking Windows about a file changes the text inside it, so that is done with a copy.
+    const juce::File file (i.file); if (file.existsAsFile() && contentHash (file, job) != i.hash) throw std::runtime_error ((file.getFileName() + " has changed since it was inspected. Open it here again to look at it as it is now.").toStdString());
     // The sound comes from the inspection itself, so what was judged is what is repaired. The file only adds its tags and artwork.
-    ConvertSettings c; c.sound.format = to.hasFileExtension ("wav") ? "wav" : "flac"; c.sound.sampleRate = c.sound.channels = 0; c.sound.bitDepth = 24; c.copy = false; c.treat = [t, sound = i.sound, was = i.rate(), held = i.files] (const Source&, int rate, Temps& temp, const Job& j) { if (rate != was) throw std::runtime_error ("The file has changed since it was inspected"); return treat (sound, rate, t, true, temp, j); }; return convert (i.file, c, to, replace, job);
+    ConvertSettings c; c.sound.format = to.hasFileExtension ("wav") ? "wav" : "flac"; c.sound.sampleRate = c.sound.channels = 0; c.sound.bitDepth = 24; c.copy = false; c.treat = [t, sound = i.sound, was = i.rate(), held = i.files] (const Source&, int rate, Temps& temp, const Job& j) { if (rate != was) throw std::runtime_error ("The file has changed since it was inspected"); return treat (sound, rate, t, true, temp, j); }; return convert (file, c, to, replace, job);
 }
 } // namespace yosegi

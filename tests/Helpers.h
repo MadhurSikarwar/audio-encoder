@@ -8,7 +8,8 @@ namespace yosegi::test
 constexpr int SR = 48000;
 using Fn = std::function<float (int64 i, int channel)>;
 
-/** A folder for this run, which goes when the program ends. */
+/** Threads must not share a juce::File, not even a const one. Asking Windows about it rebuilds the text inside, and whoever reads that at the same moment reads memory that is gone. So each thread gets copies: [f = File (f)].
+    A folder for this run, which goes when the program ends. */
 inline juce::File tempDir()
 {
     static const struct Dir { juce::File f = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("yosegi-tests-" + String (juce::Time::getHighResolutionTicks())); Dir() { f.createDirectory(); } ~Dir() { f.deleteRecursively(); } } d; return d.f;
