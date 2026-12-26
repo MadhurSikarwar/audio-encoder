@@ -70,7 +70,7 @@ String remove (const Options& o)
 {
     const auto exe = o.to.getChildFile ("Yosegi.exe"); if (exe.existsAsFile()) { { juce::FileOutputStream probe (exe); if (! probe.openedOk()) return "Yosegi is still open. Close it and try again."; } if (! exe.deleteFile()) return "Yosegi could not be removed from " + o.to.getFullPathName(); }
     for (auto& n : installed (o.to)) if (const auto f = within (o.to, n); f != File()) f.deleteFile(); for (auto* n : { ".new", ".before", ".before.part" }) o.to.getChildFile (n).deleteRecursively(); removeEmpty (o.to); if (o.shortcuts) for (auto& l : links()) l.deleteFile();
-    if (o.registry) { using R = juce::WindowsRegistry; R::deleteKey (uninstallKey.dropLastCharacters (1)); for (auto* k : { "Yosegi.Project\\shell\\open\\command", "Yosegi.Project\\shell\\open", "Yosegi.Project\\shell", "Yosegi.Project\\DefaultIcon", "Yosegi.Project", ".yosegi" }) R::deleteKey (classes + k); } return {};
+    if (o.registry) { using R = juce::WindowsRegistry; R::deleteKey (uninstallKey.dropLastCharacters (1)); for (auto* k : { "Yosegi.Project\\shell\\open\\command", "Yosegi.Project\\shell\\open", "Yosegi.Project\\shell", "Yosegi.Project\\DefaultIcon", "Yosegi.Project", ".yosegi" }) R::deleteKey (classes + k); yosegi::Cage::remove(); /* where FFmpeg has worked: a name in the registry and an empty folder */ } return {};
 }
 
 class Page : public juce::Component

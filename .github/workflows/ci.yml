@@ -82,6 +82,27 @@ jobs:
             *.log
             window-output/
 
+  upgrade:
+    # From a real earlier version to this one, on a computer that is thrown away.
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 75886518f3de1a59e3124c0e671794099539f537 # what people may have now
+          path: before
+          persist-credentials: false
+      - *ffmpeg
+      - name: Build both
+        run: |
+          scripts\ci-run.ps1 -Log build.log scripts\ci-build.cmd Yosegi YosegiSetup; if ($LASTEXITCODE) { exit 1 }
+          Set-Location before; ..\scripts\ci-run.ps1 -Log ..\before.log scripts\ci-build.cmd Yosegi YosegiSetup; exit $LASTEXITCODE
+      - name: Install, use, upgrade, break off, check and remove
+        run: scripts\ci-run.ps1 -Log upgrade.log pwsh -NoProfile -File tests\upgrade.ps1 "$PWD\before" "$PWD\before\build" "$PWD\build"
+
   sanitizers:
     runs-on: windows-2022
     timeout-minutes: 120
