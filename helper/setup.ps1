@@ -1,7 +1,7 @@
 # Installs what Yosegi uses besides itself. The app runs this when you ask it to; you can also run it by hand.
 # Safe to run again: it only adds what is missing. -Plan only says what it would do.
 # Usage: powershell -ExecutionPolicy Bypass -File setup.ps1 [-Part all|ffmpeg|separation] [-Cpu] [-Plan] [-Update]
-#   -Cpu does without the graphics card, and -Update renews a separation that works.
+#   -Cpu does without the graphics card, and -Update puts the versions that Yosegi is tested with in the place of older ones that work.
 param([ValidateSet('all', 'ffmpeg', 'separation')][string]$Part = 'all', [switch]$Cpu, [switch]$Plan, [switch]$Update)
 $ErrorActionPreference = 'Continue'
 
@@ -20,11 +20,11 @@ function Install-Package([string]$what, [string]$id) {
 $data = if ($env:YOSEGI_HOME) { $env:YOSEGI_HOME } else { Join-Path $env:USERPROFILE '.yosegi' }
 
 # FFmpeg is taken as it is if there is one that can do all that Yosegi asks of it. Otherwise the version that Yosegi is tested with is downloaded, and used only if it is that file to the last bit.
-$version = '8.1.1'; $sha = '49b28c5f16addd40239a66949973458769b7056fb7752c30ac0d53389d09a552'
+$version = '9.1'; $sha = 'f9a83be8f97b8989a223a15e4af234accd0842bacf7c126af5a3aae759785e48'
 function Test-FFmpeg([string]$exe) { if (-not (Test-Path $exe) -or -not (Test-Path (Join-Path (Split-Path $exe) 'ffprobe.exe'))) { return $false }; $said = (& $exe -hide_banner -version 2>$null) -join ' '; [bool]($LASTEXITCODE -eq 0 -and -not ('soxr', 'mp3lame', 'opus' | Where-Object { $said -notmatch "--enable-lib$_" })) }
 function Install-FFmpeg {
     $to = Join-Path $data 'ffmpeg'; $new = "$to.new"; $zip = Join-Path $data "ffmpeg-$version.zip"; $url = "https://github.com/GyanD/codexffmpeg/releases/download/$version/ffmpeg-$version-full_build.zip"
-    "Downloading FFmpeg $version, 240 MB..."; if ($Plan) { "  would download: $url"; return }
+    "Downloading FFmpeg $version, 250 MB..."; if ($Plan) { "  would download: $url"; return }
     $drive = Get-PSDrive -Name (Split-Path $data -Qualifier).TrimEnd(':') -ErrorAction SilentlyContinue; if ($drive -and $drive.Free -lt 1GB) { "There is not enough room on drive $($drive.Name). FFmpeg needs about 1 GB while it is installed."; exit 1 }
     New-Item -ItemType Directory -Force $data | Out-Null; $right = { (Test-Path $zip) -and (Get-FileHash $zip -Algorithm SHA256).Hash -eq $sha }
     if (-not (& $right)) {
@@ -39,7 +39,7 @@ function Install-FFmpeg {
 }
 if ($Part -ne 'separation') {
     $found = @((Join-Path $data 'ffmpeg\ffmpeg.exe')) + @(Get-Command ffmpeg.exe -CommandType Application -All -ErrorAction SilentlyContinue | ForEach-Object Source) + @(Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\ffmpeg.exe')
-    if ($found | Where-Object { Test-FFmpeg $_ } | Select-Object -First 1) { 'FFmpeg is ready' } else { Install-FFmpeg }
+    if (-not $Update -and ($found | Where-Object { Test-FFmpeg $_ } | Select-Object -First 1)) { 'FFmpeg is ready' } else { Install-FFmpeg }
 }
 if ($Part -eq 'ffmpeg') { exit 0 }
 

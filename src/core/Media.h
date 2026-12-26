@@ -42,8 +42,10 @@ Written writeSafely (const juce::File& target, const String& text, const juce::F
 
 /** Finds ffmpeg or ffprobe next to the app, then on PATH. */
 String toolPath (const String& name);
-/** False when there is no FFmpeg, or one that lacks something that Yosegi needs. */
-bool ffmpegWorks();
+/** What the FFmpeg on this computer can do. It works when it has all that Yosegi needs. */
+struct FFmpegSupport { bool works = false; String version; bool old = false; /* the setup would install a newer one */ }; FFmpegSupport ffmpegSupport();
+/** Compares versions like 8.1.1. False if one of them is no such number, as with builds of a certain day. */
+bool olderThan (const String& version, const String& other);
 /** Why a program did not do its work. Somebody who stopped it gets Cancelled instead. */
 struct ToolFailure : std::runtime_error { enum Kind { notStarted, notContained, failed, silent, tooLong, tooMuch } kind; ToolFailure (Kind k, const String& m) : std::runtime_error (m.toStdString()), kind (k) {} };
 /** Seconds without any progress after which a program is given up. Ten minutes, or YOSEGI_TOOL_PATIENCE. A program that gets on may take as long as it likes. */

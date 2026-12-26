@@ -62,8 +62,12 @@ TEST ("hard: over and over again")
     for (int i = 0; i < 24; ++i) { if (i == 8) { h = handles(); m = memory(); } const auto media = importMedia (wav, SR, {}); Project p; auto t = trackOf (media.source); t.effects = { makeEffect (FxType::reverb), makeEffect (FxType::compressor) }; p.add (t); { Render r (p, "master", nullptr); bounceToFile (r, 0, SR * 2, d.getChildFile ("mix.f32"), std::pair { -14.0, -1.0 }, {}); } ConvertSettings c; c.sound.format = i % 2 ? "mp3" : "flac"; convert (wav, c, d.getChildFile (i % 2 ? "out.mp3" : "out.flac"), true, {}); }
     const int moreHandles = handles() - h; const auto moreMemory = (memory() - m) >> 20; printf ("     16 rounds: %d more handles, %lld MB more memory\n", moreHandles, (long long) moreMemory); that (moreHandles <= 4, "handles", String (moreHandles), __LINE__); that (moreMemory < 12 || watchedBuild, "memory", String (moreMemory) + " MB", __LINE__); that (Folders::temporary().getNumberOfChildFiles (File::findFiles) <= temps, "temporary files", names (Folders::temporary()), __LINE__);
 }
+TEST ("hard: old versions are known as such")
+{
+    CHECK (olderThan ("8.1.1", "9.1") && olderThan ("9.1", "9.1.1") && olderThan ("9.0.10", "9.1") && olderThan ("2.6.0", "2.14.1")); CHECK (! olderThan ("9.1", "9.1") && ! olderThan ("9.1.0", "9.1") && ! olderThan ("10.0", "9.1") && ! olderThan ("N-113007", "9.1") && ! olderThan ("", "9.1") && ! olderThan ("9.1", {})); const auto f = ffmpegSupport(); that (f.works && f.version.containsOnly ("0123456789.") && f.version.isNotEmpty(), "this one", f.version, __LINE__); CHECK (helperFile ("setup.ps1").loadFileAsString().contains ("$version = '"));
+}
 TEST ("hard: without FFmpeg or Python")
 {
     const auto path = juce::SystemStats::getEnvironmentVariable ("PATH", {}), local = juce::SystemStats::getEnvironmentVariable ("LOCALAPPDATA", {}); const auto wav = wavOf (folder ("free").getChildFile ("tool.wav"), makeSource (SR, 2, tone (300))); if (File::getSpecialLocation (File::windowsLocalAppData).getChildFile ("Microsoft/WinGet/Links/ffmpeg.exe").existsAsFile()) { printf ("     not tried: winget has put an FFmpeg where Yosegi always finds it\n"); return; }
-    _putenv_s ("PATH", "C:\\Windows"); CHECK (! ffmpegWorks()); const auto w = whyNot ([&] { importMedia (wav, SR, {}); }); _putenv_s ("PATH", path.toRawUTF8()); that (w.contains ("was not found") && w.contains ("Set up extras"), "it says what to do", w, __LINE__); CHECK (ffmpegWorks());
+    _putenv_s ("PATH", "C:\\Windows"); CHECK (! ffmpegSupport().works); const auto w = whyNot ([&] { importMedia (wav, SR, {}); }); _putenv_s ("PATH", path.toRawUTF8()); that (w.contains ("was not found") && w.contains ("Set up extras"), "it says what to do", w, __LINE__); CHECK (ffmpegSupport().works);
 }

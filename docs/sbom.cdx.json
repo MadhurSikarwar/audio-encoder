@@ -41,9 +41,15 @@
   {
    "type": "application",
    "name": "FFmpeg",
-   "version": "8.1.1",
+   "version": "9.1",
    "scope": "optional",
-   "description": "A program of its own, installed with winget. This is the version that was tested, and later ones are not refused"
+   "description": "A program of its own, in the build of gyan.dev. The setup installs exactly this one. Another one that is there already is used if it can do the same",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "f9a83be8f97b8989a223a15e4af234accd0842bacf7c126af5a3aae759785e48"
+    }
+   ]
   },
   {
    "type": "library",

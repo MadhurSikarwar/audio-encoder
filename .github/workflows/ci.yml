@@ -16,8 +16,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  FFMPEG: ffmpeg-8.1.1-full_build
-  FFMPEG_SHA256: 49b28c5f16addd40239a66949973458769b7056fb7752c30ac0d53389d09a552
+  FFMPEG: ffmpeg-9.1-full_build
+  FFMPEG_SHA256: f9a83be8f97b8989a223a15e4af234accd0842bacf7c126af5a3aae759785e48
 
 defaults:
   run:
@@ -34,7 +34,7 @@ jobs:
       - &ffmpeg
         name: FFmpeg
         run: |
-          Invoke-WebRequest "https://github.com/GyanD/codexffmpeg/releases/download/8.1.1/$env:FFMPEG.zip" -OutFile ffmpeg.zip
+          Invoke-WebRequest "https://github.com/GyanD/codexffmpeg/releases/download/9.1/$env:FFMPEG.zip" -OutFile ffmpeg.zip
           if ((Get-FileHash ffmpeg.zip -Algorithm SHA256).Hash -ne $env:FFMPEG_SHA256) { throw 'This is not the FFmpeg that was expected' }
           Expand-Archive ffmpeg.zip $env:RUNNER_TEMP; Remove-Item ffmpeg.zip; "$env:RUNNER_TEMP\$env:FFMPEG\bin" | Out-File $env:GITHUB_PATH -Append
       - name: Configure and build, with warnings as errors
@@ -145,7 +145,7 @@ jobs:
       - name: The setup installs FFmpeg
         run: |
           # For real, and once more over a download that was broken off.
-          $env:YOSEGI_HOME = "$env:RUNNER_TEMP\yosegi home"; New-Item -ItemType Directory $env:YOSEGI_HOME | Out-Null; [IO.File]::WriteAllBytes("$env:YOSEGI_HOME\ffmpeg-8.1.1.zip", [byte[]]::new(1000))
+          $env:YOSEGI_HOME = "$env:RUNNER_TEMP\yosegi home"; New-Item -ItemType Directory $env:YOSEGI_HOME | Out-Null; [IO.File]::WriteAllBytes("$env:YOSEGI_HOME\ffmpeg-9.1.zip", [byte[]]::new(1000))
           scripts\ci-run.ps1 -Log ffmpeg.log powershell -NoProfile -ExecutionPolicy Bypass -File helper\setup.ps1 -Part ffmpeg; if ($LASTEXITCODE) { exit 1 }
           (& "$env:YOSEGI_HOME\ffmpeg\ffmpeg.exe" -hide_banner -version)[0]; if ((Get-ChildItem $env:YOSEGI_HOME).Name -ne 'ffmpeg') { throw 'Something was left behind' }
       - name: Known problems of the packages

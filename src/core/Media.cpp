@@ -1,5 +1,6 @@
 #include "Media.h"
 #include "Cache.h"
+#include "Separate.h"
 #include "System.h"
 #include <thread>
 
@@ -70,9 +71,13 @@ String toolPath (const String& name)
     fail (name + " was not found. Choose Set up extras in the File menu to install FFmpeg.");
 }
 
-bool ffmpegWorks()
+FFmpegSupport ffmpegSupport()
 {
-    try { toolPath ("ffprobe"); const auto said = runTool ({ toolPath ("ffmpeg"), "-hide_banner", "-version" }, {}, {}, { 0, 60 }); for (auto* l : { "soxr", "mp3lame", "opus" }) if (! said.contains ("--enable-lib" + String (l))) return false; return true; } catch (const std::exception&) { return false; }
+    FFmpegSupport r; try { toolPath ("ffprobe"); const auto said = runTool ({ toolPath ("ffmpeg"), "-hide_banner", "-version" }, {}, {}, { 0, 60 }); r.version = said.fromFirstOccurrenceOf ("ffmpeg version ", false, false).upToFirstOccurrenceOf (" ", false, false).upToFirstOccurrenceOf ("-", false, false); r.works = true; for (auto* l : { "soxr", "mp3lame", "opus" }) r.works = r.works && said.contains ("--enable-lib" + String (l)); r.old = olderThan (r.version, helperFile ("setup.ps1").loadFileAsString().fromFirstOccurrenceOf ("$version = '", false, false).upToFirstOccurrenceOf ("'", false, false)); } catch (const std::exception&) {} return r;
+}
+bool olderThan (const String& version, const String& other)
+{
+    auto parts = [] (const String& v) { std::array<int, 3> r {}; const auto a = juce::StringArray::fromTokens (v, ".", {}); for (int i = 0; i < std::min (3, a.size()); ++i) r[(size_t) i] = a[i].getIntValue(); return r; }; auto plain = [] (const String& v) { return v.isNotEmpty() && v.containsOnly ("0123456789."); }; return plain (version) && plain (other) && parts (version) < parts (other);
 }
 
 static bool isProgress (const String& l) { return l.containsChar ('=') && l.upToFirstOccurrenceOf ("=", false, false).trim().containsOnly ("abcdefghijklmnopqrstuvwxyz0123456789_"); }

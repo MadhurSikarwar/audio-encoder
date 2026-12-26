@@ -4,10 +4,12 @@ of everything that Yosegi is made of and uses (docs/sbom.cdx.json, CycloneDX).
 Usage: python scripts/lock.py [--check]
 Reads only the listings of pypi.org and download.pytorch.org. To move to other versions, change PACKAGES, run this, install
 with helper/setup.ps1, and separate a song. With --check nothing is written. The versions are compared
-with the known problems on osv.dev, and it ends with 1 if there are any.
+with the known problems on osv.dev and nvd.nist.gov, and it ends with 1 if there are any.
 """
 import json
 import re
+import ssl
+import subprocess
 import sys
 import time
 import urllib.request
@@ -23,6 +25,9 @@ PACKAGES = {
     "sympy": "1.14.0", "typing-extensions": "4.16.0",
 }
 EXPLAINED: set[str] = set()  # advisories that do not matter here. Each has its reason in docs/HARDENING.md
+# FFmpeg's filters are only reached through the chains that Yosegi writes itself, never through a file. A problem in any other filter does not matter here.
+FFMPEG, FFMPEG_SHA = "9.1", "f9a83be8f97b8989a223a15e4af234accd0842bacf7c126af5a3aae759785e48"
+FILTERS = {"af_aresample", "af_aformat", "af_pan", "af_volume", "af_astats", "f_ebur128", "vf_scale", "vf_pad", "vf_aspect", "vf_format"}
 HELPER = Path(__file__).resolve().parents[1] / "helper"
 
 
@@ -33,6 +38,11 @@ def get(url: str, data: bytes | None = None) -> str:
             with urllib.request.urlopen(q, timeout=60) as r:
                 return r.read().decode()
         except OSError as e:
+            if data is None and isinstance(getattr(e, "reason", None), ssl.SSLCertVerificationError):
+                # An old certificate in the store of Windows confuses Python. curl asks Windows itself, which knows better.
+                r = subprocess.run(["curl", "-sSf", "--proto", "=https", "-m", "60", url], capture_output=True)
+                if r.returncode == 0:
+                    return r.stdout.decode()
             if getattr(e, "code", 500) < 500 or attempt == 5:
                 raise
             time.sleep(1 + attempt)
@@ -85,13 +95,63 @@ def sbom(digests: dict[str, list[str]]) -> dict:
     parts = [
         {"type": "library", "name": "JUCE", "version": juce, "purl": f"pkg:github/juce-framework/JUCE@{commit}", "scope": "required", "licenses": [{"license": {"id": "AGPL-3.0-only"}}], "description": "Compiled in, together with the VST3 SDK that comes with it"},
         {"type": "file", "name": "IBM Plex Sans Condensed", "scope": "required", "licenses": [{"license": {"id": "OFL-1.1"}}], "description": "Compiled in"},
-        {"type": "application", "name": "FFmpeg", "version": "8.1.1", "scope": "optional", "description": "A program of its own, installed with winget. This is the version that was tested, and later ones are not refused"},
+        {"type": "application", "name": "FFmpeg", "version": FFMPEG, "scope": "optional", "description": "A program of its own, in the build of gyan.dev. The setup installs exactly this one. Another one that is there already is used if it can do the same", "hashes": [{"alg": "SHA-256", "content": FFMPEG_SHA}]},
     ]
     for n, v in {**PACKAGES, **TORCH}.items():
         parts.append({"type": "library", "name": n, "version": v, "purl": f"pkg:pypi/{n}@{v}", "scope": "optional", "properties": [{"name": "yosegi:sha256", "value": d} for d in digests[n]]})
     for n, d in sorted(weights.items()):
         parts.append({"type": "machine-learning-model", "name": f"demucs {n}", "scope": "optional", "hashes": [{"alg": "SHA-256", "content": d}]})
     return {"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1, "metadata": {"component": {"type": "application", "name": "Yosegi", "version": version}}, "components": parts}
+
+
+def number(v: str) -> list[int]:
+    return [int(x) for x in re.findall(r"\d+", v)][:4]
+
+
+def at_nvd(vendor: str, product: str, version: str) -> list[tuple[str, str]]:
+    """What the National Vulnerability Database says about exactly this version. It has no better question than the name, so the ranges are compared here."""
+    me, found, start = number(version), {}, 0
+    while True:
+        d = json.loads(get(f"https://services.nvd.nist.gov/rest/json/cves/2.0?virtualMatchString=cpe:2.3:a:{vendor}:{product}&resultsPerPage=2000&startIndex={start}"))
+        for c in (v["cve"] for v in d["vulnerabilities"]):
+            for m in (m for cfg in c.get("configurations", []) for n in cfg["nodes"] for m in n["cpeMatch"]):
+                p = m["criteria"].split(":")
+                low, above, below, high = (m.get(k) for k in ("versionStartIncluding", "versionStartExcluding", "versionEndExcluding", "versionEndIncluding"))
+                if not m["vulnerable"] or p[4] != product or c.get("vulnStatus") == "Rejected":
+                    continue
+                if p[5] not in ("*", "-"):
+                    hit = number(p[5]) == me
+                elif not (low or above or below or high) or re.match(r"20\d\d-", below or high or ""):
+                    continue  # without a version, or up to a day: these are old, or about a state between two versions
+                else:
+                    hit = not (low and me < number(low) or above and me <= number(above) or below and me >= number(below) or high and me > number(high))
+                if hit:
+                    found[c["id"]] = c["descriptions"][0]["value"].replace("\n", " ")
+        start += len(d["vulnerabilities"])
+        if start >= d["totalResults"]:
+            return sorted(found.items())
+
+
+def programs() -> int:
+    """Known problems of what is not a Python package."""
+    cmake = (HELPER.parent / "CMakeLists.txt").read_text(encoding="utf-8")
+    juce = re.search(r"JUCE_VERSION ([\d.]+)", cmake)[1]
+    if f"$version = '{FFMPEG}'; $sha = '{FFMPEG_SHA}'" not in (HELPER / "setup.ps1").read_text(encoding="utf-8"):
+        raise SystemExit("helper/setup.ps1 installs another FFmpeg than the one in scripts/lock.py")
+    bad = 0
+    for vendor, product, version in (("ffmpeg", "ffmpeg", FFMPEG), ("juce", "juce", juce)):
+        try:
+            all_ = at_nvd(vendor, product, version)
+        except (OSError, ValueError, KeyError) as e:
+            print(f"::warning::The National Vulnerability Database gave no answer about {product}, so it was not compared: {e}")
+            continue
+        other = [i for i, t in all_ if (f := re.search(r"libavfilter/(\w+)\.c", t)) and f[1] not in FILTERS and (re.match(r"(af|vf|avf|vaf|f|src|asrc|vsrc|avsrc)_", f[1]) or f[1] == "textutils")]
+        rest = [(i, t) for i, t in all_ if i not in other and i not in EXPLAINED]
+        print(f"{product} {version}: {len(all_)} known problems, {len(other)} of them in filters that Yosegi does not use")
+        for i, t in rest:
+            bad += 1
+            print(f"{product} {version}: {i} {t[:200]}")
+    return bad
 
 
 def main() -> None:
@@ -105,6 +165,7 @@ def main() -> None:
                 bad += 1
                 fixed = sorted({e["fixed"] for a in v.get("affected", []) for g in a.get("ranges", []) for e in g.get("events", []) if "fixed" in e})
                 print(f"{name} {version}: {v['id']} {', '.join(v.get('aliases', []))} {v.get('summary', '')} (fixed in {', '.join(fixed) or 'none'})")
+        bad += programs()
         print(f"{bad} known problems that docs/HARDENING.md does not explain")
         raise SystemExit(1 if bad else 0)
     head = "# Made by scripts/lock.py. Every file is checked against its SHA-256 before it is installed.\n"
