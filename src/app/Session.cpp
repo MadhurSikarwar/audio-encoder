@@ -14,9 +14,9 @@ static std::vector<String> trackIds (const Project& p) { std::vector<String> v; 
 static Recipe recipeOf (const Clip& c) { return { c.speed, c.semitones, c.keepPitch, c.reversed, c.edits }; }
 
 static File prefsFile() { return Folders::home().getChildFile ("prefs.json"); }
-void Session::savePrefs() const { auto* o = new juce::DynamicObject(); const var v (o); o->setProperty ("countBars", countBars); o->setProperty ("cacheGB", cacheGB); if (batch.folder != File()) o->setProperty ("convertTo", batch.folder.getFullPathName()); writeSafely (prefsFile(), juce::JSON::toString (v), {}, 1); }
+void Session::savePrefs() const { auto v = juce::JSON::parse (prefsFile().loadFileAsString()); if (! v.isObject()) v = var (new juce::DynamicObject()); auto* o = v.getDynamicObject(); /* what another version has written stays */ if (toldOld.isNotEmpty()) o->setProperty ("toldOld", toldOld); o->setProperty ("countBars", countBars); o->setProperty ("cacheGB", cacheGB); if (batch.folder != File()) o->setProperty ("convertTo", batch.folder.getFullPathName()); writeSafely (prefsFile(), juce::JSON::toString (v), {}, 1); }
 
-Session::Session() : current (std::make_shared<const Project>()), saved (current) { jobs.onChange = [this] { notify (jobsChange); }; jobs.onError = [this] (const String& e) { say (e, true); }; audio.sync (*current); const auto v = juce::JSON::parse (prefsFile().loadFileAsString()); countBars = juce::jlimit (0, 4, (int) v["countBars"]); if (v["cacheGB"].isInt() || v["cacheGB"].isDouble()) cacheGB = juce::jlimit (0.0, 100000.0, (double) v["cacheGB"]); startTimerHz (20);
+Session::Session() : current (std::make_shared<const Project>()), saved (current) { jobs.onChange = [this] { notify (jobsChange); }; jobs.onError = [this] (const String& e) { say (e, true); }; audio.sync (*current); const auto v = juce::JSON::parse (prefsFile().loadFileAsString()); toldOld = v["toldOld"].toString(); if (v["countBars"].isInt()) countBars = juce::jlimit (0, 4, (int) v["countBars"]); if (v["cacheGB"].isInt() || v["cacheGB"].isDouble()) cacheGB = juce::jlimit (0.0, 100000.0, (double) v["cacheGB"]); startTimerHz (20);
     if (const File to (v["convertTo"].toString()); to.isDirectory()) batch.folder = to; batch.settings.sound.sampleRate = batch.settings.sound.bitDepth = batch.settings.sound.channels = 0;
     batch.onFinished = [this] { const int bad = batch.failed, all = bad + batch.done; if (! batch.watched && all > 0) say (bad ? String (bad) + " of " + String (all) + (all == 1 ? " file" : " files") + " could not be converted" : String (all) + (all == 1 ? " file" : " files") + " converted", bad > 0, "Show", [this] { if (openDialog) openDialog ("convert", {}); }); };
 }
@@ -84,6 +84,13 @@ void Session::checkRoom()
 {
     // Asking may take a while on some drives, so nothing waits for it.
     jobs.start ("Look at the free space", [a = Folders::home(), b = recordings()] (const Job&) { const auto x = freeRoom (a), y = freeRoom (b); return y >= 0 && (x < 0 || y < x) ? std::pair (y, b.getFullPathName()) : std::pair (x, a.getFullPathName()); }, [this] (const std::pair<int64, String>& r) { if (r.first > lowRoom + lowRoom / 2) toldFull = false; else if (r.first >= 0 && r.first < lowRoom && ! std::exchange (toldFull, true)) say ("Only " + File::descriptionOfSizeInBytes (r.first) + " are free on " + (r.second.startsWith ("\\\\") ? r.second : "drive " + r.second.substring (0, 2)) + ". Recording, separating and exporting may stop before they are done.", true, "Stored sounds...", [this] { if (openDialog) openDialog ("stored", {}); }); });
+}
+void Session::checkExtras() { jobs.start ("Look at FFmpeg", [] (const Job&) { return ffmpegSupport(); }, [this] (const FFmpegSupport& f) { tellOld (f); }); }
+void Session::tellOld (const FFmpegSupport& f)
+{
+    // One that is shut off from everything is worth one word. One that is not is worth it every time.
+    if (! f.works || ! f.old || (f.caged && toldOld == f.version)) return; toldOld = f.version; savePrefs();
+    say ("FFmpeg " + f.version + " has faults that are known. " + (f.caged ? "Yosegi keeps it away from your files and the network, and can install a newer one." : "This build cannot be shut off from your files either, so open only recordings that you trust until you have installed the newer one."), ! f.caged, "Set up extras", [this] { if (openDialog) openDialog ("extras", {}); });
 }
 void Session::tidyCache()
 {

@@ -5,6 +5,7 @@ Run with: python -m unittest discover -s tests/helper
 import hashlib
 import http.server
 import json
+import os
 import socket
 import sys
 import tempfile
@@ -185,38 +186,123 @@ class Models(unittest.TestCase):
         self.at = Path(self.dir.name) / "m.safetensors"
 
     def test_reads_what_is_in_a_file(self):
-        x, y = np.arange(12, dtype="<f4").reshape(3, 4), np.array([7], dtype="<i8")
-        self.at.write_bytes(tensors({"a": x, "b": y}, {"klass": "k"}))
-        got, about = sep.read_tensors(self.at)
+        x, y, z = np.arange(12, dtype="<f4").reshape(3, 4), np.array([7], dtype="<i8"), np.zeros((0, 3), "<f4")
+        data = tensors({"a": x, "b": y, "none": z}, {"klass": "k"})
+        self.at.write_bytes(data)
+        got, about = sep.read_model(self.at, hashlib.sha256(data).hexdigest())
         np.testing.assert_array_equal(got["a"], x)
         np.testing.assert_array_equal(got["b"], y)
+        self.assertEqual(got["none"].shape, (0, 3))
         self.assertEqual(about, {"klass": "k"})
         self.assertEqual(sep.arguments({"segment": {"_type": "fraction", "numerator": 39, "denominator": 5}, "l": [1, {"x": 2}]}), {"segment": Fraction(39, 5), "l": [1, {"x": 2}]})
 
     def test_refuses_what_cannot_be_right(self):
-        x = np.arange(12, dtype="<f4")
+        x, y = np.arange(12, dtype="<f4"), np.arange(3, dtype="<f4")
         for change in (
             lambda h: h["a"].update(data_offsets=[0, 4000]),
             lambda h: h["a"].update(data_offsets=[-4, 44]),
             lambda h: h["a"].update(data_offsets=[40, 8]),
+            lambda h: h["a"].update(data_offsets=[0, 48, 60]),
+            lambda h: h["a"].update(data_offsets=[0.0, 48.0]),
+            lambda h: h["a"].update(data_offsets="ab"),
             lambda h: h["a"].update(shape=[1 << 40]),
+            lambda h: h["a"].update(shape=[1 << 32, 1 << 32]),  # 0, if somebody counted in 64 bits
+            lambda h: h["a"].update(shape=[1 << 62, 1 << 62, 0], data_offsets=[0, 48]),
             lambda h: h["a"].update(shape=[-12]),
+            lambda h: h["a"].update(shape=[-3, -4]),
+            lambda h: h["a"].update(shape=[True, 12]),
+            lambda h: h["a"].update(shape=12),
+            lambda h: h["a"].update(shape=[1] * 9 + [12]),
             lambda h: h["a"].update(dtype="OBJECT"),
+            lambda h: h["a"].update(dtype="BF16"),
+            lambda h: h["a"].update(dtype=["F32"]),
+            lambda h: h["a"].update(more=1),
+            lambda h: h["a"].pop("shape"),
+            lambda h: h.update(a=[1, 2]),
+            lambda h: h["b"].update(data_offsets=[36, 48]),  # the last bytes of the other one
+            lambda h: h["b"].update(data_offsets=[0, 12]),
+            lambda h: h.pop("b"),  # bytes that nobody speaks of
+            lambda h: (h.pop("a"), h["b"].update(data_offsets=[48, 60])),
+            lambda h: h.update(__metadata__={"a": 1}),
+            lambda h: h.update(__metadata__=[]),
+            lambda h: h["a"].update(dtype="BOOL", shape=[48]),  # numbers that are neither yes nor no
         ):
-            self.at.write_bytes(tensors({"a": x}, {}, change))
-            with self.assertRaises((ValueError, KeyError)):
-                sep.read_tensors(self.at)
-        for data in (b"", b"\x01", (1 << 60).to_bytes(8, "little") + b"{}", (2).to_bytes(8, "little") + b"no"):
-            self.at.write_bytes(data)
             with self.assertRaises(ValueError):
-                sep.read_tensors(self.at)
+                sep.read_tensors(tensors({"a": x, "b": y}, {}, change))
+        def raw(text: bytes, rest=b""):
+            return len(text).to_bytes(8, "little") + text + rest
+        one = b'"a": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}'
+        self.assertEqual(sep.read_tensors(raw(b"{" + one + b"}   ", bytes(4)))[0]["a"].shape, (1,))
+        for data in (b"", b"\x01", (1 << 60).to_bytes(8, "little") + b"{}", raw(b"no"), raw(b"[]"), raw(b"7 "), raw(b"\xff\xfe"), raw(b"{" + one + b"," + one + b"}", bytes(4)), raw(b'{"a":' + b"[" * 100000), raw(b"{" + one + b"}", bytes(3)), raw(b"{" + one + b"}", bytes(5)), raw(b"{" + one.replace(b"4]", b"1e999]") + b"}", bytes(4)), raw(b"{" + one.replace(b"4]", b"NaN]") + b"}", bytes(4)), raw(b" " * (1 << 22) + b"{}")):
+            with self.assertRaises(ValueError):
+                sep.read_tensors(data)
+
+    def test_what_is_checked_is_what_is_used(self):
+        data = tensors({"a": np.zeros(4, "<f4")}, {})
+        self.at.write_bytes(data[:-1] + b"!")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            sep.read_model(self.at, hashlib.sha256(data).hexdigest())
+
+    def test_agrees_with_the_library_of_the_format(self):
+        """Thousands of damaged files. What is read here, the library reads as well, and as the same numbers. Where only the library reads one, there is a reason."""
+        try:
+            import safetensors
+            from safetensors.numpy import load
+        except ImportError:
+            if os.environ.get("YOSEGI_NEED_SAFETENSORS"):
+                raise
+            self.skipTest("safetensors is not installed. CI has it")
+        r = np.random.default_rng(5)
+        whole = tensors({"a": r.normal(size=(3, 4)).astype("<f4"), "b": np.arange(5, dtype="<i8"), "c": np.zeros((2, 0), "<f4")}, {"klass": "k"})
+        head = 8 + int.from_bytes(whole[:8], "little")
+        both = neither = stricter = 0
+        for k in range(20000):
+            d = bytearray(whole)
+            for _ in range(int(r.integers(0, 3)) if k % 50 else 0):
+                p = int(r.integers(0, head if r.random() < 0.95 else len(d)))
+                kind = r.integers(0, 4)
+                if kind == 0:
+                    d[p] = int(r.integers(0, 256))
+                elif kind == 1:
+                    d[p] = ord("0123456789[]{},:\"-"[int(r.integers(0, 18))])
+                elif kind == 2:
+                    del d[p:p + int(r.integers(1, 9))]
+                else:
+                    d[p:p] = d[p:p + int(r.integers(1, 9))]
+                if kind > 1 and r.random() < 0.8 and len(d) > 8:  # so that more than the first number is tried
+                    d[:8] = max(0, head - 8 + len(d) - len(whole)).to_bytes(8, "little")
+            try:
+                mine = sep.read_tensors(d)[0]
+            except ValueError:
+                mine = None
+            try:
+                theirs = load(bytes(d))
+            except (safetensors.SafetensorError, ValueError, KeyError, TypeError, OverflowError):
+                theirs = None
+            if mine is None:
+                neither += theirs is None
+                stricter += theirs is not None
+                continue
+            self.assertIsNotNone(theirs, bytes(d[8:head + 20]))
+            both += 1
+            self.assertEqual(set(mine), set(theirs))
+            for n in mine:
+                self.assertEqual((mine[n].dtype, mine[n].shape, mine[n].tobytes()), (theirs[n].dtype, theirs[n].shape, theirs[n].tobytes()))
+        print(f"\n{both} read by both, {neither} by neither, {stricter} only by the library")
+        self.assertGreater(both, 1000)
+        self.assertGreater(neither, 5000)
+        self.assertLess(stricter, 400)
 
     def test_only_one_kind_of_model_is_made(self):
         with mock.patch.dict(sys.modules, {"demucs": mock.MagicMock(), "demucs.htdemucs": mock.MagicMock()}):
             net = sep.Demucs.__new__(sep.Demucs)
             net.files, net.names, net.torch = [self.at], sep.STEMS, mock.MagicMock()
-            self.at.write_bytes(tensors({"a": np.zeros(1, "<f4")}, {"klass": "os.system", "args": "[]", "kwargs": "{}"}))
-            with self.assertRaisesRegex(SystemExit, "another kind"):
+            data = tensors({"a": np.zeros(1, "<f4")}, {"klass": "os.system", "args": "[]", "kwargs": "{}"})
+            self.at.write_bytes(data)
+            with mock.patch.dict(sep.WEIGHTS, {self.at.stem: hashlib.sha256(data).hexdigest()}), self.assertRaisesRegex(SystemExit, "another kind"):
+                net.load()
+            self.at.write_bytes(data + b"!")
+            with mock.patch.dict(sep.WEIGHTS, {self.at.stem: hashlib.sha256(data).hexdigest()}), self.assertRaisesRegex(SystemExit, "has been changed"):
                 net.load()
 
     def test_every_file_has_a_checksum_and_a_fixed_revision(self):

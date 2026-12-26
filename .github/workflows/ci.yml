@@ -153,7 +153,9 @@ jobs:
           # Only the two packages that it needs without the network, still with their checksums.
           $all = (Get-Content helper\requirements.txt -Raw) -split '(?m)^(?=[a-z0-9-]+==)'; ($all | Where-Object { $_ -match '^(numpy|soxr)==' }) -join '' | Set-Content few.txt
           scripts\ci-run.ps1 -Log pip.log python -m pip install --require-hashes --no-deps --only-binary :all: -r few.txt; if ($LASTEXITCODE) { exit 1 }
-          scripts\ci-run.ps1 -Log helper.log python -m unittest discover -s tests/helper; if ($LASTEXITCODE) { exit 1 }
+          # The library of the model format, only to compare our own reader with it. It is not part of Yosegi.
+          "safetensors==0.8.0 --hash=sha256:096ec1a98435df7beb08853bb5aa9081a84f23d0adc67ed1a0a10550f608373f" | Set-Content compare.txt; scripts\ci-run.ps1 -Log pip2.log python -m pip install --require-hashes --no-deps --only-binary :all: -r compare.txt; if ($LASTEXITCODE) { exit 1 }
+          $env:YOSEGI_NEED_SAFETENSORS = 1; scripts\ci-run.ps1 -Log helper.log python -m unittest discover -s tests/helper; $code = $LASTEXITCODE; Get-Content helper.log | Select-String 'only by the library' | ForEach-Object { "::notice title=models::$($_.Line.Trim())" }; if ($code) { exit 1 }
       - name: The setup says what it would do
         run: scripts\ci-run.ps1 -Log plan.log powershell -NoProfile -ExecutionPolicy Bypass -File helper\setup.ps1 -Plan -Cpu
       - name: The setup installs FFmpeg

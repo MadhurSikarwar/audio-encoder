@@ -96,25 +96,76 @@ def fetch(url: str, to: Path, digest: str, tell=lambda done, size: None) -> None
     raise SystemExit("What was downloaded is not the model that was expected")
 
 
-def read_tensors(path: Path) -> tuple[dict, dict]:
-    """Reads a safetensors file: the length of a header, the header as JSON, and numbers. Nothing in it can run."""
-    kinds = {"F64": "<f8", "F32": "<f4", "F16": "<f2", "I64": "<i8", "I32": "<i4", "BOOL": "?"}
-    with open(path, "rb") as f:
-        n = int.from_bytes(f.read(8), "little")
-        if not 2 <= n <= 1 << 26:
-            raise ValueError("no header")
-        header = json.loads(f.read(n))
+KINDS = {"F64": "<f8", "F32": "<f4", "F16": "<f2", "I64": "<i8", "I32": "<i4", "BOOL": "?"}
+
+
+def once(pairs) -> dict:
+    """What stands twice in JSON is read as the last one by some programs and as the first by others."""
+    d = dict(pairs)
+    if len(d) != len(pairs):
+        raise ValueError("a name is there twice")
+    return d
+
+
+def read_tensors(data) -> tuple[dict, dict]:
+    """Reads a safetensors file that is in memory: the length of a header, the header as JSON, and numbers. Nothing in it can run.
+
+    It is as strict as the format: the parts lie one after the other, without gaps and without sharing a byte, and fill the
+    file. So nothing is larger than the file itself, whatever the header says. The numbers stay where they are and are not copied.
+    """
+    data = memoryview(data)
+    n = int.from_bytes(data[:8], "little")
+    if len(data) < 10 or not 2 <= n <= min(1 << 22, len(data) - 8):
+        raise ValueError("no header")
+    try:
+        header = json.loads(bytes(data[8:8 + n]).decode("utf-8"), object_pairs_hook=once)
+    except RecursionError:
+        raise ValueError("the header is no header") from None
+    if not isinstance(header, dict):
+        raise ValueError("the header is no header")
     about = header.pop("__metadata__", {})
-    size = path.stat().st_size - 8 - n
-    out = {}
+    if not isinstance(about, dict) or not all(isinstance(v, str) for v in about.values()):
+        raise ValueError("what it says about itself is no text")
+
+    def whole(v) -> bool:
+        return type(v) is int and 0 <= v < 1 << 62  # True is a number to Python as well
+
+    parts = []
     for name, t in header.items():
-        a, b = t["data_offsets"]
-        kind = np.dtype(kinds[t["dtype"]])
-        count = int(np.prod(t["shape"], dtype=np.int64))
-        if not 0 <= a <= b <= size or b - a != count * kind.itemsize:
-            raise ValueError("a part of it lies outside")
-        out[name] = np.fromfile(path, dtype=kind, count=count, offset=8 + n + a).reshape(t["shape"])
+        if not isinstance(t, dict) or set(t) != {"dtype", "shape", "data_offsets"} or not isinstance(t["dtype"], str) or t["dtype"] not in KINDS:
+            raise ValueError("a part of another kind")
+        shape, at = t["shape"], t["data_offsets"]
+        if not isinstance(shape, list) or len(shape) > 8 or not isinstance(at, list) or len(at) != 2 or not all(map(whole, shape + at)):
+            raise ValueError("a part without a proper size")
+        kind, count = np.dtype(KINDS[t["dtype"]]), 1
+        for d in shape:  # these numbers have no largest one, so nothing overflows
+            count *= d
+        if at[1] - at[0] != count * kind.itemsize:
+            raise ValueError("a part of another size")
+        parts.append((at[0], at[1], name, kind, count, shape))
+    end, out, body = 0, {}, data[8 + n:]
+    for a, b, name, kind, count, shape in sorted(parts, key=lambda p: p[:3]):
+        if a != end or b > len(body):
+            raise ValueError("a part of it lies outside, or where another one is")
+        end = b
+        if kind.kind == "b" and count and np.frombuffer(body[a:b], np.uint8).max() > 1:
+            raise ValueError("neither yes nor no")
+        out[name] = np.frombuffer(body[a:b], dtype=kind, count=count).reshape(shape)
+    if end != len(body):
+        raise ValueError("there is more in it than it says")
     return out, about
+
+
+def read_model(path: Path, digest: str) -> tuple[dict, dict]:
+    """What is checked is what is used, and not what lies there a moment later."""
+    size = path.stat().st_size
+    if size > 1 << 30:
+        raise ValueError("The model is larger than it can be")
+    data = bytearray(size)
+    with open(path, "rb") as f:
+        if f.readinto(data) != size or hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError("The model has been changed")
+    return read_tensors(data)
 
 
 def arguments(v):
@@ -149,7 +200,10 @@ class Demucs:
 
         self.parts = []
         for f in self.files:
-            tensors, about = read_tensors(f)
+            try:
+                tensors, about = read_model(f, WEIGHTS[f.stem])
+            except ValueError as e:
+                raise SystemExit(f"The model cannot be used ({e}). Try again to download it once more") from None
             if about.get("klass") != "demucs.htdemucs.HTDemucs":
                 raise SystemExit("This is another kind of model")
             m = HTDemucs(*arguments(json.loads(about["args"])), **arguments(json.loads(about["kwargs"])))
