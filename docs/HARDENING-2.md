@@ -114,10 +114,10 @@ clang-tidy looked at all 51 source files. None of its remarks, fewer than a hund
 
 | Check | Where | Result |
 |---|---|---|
-| Engine tests | Here and on GitHub | 158 of 158. There were 138 before |
-| Window tests | Here and on GitHub | All 46 groups, 474 checks. One failed in the full run, because it did not know that an update can be offered. It was mended and its group ran again |
+| Engine tests | Here and on GitHub | 158 of 158. There were 134 before |
+| Window tests | Here and on GitHub | All 45 groups, 474 checks with those of the import counted in each of four parts. One failed in the full run, because it did not know that an update can be offered. It was mended and its group ran again |
 | Engine tests under AddressSanitizer | GitHub | 158 of 158, nothing found |
-| Window tests under AddressSanitizer | Here | Nothing found in 45 groups. 11 of 454 checks failed on limits of time that such a slow build cannot keep. The two groups with checks that did not look like that passed when they ran alone. The group with plugins that crash on purpose was left out |
+| Window tests under AddressSanitizer | Here | Nothing found in 44 groups. 11 of 454 checks failed on limits of time that such a slow build cannot keep. The two groups with checks that did not look like that passed when they ran alone. The group with plugins that crash on purpose was left out |
 | Engine tests under UBSan, with clang | GitHub | 158 of 158 |
 | Engine and player under ThreadSanitizer, AddressSanitizer and UBSan | GitHub, and here | No reports. The player before has two, and a write outside of memory |
 | Fuzzing | GitHub, ten minutes with every push | Nothing in the last run. Before that it found the velocities of MIDI files |
