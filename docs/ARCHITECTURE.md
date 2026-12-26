@@ -7,9 +7,27 @@ Yosegi is one native C++20 program built with JUCE 9. There is no browser, web s
 `src/core` knows nothing about windows and is tested on its own. `src/app` is the interface.
 
 - **Model** (`Model.h`): the project as plain values. Positions are whole frames at the project's sample rate. Tracks are shared and never changed once published, so undo keeps old projects at almost no cost.
-- **Engine** (`Engine.h`): turns a project into a plan, the order in which strips run, and hands it to the audio thread through one atomic pointer. The audio thread never waits for another thread.
+- **Engine** (`Engine.h`): turns a project into a plan, the order in which strips run, and hands it to the audio thread through one atomic pointer.
 - **Render** (`Render.h`): the same engine without a sound card, for export and analysis. What you hear is what you export.
 - **Session** (`Session.h`): the open project, undo, jobs, and every action the interface offers.
+
+## Parts and processes
+
+```
+┌───────────────────────────── Yosegi.exe ──────────────────────────────┐
+│  window ─── Session ─── Jobs ─── Cache ───────────────┐               │
+│                │                                      │ whole files   │
+│                │ plan, Scene, Bounds, keys            v               │
+│  sound card ── Audio::render ─── Player ─── Engine ─── mapped sounds  │
+└───┬────────────────┬─────────────────────┬─────────────────┬──────────┘
+    │ open files,    │ files and a pipe    │ question and    │ shared memory
+    │ a pipe         │                     │ answer as files │ and events
+ FFmpeg, ffprobe  Python with Demucs   a hidden Yosegi    a hidden Yosegi
+ in a cage        in a group           that tries         that plays one
+                                       plugins            effect
+```
+
+The last one is new and has its own page, [PLUGINS.md](PLUGINS.md), which also says whether it is switched on. All of them end with Yosegi, and none is started that Windows does not promise to end.
 
 ## Signal path
 
@@ -26,6 +44,21 @@ clips or notes -> input gain -> effects -> fader and pan -> bus or master -> eff
 - **Automation** (`Automation.h`) is read once per block, at the time of the audio that is passing through at that point. Effects glide to new values, so their curves are read slightly ahead to make up for it.
 - **Instruments** are effects that make sound from notes. The engine keeps track of which notes a clip has started, so a jump, an edit or a stop never leaves one hanging, and starting in the middle of a long note sounds it.
 - **Tempo** (`Tempo.h`) turns the first tempo and its later changes into bars and beats. MIDI clips are moved to the same beats when the tempo changes.
+
+## How the sound thread gets what it needs
+
+The sound thread takes no lock of Yosegi's, asks for no memory and gives none back, opens nothing, and starts nothing. What others want it to know comes in one of these ways:
+
+| What | Way | Code |
+|---|---|---|
+| The order in which strips run, with all their effects | One atomic pointer. What it lets go of is freed by the thread that gives | `Engine::setProject` |
+| The player, previews, the reference, tempo, a running recording | `Handover<Scene>`: a complete description that is never changed. The newest one is taken at the start of a block | `Realtime.h`, `Audio::adopt` |
+| Loop and end of playback | `Published<Bounds>`: numbers with a counter, read again if they changed meanwhile, a limited number of times | `Player` |
+| Notes from keyboards | `KeyQueue`: a ring with room for 1024, for any number of keyboards. When it is full, all notes are let go | `Realtime.h` |
+| Recorded sound, on its way to the disk | A ring per track. The disk thread comes by itself every 8 ms, so nobody has to be woken | `DiskWriter` |
+| Meters and single values | Atomic numbers and rings that may be read while they are written | `Tap`, `LoudnessMeter` |
+
+JUCE's `AudioDeviceManager` holds a lock of its own around every block. Other threads only take it while a device is opened or closed, and `Audio::settle` takes it when no card is asking. This is the one lock that remains, and it cannot be avoided without replacing that part of JUCE.
 
 ## Effects worth knowing about
 
@@ -52,9 +85,24 @@ Each imported file is decoded once to the project's rate and cached by its conte
 
 ## Saving
 
-Projects and recovery copies are written to a new file, flushed to the disk, and only then put in the place of the old one. The version before the last save stays beside the project as `.yosegi.bak`. A recovery copy that fails is reported and tried again every five seconds. Everything that replaces the open project goes through `Session::safely`, which asks about unsaved work first.
+Everything that replaces the open project goes through `Session::safely`, which asks about unsaved work first. The version before the last save stays beside the project as `.yosegi.bak`. A recovery copy that fails is reported and tried again every five seconds, and one that nobody has looked at is never replaced or deleted by opening, saving or leaving a project.
 
-`writeSafely` gives every file it writes a name of its own, reads it back before it takes the real name, and keeps two programs from saving the same file at once. A project that was changed elsewhere since it was opened is replaced only after asking. Recovery copies that nobody has looked at are never replaced or deleted by opening, saving or leaving a project.
+`writeSafely` in `Media.cpp` writes every project, list and setting. These are its steps, and what lies on the disk if the program ends right after each of them:
+
+| | Step | The project then is |
+|---|---|---|
+| 0 | Take `name.lock`, which keeps other Yosegis out. Give back a version that lies aside, and clear away what is older than an hour | the old one |
+| 1 | Write all of it to `name.XXXXXXXX.part`, flush it to the disk, read it back, compare | the old one |
+| 2 | Hold the old file, so that nobody can write into it, and compare it with what it was when it was opened. If it is another by now: ask | the old one |
+| 3 | Copy it to `name.bak.XXXXXXXX.part`, and compare the copy | the old one |
+| 4 | Look whether the name still leads to the file that is held. If not: back to 2 | the old one |
+| 5 | Rename the held file to `name.XXXXXXXX.before`, without letting go of it | aside. Opening the project gives it its name back |
+| 6 | Rename the new file, but only if the name is free. If somebody was quicker: back to 2, and what lies aside is kept under "(version before)" | the new one |
+| 7 | Give the copy its name `name.bak`, and delete the one that lies aside | the new one |
+
+Files that only Yosegi writes, such as lists in the cache, skip 5: Windows replaces them in one step. A project does not, because Windows cannot replace *a certain file and no other*. In the microseconds between looking and replacing, a file that another program puts there would be lost unseen. With two steps the name is free for less than a millisecond, and whoever takes it first wins.
+
+**What cannot be promised.** A flush reaches the disk, but a disk may still lie about it, and only a real loss of power would show that. It has not been tried. FAT32 and exFAT keep no journal, so there a loss of power can harm the folder itself. They have no file rights either. On a network drive all of this is as good as the server: the steps are the same, and were tried with the server of Windows only. While another program has the file open for writing, Yosegi cannot save over it, tries again for a while, and then says so.
 
 ## What a project may do
 
@@ -69,17 +117,40 @@ A project may come from anywhere, so nothing in it is taken on trust (`ModelJson
 
 ## Programs it starts
 
-FFmpeg, Python and the setup run through `Process` in `System.cpp`, which reads their output as it comes, so progress and a cancel show at once. They start by their full path, in their own folder and without a shell, and inherit nothing but their pipe. Each forms a group with whatever it starts (a Windows job object). Pausing suspends all of it, stopping ends all of it, and it ends with Yosegi. A program that gets no further for ten minutes is given up (`YOSEGI_TOOL_PATIENCE` in seconds). FFmpeg reads one file and nothing else (`onlyFile`), so a list of other files that calls itself a recording is refused. Every step of a job takes a `Job`, and `Job::check` is where a paused job waits and a cancelled one ends.
+FFmpeg, Python and the setup run through `Process` in `System.cpp`, which reads their output as it comes, so progress and a cancel show at once. They start by their full path and without a shell, and inherit nothing but what they are handed. Each forms a group with whatever it starts (a Windows job object). Pausing suspends all of it, stopping ends all of it, and it ends with Yosegi. A program that gets no further for ten minutes is given up (`YOSEGI_TOOL_PATIENCE` in seconds). A list of other files that calls itself a recording is refused (`onlyFile`). Every step of a job takes a `Job`, and `Job::check` is where a paused job waits and a cancelled one ends.
 
-**Separation** (`Separate.cpp`, `helper/separate.py`) runs once at a time on the whole computer. The script reads and writes in pieces and keeps what lies between on the disk. When the graphics card runs full, the processor goes on from the same place. Its models are safetensors files, which hold only numbers. The script downloads them from a fixed revision and compares their SHA-256 before it opens them. Nothing is unpickled. The stems get the name of their folder in one step, together with a list of what they were made from.
+**FFmpeg and ffprobe work in a cage** (`Cage` in `System.cpp`, `runMedia` in `Media.cpp`), because they read files that strangers made. Windows calls it an AppContainer.
+
+- Yosegi opens the files and hands them over as the numbers 3, 4 and so on. FFmpeg gets `-fd 3 -i fd:` instead of a name. It cannot open any other file, or even list a folder.
+- It reaches no network, starts no other program, learns no settings of the user, cannot write to the registry, and has at most 4 GB of memory.
+- MP4 files get their index at the beginning, for which FFmpeg opens its own result once more. It takes the standard input for that, so that is the same file.
+- `mediaCaged` tries it once with a sound of our own, right after the start. A build that needs other files beside it, or that is started by a small program of the same name, cannot do it. Then FFmpeg runs as it did before there was a cage: held together, watched, and ended with Yosegi, but with the rights of the user. The extras and a message after the start say so.
+- There is no limit for the processor, since a conversion should be quick. What takes too long is ended by the watch over its progress.
+
+Python with Demucs is not in the cage. It reads only sound that Yosegi decoded and models that are checked to the last bit, and it needs the driver of the graphics card.
+
+**Separation** (`Separate.cpp`, `helper/separate.py`) runs once at a time on the whole computer. The script reads and writes in pieces and keeps what lies between on the disk. When the graphics card runs full, the processor goes on from the same place. Its models are safetensors files, which hold only numbers. The script downloads them from a fixed revision and compares the SHA-256 of the very bytes that it then reads. Its reader follows the whole format and copies nothing, and CI compares it with the library of the format on 20,000 damaged files. Nothing is unpickled. The stems get the name of their folder in one step, together with a list of what they were made from.
 
 ## The cache
 
-`Cache.cpp` keeps what can be made again: decoded recordings, edited clips and stems. Each sound has a list beside it, `name.json`, with its SHA-256, its shape and a fingerprint of the recipe it was made from. The recipe starts with the SHA-256 of the recording and names every setting and the version of the method. A sound is used only if all of that is right, and is made again otherwise. One program at a time makes a sound, and what is open cannot be deleted. The 20 GB are a goal: what the open project, its history and the clipboard use stays, and so does what was used in the last twelve hours. Decoded recordings do not count, because their originals may lie on a disk that is not connected. A checksum is not read again while size and time of a file stay the same during one run.
+`Cache.cpp` keeps what can be made again: decoded recordings, edited clips and stems. Each sound has a list beside it, `name.json`, with its SHA-256, its shape and a fingerprint of the recipe it was made from. The recipe starts with the SHA-256 of the recording and names every setting and the version of the method. A sound is used only if all of that is right, and is made again otherwise. One program at a time makes a sound, and what is open cannot be deleted. The 20 GB are a goal: what the open project, its history and the clipboard use stays, and so does what was used in the last twelve hours. Decoded recordings do not count, because their originals may lie on a disk that is not connected. A checksum is not read again during one run while Windows says that nothing was changed: size, both times and the number of the file count (`FileState`). A program that sets the usual time back is noticed by the other one, which only FAT drives do not have.
 
-## Saving
+"Stored sounds" in the File menu shows what there is, reads all of it again (`checkCache`), and removes copies whose recordings are in their place (`dropDecoded`). A damaged copy is made again if its recording is still the same. If not, it stays, because what is left of it is all there is.
 
-`writeSafely` writes beside the target, reads that back, and puts it in place in one step that Windows calls a POSIX rename, so there is a whole file at every moment. While it does, a lock file keeps other Yosegis out, and the target is compared with what it was when it was opened. If somebody has changed it, saving asks, and "Save anyway" keeps the other version under a name of its own.
+The lists find accidents: bad places on a disk, programs that end halfway, tools that change files. They do not stop somebody who can write into the folder, because that person can write a fitting list as well, or change Yosegi itself. Nothing in the cache can run, so the most that they win is another sound.
+
+Long work asks for the room it needs before it starts (`needRoom`), and every minute Yosegi looks whether less than 2 GB are free where it writes.
+
+## What is trusted
+
+| From where | What it could try | What stands in the way |
+|---|---|---|
+| A recording or video of somebody | Take FFmpeg over | The cage |
+| A project | Lead Yosegi to other files or computers, take up all memory, run a plugin | The checks in `ModelJson.cpp`, `mayOpen`, plugins only from a scan |
+| A plugin | Everything that the user can do | Only that somebody let Yosegi find it, and a trial in another process |
+| A model from the network | Be another one, or a damaged one | A fixed revision, HTTPS, SHA-256, a strict reader |
+| Packages and FFmpeg that the setup installs | Be other ones | Fixed versions with SHA-256, only finished packages |
+| Another program of the same user | Change a project, the cache or Yosegi | It is noticed, not stopped. Windows makes no border there |
 
 ## Peaks
 
@@ -95,9 +166,9 @@ The meters that run along follow ITU-R BS.1770 with four points per sample. Fini
 | `YOSEGI_ANALYSE` | The compiler's own analysis of Yosegi's files |
 | `YOSEGI_STRICT` | Warnings are errors |
 
-Races are looked for on Linux, because ThreadSanitizer does not exist for Windows: `tests/race/build.sh` builds the engine and the player and lets them play while they are changed. The workflow in `.github/workflows/ci.yml` runs all of this with every push, installs and removes Yosegi, fills a small disk, and compares every package and FFmpeg with what is known about them (`scripts/lock.py --check`).
+Races are looked for on Linux, because ThreadSanitizer does not exist for Windows: `tests/race/build.sh` builds the engine, the player, all of `Audio.cpp` and the jobs, and lets them play, record and change at random moments. It cannot see what needs Windows: the window, the cache, `System.cpp` and plugins. Those are tried with AddressSanitizer and with several threads and processes at once, which finds less. A run without a report does not prove that there is no race. The workflow in `.github/workflows/ci.yml` runs all of this with every push, installs, upgrades from the version before, breaks off and removes Yosegi, fills a small disk, saves on drives with FAT32 and exFAT, and compares every package and FFmpeg with what is known about them (`scripts/lock.py --check`).
 
-`yosegi_tests stress` handles an hour of sound from import to export and prints time, memory and disk. `yosegi_tests bench` is for comparing two versions, in sound and in time. `docs/HARDENING.md` and `docs/HARDENING-2.md` tell what was found and what remains.
+`yosegi_tests stress` handles an hour of sound from import to export and prints time, memory and disk. `yosegi_tests fidelity` measures every way that sound takes ([FIDELITY.md](FIDELITY.md)). `yosegi_tests bench` is for comparing two versions, in sound and in time. `YOSEGI_REAL_CARD=1 yosegi_window_tests cards` tries the real sound cards. [HARDENING.md](HARDENING.md), [HARDENING-2.md](HARDENING-2.md) and [HARDENING-3.md](HARDENING-3.md) tell what was found and what remains.
 
 ## Recording
 
