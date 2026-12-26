@@ -56,10 +56,10 @@ void Session::open (const File& f)
 /** Rebuilds whatever the cache no longer holds, then shows the project. */
 void Session::restore (Project p, const File& f, bool unsaved, const String& was, const File& copy)
 {
-    keepOwnCache (p); if (! mayOpen (p.exporting.cover, f)) p.exporting.cover.clear(); struct Result { Project project; juce::StringArray missing, worn; /* damaged, but all there is */ };
+    keepOwnCache (p); if (! mayOpen (p.exporting.cover, f)) p.exporting.cover.clear(); struct Result { Project project; juce::StringArray missing, worn; /* damaged, but all there is */ juce::StringArray unmade; String why; /* clips that could not be prepared */ };
     jobs.start ("Open " + p.name, [p, f, &host = plugins] (const Job& job)
     {
-        Result r { p, {}, {} }; auto& q = r.project; int n = 0; for (int pass = 0; pass < 2; ++pass) for (auto& [id, m] : q.media)
+        Result r { p, {}, {}, {}, {} }; auto& q = r.project; int n = 0; for (int pass = 0; pass < 2; ++pass) for (auto& [id, m] : q.media)
         {
             if ((m.kind == Media::Kind::stem) != (pass == 1)) continue; job.update ((double) n++ / (double) (q.media.size() + 1), "Loading " + m.name);
             // That a file is there says nothing about what is in it. Its name does, or the list beside it.
@@ -69,12 +69,13 @@ void Session::restore (Project p, const File& f, bool unsaved, const String& was
         }
         std::vector<String> ids; for (auto& t : q.tracks) ids.push_back (t->id);
         for (auto& id : owners (q)) { const auto lostRoom = [] (const Effect& e) { return e.impulse.frames > 0 && ! present (e.impulse); }; if (const auto& fx = *q.effectsOf (id); std::none_of (fx.begin(), fx.end(), lostRoom)) continue; for (auto& e : *q.editEffects (id)) if (lostRoom (e)) { try { e.impulse = importMedia (reachable (e.impulsePath, f), q.sampleRate, job).source; } catch (const Cancelled&) { throw; } catch (const std::exception&) { r.missing.add (File (e.impulsePath).getFileName()); } } }
-        for (auto& id : ids) for (auto& c : q.edit (id)->clips) if (const auto m = q.media.find (c.mediaId); m != q.media.end() && present (m->second.source)) { /* found in the cache when nothing has changed, and made again when the recording or the way of editing has */ try { const auto s = renderRecipe (m->second.source, q.sampleRate, { c.speed, c.semitones, c.keepPitch, c.reversed, c.edits }, job); c.source = s.first; c.dry = s.second; } catch (const Cancelled&) { throw; } catch (const std::exception&) {} }
+        for (auto& id : ids) for (auto& c : q.edit (id)->clips) if (const auto m = q.media.find (c.mediaId); m != q.media.end() && present (m->second.source)) { /* found in the cache when nothing has changed, and made again when the recording or the way of editing has */ try { const auto s = renderRecipe (m->second.source, q.sampleRate, { c.speed, c.semitones, c.keepPitch, c.reversed, c.edits }, job); c.source = s.first; c.dry = s.second; } catch (const Cancelled&) { throw; } catch (const std::exception& e) { r.unmade.addIfNotAlreadyThere (c.name.isEmpty() ? m->second.name : c.name); r.why = String::fromUTF8 (e.what()); c.source = c.dry = Source(); /* rather silent than something else that lies there */ } }
         host.tryOut (q, job.part (0.99, 1, "Trying the plugins out")); return r;
     }, [this, f, unsaved, before = current, was, copy] (const Result& r)
     {
         auto show = [this, f, unsaved, r, was, copy] { replace (r.project, f, unsaved); onDisk = was; recovered = copy; if (copy != File()) ownCopies.insert (copy.getFullPathName()); if (f != File()) remember (f); if (! r.missing.isEmpty()) { const bool gone = ! missing().empty(); say ((gone ? "Could not find: " : "Changed since last time: ") + r.missing.joinIntoString (", ") + (gone ? ". Those clips stay silent until you show where the files are." : ""), gone, gone ? "Search a folder..." : "", [this] { if (openDialog) openDialog ("search", {}); }); }
             if (! r.worn.isEmpty()) say ("The copies of these recordings in the cache are damaged, and the recordings are not where they were: " + r.worn.joinIntoString (", ") + ". What is left of them is played.", true, "Search a folder...", [this] { if (openDialog) openDialog ("search", {}); });
+            if (! r.unmade.isEmpty()) say ("These clips could not be prepared, so they are silent: " + r.unmade.joinIntoString (", ") + ". " + r.why + ". Your edits are kept. Open the project again when that is solved.", true);
             if (const auto far = strangePlaces (r.project, f); ! far.isEmpty() && ! r.missing.isEmpty()) askForPlaces (far, [this, f] { if (f != File()) open (f); }); tellMissingPlugins(); };
         if (current == before) show(); else safely (show); // the old project was changed while this one loaded
     });
@@ -166,14 +167,22 @@ void Session::collect()
 }
 
 /* ---------- export ---------- */
+/** Names of the plugins that a project uses, without the bypassed ones, for which something is true. */
+template <typename F> static juce::StringArray pluginsWhere (const Project& p, const Engine& e, F test) { juce::StringArray r; auto look = [&] (const std::vector<Effect>& fx) { for (auto& x : fx) if (x.type == FxType::plugin && ! x.bypass && test (e.processor (x.id))) r.addIfNotAlreadyThere (x.pluginName.isEmpty() ? String ("a plugin without a name") : x.pluginName); }; look (p.master->effects); for (auto& t : p.tracks) { look (t->effects); for (auto& c : t->clips) look (c.effects); } return r; }
+juce::StringArray notRunning (const Project& p, const Engine& e) { return pluginsWhere (p, e, [] (const Processor* q) { return q == nullptr; }); }
+/** A plugin that fails halfway changes everything after it. Nobody would hear of that, so there is no file rather than such a one. */
+void mustHaveWorked (const Project& p, const Engine& e)
+{
+    const auto bad = pluginsWhere (p, e, [] (const Processor* q) { return q != nullptr && ! q->works(); }); if (! bad.isEmpty()) throw std::runtime_error ((bad.joinIntoString (" and ") + (bad.size() == 1 ? " has" : " have") + " crashed while the mix was rendered, so nothing was written. Start Yosegi again and try once more, or bypass " + (bad.size() == 1 ? "it" : "them")).toStdString());
+}
 static Clip clipFromSource (const Media& m) { Clip c; c.id = newId(); c.source = c.dry = m.source; c.length = m.source.frames; return c; }
 Range Session::exportRange (const ExportScope& s, double tail) const { if (s.kind == ExportScope::range && range) return *range; return { 0, current->end() + (int64) (tail * current->sampleRate) }; }
 double Session::exportSeconds (const ExportScope& s, double tail) const { if (s.kind == ExportScope::media) { int64 n = 0; for (auto& id : s.ids) if (auto it = current->media.find (id); it != current->media.end()) n += it->second.source.frames; return (double) n / current->sampleRate; } const auto r = exportRange (s, tail); return (double) (r.end - r.start) / current->sampleRate * (s.kind == ExportScope::tracks ? (double) s.ids.size() : 1); }
 
 Jobs::Ptr Session::runExport (const ExportScope& scope, const ExportSettings& s, const std::vector<Target>& targets, std::function<void (std::vector<Exported>)> done, std::function<void (const String&)> ended)
 {
-    struct Item { String name; std::shared_ptr<Render> render; Source direct; int64 a, b; Target out; }; std::vector<Item> items; const auto p = withPluginState(); const auto r = exportRange (scope, s.tail); size_t k = 0;
-    auto add = [&] (const String& name, const Project& q, const String& target, int64 a, int64 b) { items.push_back ({ name, std::make_shared<Render> (q, target, &plugins), {}, a, b, targets.at (k++) }); items.back().render->mono = s.channels == 1; };
+    struct Item { String name; std::shared_ptr<Render> render; Source direct; int64 a, b; Target out; Project from {}; String note {}; }; std::vector<Item> items; const auto p = withPluginState(); const auto r = exportRange (scope, s.tail); size_t k = 0;
+    auto add = [&] (const String& name, const Project& q, const String& target, int64 a, int64 b) { items.push_back ({ name, std::make_shared<Render> (q, target, &plugins), {}, a, b, targets.at (k++) }); auto& it = items.back(); it.render->mono = s.channels == 1; it.from = q; if (const auto off = notRunning (q, it.render->engine); ! off.isEmpty()) it.note = "Made without " + off.joinIntoString (" and ") + (off.size() == 1 ? ", which is" : ", which are") + " not running on this computer"; };
     if (scope.kind == ExportScope::tracks) { for (auto& id : scope.ids) if (auto* t = p.track (id)) add (t->name, p, id, r.start, r.end); }
     else if (scope.kind == ExportScope::media) { for (auto& id : scope.ids) { const auto& m = p.media.at (id); if (! s.normalise) { items.push_back ({ m.name, nullptr, m.source, 0, m.source.frames, targets.at (k++) }); continue; } Project q; q.sampleRate = p.sampleRate; auto t = makeTrack ("x", 0); t.clips = { clipFromSource (m) }; q.add (t); add (m.name, q, "master", 0, m.source.frames); } } // untouched files go straight to the encoder
     else add (p.name, p, "master", r.start, r.end);
@@ -183,13 +192,13 @@ Jobs::Ptr Session::runExport (const ExportScope& scope, const ExportSettings& s,
         {
             const auto& it = items[i]; auto part = [&, i] (double lo, double hi, const String& what) { return [&job, i, n, lo, hi, what] (double v, const String& m) { job.update (((double) i + lo + (hi - lo) * v) / n, m.isEmpty() ? what : m); }; }; Exported x; Source src = it.direct; const auto temp = Folders::temporary().getChildFile (newId() + ".f32"); struct Clean { File f; ~Clean() { f.deleteFile(); } } clean { temp };
             const auto flat = Folders::temporary().getChildFile (newId() + ".f32"), next = it.out.file.getSiblingFile (it.out.file.getFileNameWithoutExtension() + "." + newId().substring (0, 8) + ".new" + it.out.file.getFileExtension()); const Clean also { flat }, too { next }; LoudnessReport first; const bool level = it.render && s.normalise; const double drawn = it.render ? 0.5 : 0;
-            if (it.render) { const auto show = part (0, drawn, "Rendering " + it.name); first = bounceToFile (*it.render, it.a, it.b, level ? flat : temp, std::nullopt, { [show] (double v) { show (v, {}); }, job.cancelled }); src = { temp.getFullPathName(), it.b - it.a, 2 }; if (level && ! std::isfinite (first.integrated)) throw std::runtime_error ("The mix is silent or shorter than 0.4 seconds, so its loudness cannot be set"); }
+            if (it.render) { const auto show = part (0, drawn, "Rendering " + it.name); first = bounceToFile (*it.render, it.a, it.b, level ? flat : temp, std::nullopt, { [show] (double v) { show (v, {}); }, job.cancelled }); mustHaveWorked (it.from, it.render->engine); src = { temp.getFullPathName(), it.b - it.a, 2 }; if (level && ! std::isfinite (first.integrated)) throw std::runtime_error ("The mix is silent or shorter than 0.4 seconds, so its loudness cannot be set"); }
             auto e = s; if (! single || e.tags["title"].isEmpty()) e.tags["title"] = single ? title : it.name; const Job rest { part (drawn, 1, "Encoding " + it.name), job.cancelled, job.paused }; Checked r; if (it.out.file.exists() && ! it.out.replace) throw std::runtime_error ((it.out.file.getFileName() + " is already there").toStdString());
             // It gets its name when it has been read back. With a loudness target its peaks have to be right as well.
             const Ceiling top { s.ceiling, s.strict, level, it.render ? first.truePeakDb : -INFINITY }; if (level) r = underCeiling (top, [&] (double limiter, double down, const Job& j) { const auto set = j.part (0, 0.4, "Setting the loudness"); levelFile (flat, src.frames, rate, first.integrated, temp, { s.lufs - down, limiter }, s.channels == 1, { [&set] (double v) { set.update (v); }, job.cancelled }); return encode (src, rate, e, next, j.part (0.4, 1), true); }, rest);
             else if (s.strict) r = underCeiling (top, [&] (double, double down, const Job& j) { Temps own; return encode (down > 0 ? turned (src, -down, own, j.part (0, 0.2, "Turning it down")) : src, rate, e, next, j.part (0.2, 1), true); }, rest);
             else { r.made = encode (src, rate, e, next, rest.part (0, 0.85), true); try { r.loudness = measureFile (next, rest.part (0.85, 1, "Checking " + it.name)); } catch (const Cancelled&) { throw; } catch (const std::exception&) {} /* the file is good, only its loudness stays unknown */ }
-            job.check(); putInPlace (next, it.out.file, it.out.replace); x.file = it.out.file; x.bytes = r.made.bytes; x.clipped = r.made.clipped; x.info = r.made.info; x.loudness = r.loudness; if (level || s.strict) x.note = r.note (top); out.push_back (x);
+            job.check(); putInPlace (next, it.out.file, it.out.replace); x.file = it.out.file; x.bytes = r.made.bytes; x.clipped = r.made.clipped; x.info = r.made.info; x.loudness = r.loudness; if (level || s.strict) x.note = r.note (top); if (it.note.isNotEmpty()) x.note = x.note.isEmpty() ? it.note : it.note + ". " + x.note; out.push_back (x);
         } return out;
     }, std::move (done), Jobs::light, std::move (ended));
 }

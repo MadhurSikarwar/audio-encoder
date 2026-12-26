@@ -39,7 +39,7 @@ public:
     }
     ~Hosted() override { { const juce::ScopedLock sl (Running::get().lock); Running::get().all.erase (this); } if (! usable() || ! guarded ([&] { plugin->releaseResources(); plugin.reset(); })) plugin.release(); /* rather lost than touched again */ }
     /** False once the plugin has failed, or while it hangs. */
-    bool usable() const { return ! failed && ! hangs(); }
+    bool usable() const { return ! failed && ! hangs(); } bool works() const override { return usable(); }
     bool hangs() const { const auto t = since.load(); return t != 0 && juce::Time::getMillisecondCounter() - t > 4000; }
     int latency() const override { return delay; }
     void update (const FxParams&) override {}

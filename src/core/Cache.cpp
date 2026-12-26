@@ -41,7 +41,7 @@ Source cachedSound (const char* kind, const String& recipe, int channels, int64 
 {
     const auto made = fingerprint (recipe); const auto f = Folders::cache (kind).getChildFile (made.substring (0, 40) + ".f32"); const Source r { f.getFullPathName(), frames, channels }; juce::InterProcessLock lock ("yosegi-cache-" + f.getFileNameWithoutExtension()); while (! lock.enter (100)) job.check();
     if (const auto c = lookAtCached (f, channels, job); c.state == CachedSound::good && c.made == made && c.frames == frames) return r;
-    const auto part = f.getSiblingFile (f.getFileNameWithoutExtension() + "." + newId().substring (0, 6) + ".part"); struct Clean { File f; ~Clean() { f.deleteFile(); } } clean { part }; make (part); if (part.getSize() != frames * 4 * channels) fail ("The edited clip is incomplete"); publishCached (part, f, channels, made, recipe, job); return r;
+    const auto part = f.getSiblingFile (f.getFileNameWithoutExtension() + "." + newId().substring (0, 6) + ".part"); struct Clean { File f; ~Clean() { f.deleteFile(); } } clean { part }; needRoom (part.getParentDirectory(), frames * 4 * channels); make (part); if (part.getSize() != frames * 4 * channels) fail ("The edited clip is incomplete"); publishCached (part, f, channels, made, recipe, job); return r;
 }
 
 /** Moves a folder out of the way before deleting it, so that nobody finds half of it. Leaves one alone that is in use. */

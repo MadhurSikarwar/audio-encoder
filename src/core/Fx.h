@@ -34,6 +34,8 @@ public:
     /** True for instruments, which make sound rather than change it. */
     virtual bool generates() const { return false; }
     virtual int latency() const { return 0; }
+    /** False once it has failed, so that the sound passes it unchanged. */
+    virtual bool works() const { return true; }
     /** Parameters of hosted plugins, all from 0 to 1. Built-in effects are automated through update. */
     virtual void automate (int /*index*/, double /*value*/) {}
     virtual int paramCount() const { return 0; }
