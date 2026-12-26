@@ -169,7 +169,11 @@ juce::uint32 replaceHeld (const juce::File& part, const juce::File& target, cons
     const auto away = target.getSiblingFile (asideName (target, juce::Uuid().toString().substring (0, 8))); const bool moved = rename (old, away.getFullPathName(), FileRenameInfo, 0); const auto e = moved ? 0u : std::max (1u, (juce::uint32) GetLastError()); CloseHandle (old); if (! moved) return e; saveStep (5);
     if (moveToNew (part, target)) { aside = away; return 0; } const auto why = std::max (1u, (juce::uint32) GetLastError()); if (moveToNew (away, target)) return why; aside = away; return ERROR_ALREADY_EXISTS;
 }
-static juce::File lyingAside (const juce::File& target) { juce::File newest; for (auto& f : target.getParentDirectory().findChildFiles (juce::File::findFiles, false, asideName (target, "????????"))) if (newest == juce::File() || f.getLastModificationTime() > newest.getLastModificationTime()) newest = f; return newest; }
+std::vector<juce::File> leftBeside (const juce::File& target, const juce::String& ending)
+{
+    std::vector<juce::File> r; const auto start = target.getFileName() + "."; for (auto& f : target.getParentDirectory().findChildFiles (juce::File::findFiles, false)) if (const auto n = f.getFileName(); n.length() == start.length() + 8 + ending.length() && n.startsWithIgnoreCase (start) && n.endsWithIgnoreCase (ending) && n.substring (start.length(), start.length() + 8).containsOnly ("0123456789abcdefABCDEF")) r.push_back (f); return r;
+}
+static juce::File lyingAside (const juce::File& target) { juce::File newest; for (auto& f : leftBeside (target, ".before")) if (newest == juce::File() || f.getLastModificationTime() > newest.getLastModificationTime()) newest = f; return newest; }
 bool putBack (const juce::File& target, bool locked)
 {
     if (target.exists() || lyingAside (target) == juce::File()) return false; std::unique_ptr<SaveLock> lock; if (! locked) { lock = std::make_unique<SaveLock> (target, 5000); if (! lock->handle || target.exists()) return false; } const auto f = lyingAside (target); return f != juce::File() && moveToNew (f, target);

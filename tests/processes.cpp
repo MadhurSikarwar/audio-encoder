@@ -94,12 +94,18 @@ TEST ("processes: saving that ends at any of its steps")
 {
     for (int way : { 0, 1, 2 }) for (int step = 0; step <= 7; ++step)
     {
-        const bool twoSteps = way != 0; const auto where = "way " + String (way) + ", step " + String (step), old = page (0, 0, 40000), older = page (2, 2, 100), next = page (1, 1, 50000); const auto d = folder ("stopped"), f = d.getChildFile ("song.yosegi"), bak = d.getChildFile ("song.yosegi.bak"); f.replaceWithText (old, false, false, "\n"); bak.replaceWithText (older, false, false, "\n");
+        const bool twoSteps = way != 0; const auto where = "way " + String (way) + ", step " + String (step), old = page (0, 0, 40000), older = page (2, 2, 100), next = page (1, 1, 50000); const auto d = folder ("stopped"), f = d.getChildFile (step % 2 ? "Kayada, take 2; Ravi's [best] song.yosegi" : "song.yosegi"), bak = f.getSiblingFile (f.getFileName() + ".bak"); f.replaceWithText (old, false, false, "\n"); bak.replaceWithText (older, false, false, "\n");
         int code = 0; { Child c ({ "child:stopat", f.getFullPathName(), String (step), String (way) }); code = c.wait(); } that (code == (step == 0 || (step == 5 && ! twoSteps) ? 0 : 42), "it ended there", where + ": " + String (code), __LINE__); const bool gone = ! f.existsAsFile(); that (gone == (twoSteps && step == 5), "the name is only free between the two steps", where, __LINE__); that (putBack (f) == gone, "and is given back", where, __LINE__);
         const auto now_ = f.loadFileAsString(), before = bak.loadFileAsString(); that (now_ == (step >= 1 && step <= 5 && ! (step == 5 && ! twoSteps) ? old : next), "a whole version", where + ", " + String (now_.length()), __LINE__); that (before == older || before == old, "and a whole one before it", where, __LINE__); const auto r = writeSafely (f, "after", bak, 3, { Expected::content, contentHash (f, {}) }); that (r.ok && f.loadFileAsString() == "after" && bak.loadFileAsString() == now_, "it can be saved again", where + ": " + r.problem, __LINE__);
     }
     // Not over one that may only be read, whichever way.
     const auto f = folder ("stopped").getChildFile ("fixed.yosegi"); f.replaceWithText ("fixed"); f.setReadOnly (true); for (bool two : { false, true }) CHECK (! writeSafely (f, "x", {}, 1, two ? Expected { Expected::content, contentHash (f, {}) } : Expected()).ok); f.setReadOnly (false); CHECK (f.loadFileAsString() == "fixed" && f.getParentDirectory().getNumberOfChildFiles (File::findFiles) == 1);
+}
+/** JUCE takes a pattern apart at each comma and semicolon, so a name must never become one. */
+TEST ("processes: a name with a comma in it touches nothing else")
+{
+    const auto d = folder ("commas"); const auto old = juce::Time::getCurrentTime() - juce::RelativeTime::hours (3); juce::StringArray names { "take.wav", "Kayada", "song.yosegi.12345678.part", "notes.txt" }; for (auto& n : names) { const auto f = d.getChildFile (n); f.replaceWithText ("mine"); f.setLastModificationTime (old); }
+    for (auto* n : { "take.wav, edited.yosegi", "Kayada; take 2.yosegi", "notes.txt,song.yosegi" }) { const auto f = d.getChildFile (n), bak = f.getSiblingFile (f.getFileName() + ".bak"); const auto left = f.getSiblingFile (f.getFileName() + ".abcdef01.part"); left.replaceWithText ("half"); left.setLastModificationTime (old); CHECK (writeSafely (f, "one", bak).ok && writeSafely (f, "two", bak).ok && bak.loadFileAsString() == "one"); that (! left.exists(), "its own leftovers go", n, __LINE__); } for (auto& n : names) that (d.getChildFile (n).loadFileAsString() == "mine", "a file beside it is still there", n, __LINE__);
 }
 /** Where the drives of other people are: a share, a memory stick. */
 TEST ("processes: drives of other kinds")

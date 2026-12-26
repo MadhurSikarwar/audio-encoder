@@ -68,6 +68,8 @@ struct SaveLock { SaveLock (const juce::File& target, int ms); ~SaveLock(); void
 /** Puts a new file in the place of the one that is held. Returns 0, what Windows says is wrong, or `replacedMeanwhile` when another file has the name by now. Then nothing has changed.
     Windows cannot replace a certain file and no other. In one step, somebody who puts another file here right between looking and replacing loses it, unseen. So where that matters (`surely`), and on drives that know no other way, there are two: the file that is held is moved to `aside`, and the new one takes the free name. Whoever takes that first is not replaced: then this returns ERROR_ALREADY_EXISTS (183), and the old file stays at `aside`. If the program ends between the two, putBack gives the file its name back. */
 juce::uint32 replaceHeld (const juce::File& part, const juce::File& target, const FileGuard& held, bool surely, juce::File& aside); constexpr juce::uint32 replacedMeanwhile = 1006;
+/** Files that saving has left beside another: its name, a point, eight letters, and an ending such as ".part". The names are compared here. As a pattern, a name with a comma or a semicolon in it would be several, and could mean a recording of somebody. */
+std::vector<juce::File> leftBeside (const juce::File&, const juce::String& ending);
 /** Gives a file its name back, when a program ended while that was aside. True when it did. Waits for somebody who is saving it right now, unless whoever asks holds the lock for that already. */
 bool putBack (const juce::File& target, bool locked = false);
 /** For tests: the program ends itself at this step of saving a file (1 to 7), and Windows pretends not to know how to replace a file in one step. */
