@@ -25,7 +25,7 @@ void Audio::sync (const Project& p)
     if (p.sampleRate != (int) projectRate)
     {
         auto e = std::make_unique<Engine> (p.sampleRate, &plugins); auto n = std::make_unique<Player> (*e); plugins.closeAll();
-        /* The one who reads ahead may wait for a slow disk. The sound card does not wait for that: it plays the old engine until it takes the new one. */ n->level = play->level.load(); previewWanted = 0; referenceOn = false; { const std::lock_guard g (prefetchLock); eng.swap (e); play.swap (n); } projectRate = p.sampleRate; change ([this] (Scene& s) { s.play = play.get(); s.rate = projectRate; s.preview.reset(); s.reference.reset(); }); settle(); n.reset(); e.reset();
+        /* The one who reads ahead may wait for a slow disk. The sound card does not wait for that: it plays the old engine until it takes the new one. */ n->level = play->level.load(); previewWanted = 0; referenceOn = false; { const std::lock_guard g (prefetchLock); eng.swap (e); play.swap (n); projectRate = p.sampleRate; } change ([this] (Scene& s) { s.play = play.get(); s.rate = projectRate; s.preview.reset(); s.reference.reset(); }); settle(); n.reset(); e.reset();
     }
     eng->setProject (p); play->setLoop (p.loop && (! rec || loopTakes), p.loopStart, p.loopEnd); anyMonitor = std::any_of (p.tracks.begin(), p.tracks.end(), [] (auto& t) { return t->monitor || (playsNotes (*t) && t->armed); }); { const auto* k = p.track (keyboardTrack); keyboardListens = k && playsNotes (*k); } eng->midiHash = Engine::hash (keyboardTrack); updateMonitoring(); if (auto next = std::make_shared<const TempoMap> (p); ! (*next == *wanted.tempo)) change ([&] (Scene& s) { s.tempo = next; });
 }
