@@ -68,14 +68,15 @@ String placeMidi (Project& p, const String& trackId, const std::vector<TimedMess
 std::vector<MidiFileTrack> readMidi (const juce::File& f, Project& p)
 {
     juce::FileInputStream in (f); juce::MidiFile file; if (! in.openedOk() || ! file.readFrom (in)) throw std::runtime_error (("This MIDI file cannot be read: " + f.getFileName()).toStdString()); const int ppq = file.getTimeFormat(); if (ppq <= 0) throw std::runtime_error ("MIDI files timed in film frames are not supported");
-    struct Change { double tick, bpm; }; std::vector<Change> tempo; int perBar = 4; for (int i = 0; i < file.getNumTracks(); ++i) for (auto* e : *file.getTrack (i)) { if (e->message.isTempoMetaEvent()) tempo.push_back ({ e->message.getTimeStamp(), 60 / e->message.getTempoSecondsPerQuarterNote() }); else if (e->message.isTimeSignatureMetaEvent()) { int n, d; e->message.getTimeSignatureInfo (n, d); if (e->message.getTimeStamp() == 0) perBar = std::max (1, n * 4 / std::max (1, d)); } }
+    struct Change { double tick, bpm; }; std::vector<Change> tempo; int perBar = 4; /* the same limits as in a project: a file can hold a tempo of nothing, or of sixty million */ auto bpmOf = [] (double secs) { return secs > 0 ? juce::jlimit (1.0, 999.0, 60 / secs) : 120.0; }; for (int i = 0; i < file.getNumTracks(); ++i) for (auto* e : *file.getTrack (i)) { if (e->message.isTempoMetaEvent()) tempo.push_back ({ e->message.getTimeStamp(), bpmOf (e->message.getTempoSecondsPerQuarterNote()) }); else if (e->message.isTimeSignatureMetaEvent()) { int n, d; e->message.getTimeSignatureInfo (n, d); if (e->message.getTimeStamp() == 0) perBar = juce::jlimit (1, 32, n * 4 / std::max (1, d)); } }
     std::stable_sort (tempo.begin(), tempo.end(), [] (auto& a, auto& b) { return a.tick < b.tick; }); if (tempo.empty() || tempo.front().tick > 0) tempo.insert (tempo.begin(), { 0, 120 });
-    if (p.bpm <= 0) { p.bpm = tempo[0].bpm; p.beatsPerBar = perBar; p.beatOffset = 0; p.tempos.clear(); double at = 0; for (size_t i = 1; i < tempo.size(); ++i) { at += (tempo[i].tick - tempo[i - 1].tick) / ppq * 60 / tempo[i - 1].bpm * p.sampleRate; if (tempo[i].bpm != tempo[i - 1].bpm) p.tempos.push_back ({ (int64) std::llround (at), tempo[i].bpm, perBar }); } }
+    if (p.bpm <= 0) { p.bpm = tempo[0].bpm; p.beatsPerBar = perBar; p.beatOffset = 0; p.tempos.clear(); double at = 0; for (size_t i = 1; i < tempo.size(); ++i) { at += (tempo[i].tick - tempo[i - 1].tick) / ppq * 60 / tempo[i - 1].bpm * p.sampleRate; if (at > (double) maxFrames) break; if (tempo[i].bpm != tempo[i - 1].bpm) p.tempos.push_back ({ (int64) std::llround (at), tempo[i].bpm, perBar }); } }
     // Notes keep their beats, whatever tempo the project has. Beats are counted directly, since a change inside a bar would start a new one.
     const TempoMap map (p); auto frame = [&] (double tick) { return (int64) std::llround (map.frame (tick / ppq)); }; std::vector<MidiFileTrack> out;
     for (int i = 0; i < file.getNumTracks(); ++i)
     {
         std::map<int, std::vector<TimedMessage>> channels; String name; double last = 0; for (auto* e : *file.getTrack (i)) { const auto& m = e->message; if (m.isTrackNameEvent()) name = m.getTextFromTextMetaEvent(); if (m.getChannel() == 0 || m.getRawDataSize() < 2) continue; const auto* d = m.getRawData(); channels[m.getChannel()].push_back ({ frame (m.getTimeStamp()), (juce::uint8) (d[0] & 0xf0), d[1], (juce::uint8) (m.getRawDataSize() > 2 ? d[2] : 0) }); last = std::max (last, m.getTimeStamp()); }
+        if (! (map.frame (last / ppq) < (double) maxFrames)) throw std::runtime_error (("This MIDI file is longer than anybody can play: " + f.getFileName()).toStdString());
         for (auto& [channel, events] : channels)
         {
             MidiFileTrack t; t.drums = channel == 10; t.name = name.isNotEmpty() ? name : f.getFileNameWithoutExtension() + (file.getNumTracks() * channels.size() > 1 ? " " + String ((int) out.size() + 1) : String()); t.clip = midiClip (t.name, 0, 1); collectNotes (events, frame (last), t.clip.notes, t.clip.controls); if (t.clip.notes.empty()) continue;
@@ -93,6 +94,7 @@ void writeMidi (const Project& p, const juce::File& f)
     {
         if (! playsNotes (*t)) continue; juce::MidiMessageSequence s; auto n = juce::MidiMessage::textMetaEvent (3, t->name); n.setTimeStamp (0); s.addEvent (n); channel = channel % 16 + 1; if (channel == 10) ++channel; const auto part = midiPart (*t); for (auto& e : part->events) { juce::MidiMessage m = e.status == 0xd0 ? juce::MidiMessage (0xd0 | (channel - 1), e.a) : juce::MidiMessage (e.status | (channel - 1), e.a, e.b); m.setTimeStamp (tick (e.frame)); s.addEvent (m); } s.updateMatchedPairs(); file.addTrack (s);
     }
-    f.deleteFile(); juce::FileOutputStream o (f); if (! o.openedOk() || ! file.writeTo (o)) throw std::runtime_error ("The MIDI file could not be written");
+    // The file from before stays until the new one is whole.
+    const juce::TemporaryFile t (f); { juce::FileOutputStream o (t.getFile()); if (! o.openedOk() || ! file.writeTo (o) || (o.flush(), o.getStatus().failed())) throw std::runtime_error ("The MIDI file could not be written"); } if (! t.overwriteTargetFileWithTemporary()) throw std::runtime_error ("The MIDI file could not be written");
 }
 } // namespace yosegi

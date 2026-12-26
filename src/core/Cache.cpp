@@ -11,7 +11,7 @@ String fingerprint (const File& f, const Job& job)
 {
     struct Seen { int64 size, time; String sha; }; static juce::CriticalSection lock; static std::map<String, Seen> seen; const auto name = f.getFullPathName(); auto state = [&f] { return std::pair<int64, int64> (f.getSize(), f.getLastModificationTime().toMilliseconds()); }; const auto before = state();
     { const juce::ScopedLock l (lock); if (const auto i = seen.find (name); i != seen.end() && i->second.size == before.first && i->second.time == before.second) return i->second.sha; }
-    juce::FileInputStream in (f); if (! in.openedOk()) fail ("Cannot open " + name); Sha256 h; std::vector<char> buf (1 << 21); for (;;) { const int n = in.read (buf.data(), (int) buf.size()); if (n <= 0) break; h.add (buf.data(), (size_t) n); job.check(); } const auto sha = h.text();
+    juce::FileInputStream in (f); if (! in.openedOk()) fail ("Cannot open " + name); Sha256 h; std::vector<char> buf (1 << 21); int64 sum = 0; for (;;) { const int n = in.read (buf.data(), (int) buf.size()); if (n <= 0) break; h.add (buf.data(), (size_t) n); sum += n; job.check(); } if (sum < before.first) fail (name + " could not be read to its end"); /* a bad place on the disk, or a network that went away */ const auto sha = h.text();
     if (state() == before) { const juce::ScopedLock l (lock); if (seen.size() > 20000) seen.clear(); seen[name] = { before.first, before.second, sha }; } return sha;
 }
 

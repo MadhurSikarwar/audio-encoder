@@ -442,7 +442,7 @@ void Session::followSlicing()
     // Nobody waits for clips that are no longer chosen.
     for (auto& q : slicing->parts) if (q.job && ! q.map && std::none_of (next.begin(), next.end(), [&] (auto& n) { return n.job == q.job; })) jobs.cancel (q.job->id); slicing->parts = std::move (next); if (slicing->parts.empty()) slicing.reset();
 }
-void Session::endSlicing() { for (auto& p : slicing->parts) if (p.job && ! p.map) jobs.cancel (p.job->id); lastSlicing = *slicing; slicing.reset(); }
+void Session::endSlicing() { if (! slicing) return; for (auto& p : slicing->parts) if (p.job && ! p.map) jobs.cancel (p.job->id); lastSlicing = *slicing; slicing.reset(); }
 void Session::startSlicing (Slicing::Mode m)
 {
     if (slicing) stopSlicing(); Slicing z = lastSlicing; z.mode = m; z.parts.clear(); z.picked = false; z.only.clear(); z.range.reset(); z.tracks.clear();

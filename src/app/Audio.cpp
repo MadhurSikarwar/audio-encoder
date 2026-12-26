@@ -137,8 +137,13 @@ void Audio::audioDeviceIOCallbackWithContext (const float* const* in, int nIn, f
     else
     {
         // The sound card runs at another rate than the project, so the mix is converted on the way out.
-        const double ratio = projectRate / deviceRate; const int want = (int) std::ceil (n * ratio) + 4, open = play->monitoring ? std::min (nIn, mic.getNumChannels()) : 0; const float* const* mics = nullptr; if (open > 0) mics = hearInput (in, open, n, want < (int) feed[0].size() ? std::max (0, want - fed) : 0); else held = -1; if (want > fed && want < (int) feed[0].size()) { for (int i = 0; i < liveCount; ++i) live[(size_t) i].offset = std::min (live[(size_t) i].offset, want - fed - 1); render (feed[0].data() + fed, feed[1].data() + fed, want - fed, { mics, mics ? open : 0, live.data(), liveCount, 0 }); if (nOut == 1) for (int i = fed; i < want; ++i) feed[0][(size_t) i] = (feed[0][(size_t) i] + feed[1][(size_t) i]) * 0.5f; fed = want; }
-        const int used = resample[0].process (ratio, feed[0].data(), L, n); if (nOut > 1) resample[1].process (ratio, feed[1].data(), R, n); fed = std::max (0, fed - used); for (auto& f : feed) std::memmove (f.data(), f.data() + used, (size_t) fed * sizeof (float));
+        // A long block at a low rate can need more than there is room for, so it is made in pieces.
+        const double ratio = projectRate / deviceRate; const int most = std::max (1, (int) ((double) feed[0].size() / 2 / ratio)); for (int done = 0; done < n;)
+        {
+            const int m = std::min (n - done, most), want = (int) std::ceil (m * ratio) + 4, open = play->monitoring ? std::min ({ nIn, mic.getNumChannels(), 32 }) : 0; const float* const* mics = nullptr; const float* from[32]; for (int c = 0; c < open; ++c) from[c] = in[c] + done; if (open > 0) mics = hearInput (from, open, m, std::max (0, want - fed)); else held = -1;
+            if (want > fed) { for (int i = 0; i < liveCount; ++i) live[(size_t) i].offset = std::min (live[(size_t) i].offset, want - fed - 1); render (feed[0].data() + fed, feed[1].data() + fed, want - fed, { mics, mics ? open : 0, live.data(), liveCount, 0 }); if (nOut == 1) for (int i = fed; i < want; ++i) feed[0][(size_t) i] = (feed[0][(size_t) i] + feed[1][(size_t) i]) * 0.5f; fed = want; liveCount = 0; }
+            const int used = resample[0].process (ratio, feed[0].data(), L + done, m); if (nOut > 1) resample[1].process (ratio, feed[1].data(), R + done, m); fed = std::max (0, fed - used); for (auto& f : feed) std::memmove (f.data(), f.data() + used, (size_t) fed * sizeof (float)); done += m;
+        }
     }
     for (int c = 2; c < nOut; ++c) std::fill_n (out[c], n, 0.f);
 }

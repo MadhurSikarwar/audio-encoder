@@ -40,6 +40,8 @@ int child (const juce::StringArray& a)
     // Starts a program that starts another, says which they are, and then hangs.
     if (a[0] == "child:tools") { Process p ({ windows ("cmd.exe"), "/c", "ping -n 90 127.0.0.1" }); const auto t = now(); while (p.members() < 2 && now() - t < 5000) juce::Thread::sleep (5); juce::StringArray ids; for (int id : p.ids()) ids.add (String (id)); f.replaceWithText (ids.joinIntoString (" ")); juce::Thread::sleep (60000); return 0; }
     if (a[0] == "child:lock") { const SaveLock l (f, 1000); if (! l.handle) return 5; f.getSiblingFile ("locked").create(); juce::Thread::sleep (turns); return 0; }
+    // Imports a recording into the cache that YOSEGI_HOME names, and writes down what went wrong.
+    if (a[0] == "child:import") { String said ("nothing"); try { importMedia (f, SR, {}); } catch (const std::exception& e) { said = String::fromUTF8 (e.what()); } f.getSiblingFile ("import said.txt").replaceWithText (said); return 0; }
     return 77;
 }
 

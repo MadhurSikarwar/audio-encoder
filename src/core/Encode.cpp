@@ -148,12 +148,13 @@ double truePeakOf (const Source& s, const Job& job)
     for (int c = 0; c < channels; ++c) { FinePeak ear; for (int64 i = 0; i < n + FinePeak::delay; ++i) { if ((i & 0xfffff) == 0) job.update ((c + (double) i / (double) n) / channels); const float v = i < n ? data[i * channels + c] : 0.f; ear.above = best * 0.6; best = std::max (best, ear.tick (std::isfinite (v) ? v : 0.f)); } } return gainToDb (best);
 }
 
-/** The loudness of more than two channels, from FFmpeg's meter. It knows what the rear channels weigh, and ours is made for stereo. */
-static LoudnessReport measureSurround (const juce::File& f, const MediaInfo& info, const Job& whole)
+/** The loudness of more than two channels, from FFmpeg's meter. It knows what the rear channels weigh, and ours is made for stereo. The peaks are read as closely as FinePeak does, while the sound passes by, because all channels of a long recording would fill the disk. */
+static LoudnessReport measureSurround (const juce::File& f, const MediaInfo& info, const Job& job)
 {
-    const auto job = whole.part (0, 0.5);     juce::StringArray a { toolPath ("ffmpeg"), "-hide_banner", "-nostdin", "-nostats", "-progress", "pipe:1", "-stats_period", "0.2" }; a.addArray (onlyFile (f)); a.addArray ({ "-map", "0:a:0", "-af", "ebur128=peak=true:framelog=quiet", "-f", "null", "-" }); const auto text = runTool (a, job, progressOf (job, 0, 1, std::max (0.01, info.duration), "")).fromLastOccurrenceOf ("Summary:", false, false); if (! text.contains ("I:")) throw std::runtime_error (("Could not measure " + f.getFileName()).toStdString());
-    auto value = [&text] (const char* name) { const auto v = text.fromFirstOccurrenceOf (name, false, false).trimStart(); return v.startsWith ("-inf") ? -INFINITY : v.getDoubleValue(); }; LoudnessReport r; r.integrated = value ("I:"); if (r.integrated <= -70) r.integrated = -INFINITY; r.range = value ("LRA:"); r.samplePeakDb = value ("Peak:");
-    Temps temp; const auto raw = temp (".all.f32"); a = { toolPath ("ffmpeg"), "-v", "error", "-nostdin", "-y" }; a.addArray (onlyFile (f)); a.addArray ({ "-map", "0:a:0", "-f", "f32le", raw.getFullPathName() }); runTool (a, whole); r.truePeakDb = truePeakOf ({ raw.getFullPathName(), raw.getSize() / (4 * info.channels), info.channels }, whole.part (0.6, 1)); return r;
+    juce::StringArray a { toolPath ("ffmpeg"), "-hide_banner", "-nostdin", "-nostats", "-progress", "pipe:1", "-stats_period", "0.2" }; a.addArray (onlyFile (f)); const String fine (info.sampleRate * (info.sampleRate > 96000 ? 4 : 8));
+    a.addArray ({ "-filter_complex", "[0:a:0]asplit=2[a][b];[a]ebur128=peak=true:framelog=quiet[x];[b]aresample=" + fine + ":resampler=soxr:precision=28:cutoff=0.99:osf=fltp,astats=measure_perchannel=none:measure_overall=Peak_level[y]", "-map", "[x]", "-f", "null", "-", "-map", "[y]", "-f", "null", "-" });
+    const auto all = runTool (a, job, progressOf (job, 0, 1, std::max (0.01, info.duration), "")), text = all.fromLastOccurrenceOf ("Summary:", false, false); if (! text.contains ("I:") || ! all.contains ("Peak level dB:")) throw std::runtime_error (("Could not measure " + f.getFileName()).toStdString());
+    auto value = [] (const String& t, const char* name) { const auto v = t.fromLastOccurrenceOf (name, false, false).trimStart(); return v.startsWith ("-inf") ? -INFINITY : v.getDoubleValue(); }; LoudnessReport r; r.integrated = value (text.upToFirstOccurrenceOf ("Threshold:", false, false), "I:"); if (r.integrated <= -70) r.integrated = -INFINITY; r.range = value (text, "LRA:"); r.samplePeakDb = value (text, "Peak:"); r.truePeakDb = std::max (r.samplePeakDb, value (all, "Peak level dB:")); return r;
 }
 
 LoudnessReport measureFile (const juce::File& f, const Job& job)

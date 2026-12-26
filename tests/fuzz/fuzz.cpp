@@ -41,7 +41,7 @@ extern "C" int LLVMFuzzerTestOneInput (const juce::uint8* d, size_t n)
     {
         case 'S': { juce::MemoryBlock m; if (pluginState (String::fromUTF8 ((const char*) rest, (int) size), m) && m.getSize() > size) wrong ("more settings than text"); break; }
         case 'C': cache (rest, size); break;
-        case 'M': { static const auto f = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("yosegi-fuzz-" + newId() + ".mid"); f.replaceWithData (rest, size); try { Project p; readMidi (f, p); } catch (const std::exception&) {} break; }
+        case 'M': { static const auto f = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("yosegi-fuzz-" + newId() + ".mid"); f.replaceWithData (rest, size); Project p; std::vector<MidiFileTrack> all; try { all = readMidi (f, p); } catch (const std::exception&) { break; } if (! (p.bpm >= 1 && p.bpm <= 999) || p.beatsPerBar < 1 || p.beatsPerBar > 32) wrong ("a tempo"); for (auto& t : p.tempos) if (! (t.bpm >= 1 && t.bpm <= 999) || t.frame < 0 || t.frame > maxFrames) wrong ("a change of tempo"); for (auto& t : all) { if (t.clip.length < 1 || t.clip.end() > 2 * maxFrames) wrong ("a clip of notes"); for (auto& x : t.clip.notes) if (x.start < 0 || x.length < 1 || x.pitch < 0 || x.pitch > 127 || x.velocity < 1 || x.velocity > 127) wrong ("a note"); auto k = makeTrack ("k", 0, Track::Kind::instrument); k.clips = { t.clip }; if (p.tracks.size() < 4) p.add (k); } project (juce::JSON::toString (toVar (p))); break; }
         default: project (String::fromUTF8 ((const char*) d, (int) n));
     }
     return 0;

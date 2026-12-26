@@ -69,7 +69,6 @@ file(GLOB CORE_SOURCES CONFIGURE_DEPENDS src/core/*.cpp)
 add_library(yosegi_core STATIC ${CORE_SOURCES})
 target_include_directories(yosegi_core PUBLIC src)
 target_link_libraries(yosegi_core PUBLIC yosegi_juce bcrypt advapi32 PRIVATE yosegi_checks)
-target_compile_definitions(yosegi_core PRIVATE YOSEGI_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_precompile_headers(yosegi_core PRIVATE src/core/Juce.h)
 
 juce_add_binary_data(yosegi_assets SOURCES
@@ -88,7 +87,10 @@ target_sources(Yosegi PRIVATE src/app/Main.cpp)
 target_link_libraries(Yosegi PRIVATE yosegi_app)
 target_compile_definitions(Yosegi PRIVATE YOSEGI_VERSION="${PROJECT_VERSION}")
 file(GLOB HELPER_FILES ${CMAKE_SOURCE_DIR}/helper/*.py ${CMAKE_SOURCE_DIR}/helper/*.ps1 ${CMAKE_SOURCE_DIR}/helper/requirements*.txt)
-add_custom_command(TARGET Yosegi POST_BUILD COMMAND ${CMAKE_COMMAND} -E rm -rf $<TARGET_FILE_DIR:Yosegi>/helper COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:Yosegi>/helper COMMAND ${CMAKE_COMMAND} -E copy ${HELPER_FILES} $<TARGET_FILE_DIR:Yosegi>/helper)
+function(put_helper_beside target)
+    add_custom_command(TARGET ${target} POST_BUILD COMMAND ${CMAKE_COMMAND} -E rm -rf $<TARGET_FILE_DIR:${target}>/helper COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:${target}>/helper COMMAND ${CMAKE_COMMAND} -E copy ${HELPER_FILES} $<TARGET_FILE_DIR:${target}>/helper)
+endfunction()
+put_helper_beside(Yosegi)
 
 # The installer. scripts/package.ps1 adds the program itself to its end.
 juce_add_gui_app(YosegiSetup PRODUCT_NAME "YosegiSetup" COMPANY_NAME "Yosegi" VERSION ${PROJECT_VERSION} ICON_BIG assets/icon.png)
@@ -105,6 +107,7 @@ add_executable(yosegi_fake_python tests/fake/python.cpp)
 target_compile_features(yosegi_fake_python PRIVATE cxx_std_20)
 target_compile_definitions(yosegi_tests PRIVATE YOSEGI_FAKE_PYTHON="$<TARGET_FILE:yosegi_fake_python>")
 add_dependencies(yosegi_tests yosegi_fake_python)
+put_helper_beside(yosegi_tests)
 
 if(YOSEGI_FUZZ)
     add_executable(yosegi_fuzz tests/fuzz/fuzz.cpp)
@@ -127,3 +130,4 @@ target_link_libraries(yosegi_test_plugin PRIVATE juce::juce_audio_utils yosegi_o
 get_target_property(TEST_PLUGIN_FILE yosegi_test_plugin_VST3 JUCE_PLUGIN_ARTEFACT_FILE)
 target_compile_definitions(yosegi_window_tests PRIVATE YOSEGI_TEST_PLUGIN="${TEST_PLUGIN_FILE}" YOSEGI_FAKE_PYTHON="$<TARGET_FILE:yosegi_fake_python>")
 add_dependencies(yosegi_window_tests yosegi_test_plugin_VST3 yosegi_fake_python)
+put_helper_beside(yosegi_window_tests)

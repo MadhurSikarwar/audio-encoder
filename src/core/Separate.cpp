@@ -23,8 +23,8 @@ juce::File separationPython()
 static juce::File python() { return separationPython(); }
 juce::File helperFile (const String& name)
 {
-    // Beside the program when installed, or in the source folder during development.
-    const auto beside = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getSiblingFile ("helper").getChildFile (name); return beside.existsAsFile() ? beside : juce::File (YOSEGI_SOURCE_DIR).getChildFile ("helper").getChildFile (name);
+    // Beside the program and nowhere else. Another place could belong to somebody who puts another script there.
+    return juce::File::getSpecialLocation (juce::File::currentExecutableFile).getSiblingFile ("helper").getChildFile (name);
 }
 static juce::File script() { return helperFile ("separate.py"); }
 
