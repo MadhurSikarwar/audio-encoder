@@ -63,7 +63,7 @@ struct FakeCard : juce::AudioIODevice, juce::Thread
         constexpr int ring = 1 << 14; std::vector<float> loop (ring), L (block), R (block), I (block); int64 at = 0; auto next = std::chrono::steady_clock::now(); while (! threadShouldExit())
         {
             next += std::chrono::nanoseconds ((int64) (1e9 * block / wantRate)); for (int i = 0; i < block; ++i) I[(size_t) i] = whistle ? 0.25f * (float) std::sin (2 * pi * 1000 * (double) (at + i) / wantRate) : loop[(size_t) ((at + i - outDelay - inDelay) & (ring - 1))]; const float* in[] { I.data(), I.data() }; float* out[] { L.data(), R.data() }; client->audioDeviceIOCallbackWithContext (in, ins.countNumberOfSetBits(), out, 2, block, {});
-            if (hearing > 0) { heard.insert (heard.end(), L.begin(), L.end()); hearing -= block; } float m = top; for (int i = 0; i < block; ++i) { loop[(size_t) ((at + i) & (ring - 1))] = L[(size_t) i]; m = std::max (m, std::abs (L[(size_t) i])); } top = m; at += block; std::this_thread::sleep_until (next);
+            if (hearing > 0) { heard.insert (heard.end(), L.begin(), L.end()); hearing -= block; } float m = top; for (int i = 0; i < block; ++i) { loop[(size_t) ((at + i) & (ring - 1))] = L[(size_t) i]; m = std::max (m, std::abs (L[(size_t) i])); } top = m; at += block; while (! threadShouldExit() && std::chrono::steady_clock::now() < next) std::this_thread::sleep_until (std::min (next, std::chrono::steady_clock::now() + std::chrono::milliseconds (100)));
         }
     }
     juce::BigInteger ins, outs; bool opened = false; juce::AudioIODeviceCallback* client = nullptr;

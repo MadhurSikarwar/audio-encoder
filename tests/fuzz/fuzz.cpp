@@ -10,7 +10,7 @@ using namespace yosegi;
 
 namespace
 {
-[[noreturn]] void wrong (const char* what) { std::fprintf (stderr, "%s\n", what); std::abort(); }
+[[noreturn]] void wrong (const char* what) { std::fprintf (stderr, "FAILED %s\n", what); std::abort(); }
 bool plain (const String& id) { return safeName (id); }
 
 /** Whatever a project says, what is made of it has to be sound, stay the same when it is saved, and play. */

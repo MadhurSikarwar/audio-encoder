@@ -75,7 +75,7 @@ std::vector<MidiFileTrack> readMidi (const juce::File& f, Project& p)
     const TempoMap map (p); auto frame = [&] (double tick) { return (int64) std::llround (map.frame (tick / ppq)); }; std::vector<MidiFileTrack> out;
     for (int i = 0; i < file.getNumTracks(); ++i)
     {
-        std::map<int, std::vector<TimedMessage>> channels; String name; double last = 0; for (auto* e : *file.getTrack (i)) { const auto& m = e->message; if (m.isTrackNameEvent()) name = m.getTextFromTextMetaEvent(); if (m.getChannel() == 0 || m.getRawDataSize() < 2) continue; const auto* d = m.getRawData(); channels[m.getChannel()].push_back ({ frame (m.getTimeStamp()), (juce::uint8) (d[0] & 0xf0), d[1], (juce::uint8) (m.getRawDataSize() > 2 ? d[2] : 0) }); last = std::max (last, m.getTimeStamp()); }
+        std::map<int, std::vector<TimedMessage>> channels; String name; double last = 0; for (auto* e : *file.getTrack (i)) { const auto& m = e->message; if (m.isTrackNameEvent()) name = m.getTextFromTextMetaEvent(); if (m.getChannel() == 0 || m.getRawDataSize() < 2) continue; const auto* d = m.getRawData(); channels[m.getChannel()].push_back ({ frame (m.getTimeStamp()), (juce::uint8) (d[0] & 0xf0), (juce::uint8) (d[1] & 127), (juce::uint8) (m.getRawDataSize() > 2 ? d[2] & 127 : 0) }); last = std::max (last, m.getTimeStamp()); }
         if (! (map.frame (last / ppq) < (double) maxFrames)) throw std::runtime_error (("This MIDI file is longer than anybody can play: " + f.getFileName()).toStdString());
         for (auto& [channel, events] : channels)
         {
