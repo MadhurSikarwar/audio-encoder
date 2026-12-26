@@ -6,7 +6,7 @@
 #include <chrono>
 #include <iostream>
 
-extern "C" { __declspec(dllimport) struct HINSTANCE__* __stdcall GetModuleHandleW (const wchar_t*); __declspec(dllimport) int __stdcall CreateHardLinkW (const wchar_t*, const wchar_t*, struct _SECURITY_ATTRIBUTES*); __declspec(dllimport) unsigned char __stdcall CreateSymbolicLinkW (const wchar_t*, const wchar_t*, unsigned long); } // without the rest of windows.h
+extern "C" { __declspec(dllimport) int __stdcall QueryThreadCycleTime (void*, unsigned long long*); __declspec(dllimport) void* __stdcall GetCurrentThread(); __declspec(dllimport) struct HINSTANCE__* __stdcall GetModuleHandleW (const wchar_t*); __declspec(dllimport) int __stdcall CreateHardLinkW (const wchar_t*, const wchar_t*, struct _SECURITY_ATTRIBUTES*); __declspec(dllimport) unsigned char __stdcall CreateSymbolicLinkW (const wchar_t*, const wchar_t*, unsigned long); } // without the rest of windows.h
 
 using namespace yosegi;
 using juce::File; using juce::Point;
@@ -51,6 +51,8 @@ Clip clip (int track, int i = 0) { return gui ([=] { return session->project().t
 Project now() { return gui ([] { return session->project(); }); }
 
 /** A sound card that exists only here. Whatever it plays comes back at its input after the delay it reports, like a microphone in front of the speaker. */
+/** What the thread of the sound card does with memory while it is in our callback, and how long it stands still there. */
+namespace inside { static thread_local bool on = false; static std::atomic<int> taken { 0 }, given { 0 }; static std::atomic<bool> measure { false }; struct Block { float ms, waited; }; static std::vector<Block> blocks; static juce::uint64 cycles() { unsigned long long c = 0; QueryThreadCycleTime (GetCurrentThread(), &c); return c; } }
 struct FakeCard : juce::AudioIODevice, juce::Thread
 {
     static inline std::atomic<int> size { 480 }; /* of a block, when the card is opened */ int block = 480; static constexpr int outDelay = 600, inDelay = 300; static inline double wantRate = SR; static inline std::atomic<float> top { 0 }; static inline std::atomic<bool> whistle { false }; /* the microphone hears a steady 1 kHz tone instead of the speaker */ static inline std::vector<float> heard; static inline std::atomic<int> hearing { 0 }; /* samples still to be kept in `heard` */
@@ -60,9 +62,11 @@ struct FakeCard : juce::AudioIODevice, juce::Thread
     int getCurrentBufferSizeSamples() override { return block; } double getCurrentSampleRate() override { return wantRate; } int getCurrentBitDepth() override { return 32; } juce::BigInteger getActiveOutputChannels() const override { return outs; } juce::BigInteger getActiveInputChannels() const override { return ins; } int getOutputLatencyInSamples() override { return outDelay; } int getInputLatencyInSamples() override { return inDelay; }
     void run() override
     {
+        double perMs = 1; { const auto t = std::chrono::steady_clock::now(); const auto c = inside::cycles(); while (std::chrono::steady_clock::now() - t < std::chrono::milliseconds (4)) {} perMs = (double) (inside::cycles() - c) / std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - t).count(); }
         constexpr int ring = 1 << 14; std::vector<float> loop (ring), L (block), R (block), I (block); int64 at = 0; auto next = std::chrono::steady_clock::now(); while (! threadShouldExit())
         {
-            next += std::chrono::nanoseconds ((int64) (1e9 * block / wantRate)); for (int i = 0; i < block; ++i) I[(size_t) i] = whistle ? 0.25f * (float) std::sin (2 * pi * 1000 * (double) (at + i) / wantRate) : loop[(size_t) ((at + i - outDelay - inDelay) & (ring - 1))]; const float* in[] { I.data(), I.data() }; float* out[] { L.data(), R.data() }; client->audioDeviceIOCallbackWithContext (in, ins.countNumberOfSetBits(), out, 2, block, {});
+            next += std::chrono::nanoseconds ((int64) (1e9 * block / wantRate)); for (int i = 0; i < block; ++i) I[(size_t) i] = whistle ? 0.25f * (float) std::sin (2 * pi * 1000 * (double) (at + i) / wantRate) : loop[(size_t) ((at + i - outDelay - inDelay) & (ring - 1))]; const float* in[] { I.data(), I.data() }; float* out[] { L.data(), R.data() }; const bool measured = inside::measure; const auto from = std::chrono::steady_clock::now(); const auto c0 = measured ? inside::cycles() : 0; inside::on = measured; client->audioDeviceIOCallbackWithContext (in, ins.countNumberOfSetBits(), out, 2, block, {}); inside::on = false;
+            if (measured && inside::blocks.size() < inside::blocks.capacity()) { const auto used = (double) (inside::cycles() - c0) / perMs, ms = std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - from).count(); inside::blocks.push_back ({ (float) ms, (float) std::max (0.0, ms - used) }); }
             if (hearing > 0) { heard.insert (heard.end(), L.begin(), L.end()); hearing -= block; } float m = top; for (int i = 0; i < block; ++i) { loop[(size_t) ((at + i) & (ring - 1))] = L[(size_t) i]; m = std::max (m, std::abs (L[(size_t) i])); } top = m; at += block; while (! threadShouldExit() && std::chrono::steady_clock::now() < next) std::this_thread::sleep_until (std::min (next, std::chrono::steady_clock::now() + std::chrono::milliseconds (100)));
         }
     }
@@ -543,6 +547,18 @@ void presets()
     keep ("mp3"); keep ("flac"); check ("two presets", names() == "My export 1=mp3, My export 2=flac", names()); gui ([] { session->deletePreset ("export", "My export 1"); }); keep ("opus"); check ("a new one takes the place of none", names().contains ("My export 2=flac") && names().contains ("My export 1=opus"), names());
     file.replaceWithText ("{ \"My export 1\": { \"form"); keep ("wav"); const auto aside = work.getChildFile ("home").findChildFiles (File::findFiles, false, "presets-export (damaged)*"); check ("a damaged file is put aside and not written over", aside.size() == 1 && aside[0].loadFileAsString().contains ("My export 1") && names() == "My export 1=wav", names()); file.deleteFile(); for (auto& f : aside) f.deleteFile();
 }
+/** Everything that is swapped while it is heard, as fast as it goes, on a computer that has no processor to spare. The sound must not wait for any of it. */
+void contention()
+{
+    const int secs = std::max (4, juce::SystemStats::getEnvironmentVariable ("YOSEGI_CONTENTION_SECONDS", "8").getIntValue()); auto open = [] { gui ([] { auto s = session->audio.devices.getAudioDeviceSetup(); session->audio.devices.closeAudioDevice(); session->audio.devices.setAudioDeviceSetup (s, true); }); }; FakeCard::size = 128; inside::blocks.clear(); inside::blocks.reserve (1 << 17); open(); const auto media = now().media; std::vector<Source> sounds; for (auto& [k, m] : media) sounds.push_back (m.source); check ("there are sounds", sounds.size() > 1); if (sounds.size() < 2) return;
+    gui ([] { session->audio.openInputs (2); session->editTrack (session->project().tracks[0]->id, [] (Track& t) { t.armed = true; }); session->audio.setKeyboardTrack (session->project().tracks[0]->id, true); }); std::atomic<bool> done { false }; std::vector<std::thread> busy; for (unsigned i = 0; i < std::thread::hardware_concurrency(); ++i) busy.emplace_back ([&] { volatile double x = 1; while (! done) x = x * 1.0000001 + 1e-9; }); std::thread keys ([&] { for (int i = 0; ! done; ++i) { session->audio.note (40 + i % 40, i & 1 ? 100 : 0); if (i % 16 == 0) juce::Thread::sleep (1); } });
+    key (juce::KeyPress::homeKey); key (juce::KeyPress::spaceKey); rest (100); inside::taken = inside::given = 0; inside::measure = true; int rounds = 0; const auto until_ = juce::Time::getMillisecondCounter() + (juce::uint32) secs * 1000; std::vector<File> made;
+    while (juce::Time::getMillisecondCounter() < until_) { gui ([&] { auto& a = session->audio; const auto& x = sounds[(size_t) rounds % sounds.size()]; if (rounds % 3 == 0) a.preview (x, rounds % 7 * 1000); if (rounds % 3 == 1) a.setReference (&x, -6, rounds % 2 == 0); session->edit ([&] (Project& p) { p.bpm = 90 + rounds % 50; }, "contention"); if (rounds % 5 == 0) if (auto* b = find<ui::Button> (shell.get(), "Reset")) b->onClick(); if (rounds % 40 == 10) a.startRecording (session->project(), work.getChildFile ("contention")); if (rounds % 40 == 30) for (auto& t : a.stopRecording()) made.push_back (t.file); if (! a.player().playing()) a.player().play(); }); ++rounds; }
+    inside::measure = false; done = true; for (auto& t : busy) t.join(); keys.join(); gui ([] { session->audio.stopRecording(); session->audio.forgetPreview(); session->audio.setReference (nullptr, 0, false); }); key (juce::KeyPress::spaceKey); FakeCard::size = 480; open();
+    auto all = inside::blocks; auto at = [&] (double q, auto of) { std::vector<float> v; for (auto& b : all) v.push_back (of (b)); std::sort (v.begin(), v.end()); return v.empty() ? 0.f : v[(size_t) (q * (double) (v.size() - 1))]; }; auto wall = [] (const inside::Block& b) { return b.ms; }; auto still = [] (const inside::Block& b) { return b.waited; }; const double block = 1000.0 * 128 / SR; int late = 0; for (auto& b : all) late += b.ms > block;
+    printf ("     %d blocks of %.2f ms while %d things were swapped: p50 %.3f, p95 %.3f, p99 %.3f, p99.9 %.3f, longest %.3f ms, %d late\n     standing still: p99 %.3f, p99.9 %.3f, longest %.3f ms. Memory: %d taken, %d given back\n", (int) all.size(), block, rounds, at (0.5, wall), at (0.95, wall), at (0.99, wall), at (0.999, wall), at (1, wall), late, at (0.99, still), at (0.999, still), at (1, still), inside::taken.load(), inside::given.load()); fflush (stdout);
+    check ("many blocks were heard", all.size() > 500 && rounds > 50, String ((int) all.size()) + " and " + String (rounds)); check ("the sound thread takes no memory and gives none back", inside::taken == 0 && inside::given == 0, String (inside::taken.load()) + " and " + String (inside::given.load())); check ("hardly a block is late", late * 100 <= (int) all.size(), String (late)); bool whole = ! made.empty(); for (auto& f : made) whole = whole && f.existsAsFile(); check ("recordings were made meanwhile", whole, String ((int) made.size()));
+}
 /** The sound card runs at another rate, disappears and comes back, in the middle of a song. */
 void devices()
 {
@@ -557,6 +573,12 @@ void devices()
 }
 } // namespace
 
+#if ! defined (__SANITIZE_ADDRESS__)
+void* operator new (size_t n) { if (inside::on) ++inside::taken; if (auto* p = std::malloc (n ? n : 1)) return p; throw std::bad_alloc(); }
+void operator delete (void* p) noexcept { if (inside::on && p) ++inside::given; std::free (p); }
+void operator delete (void* p, size_t) noexcept { if (inside::on && p) ++inside::given; std::free (p); }
+#endif
+
 int main (int argc, char** argv)
 {
     if (argc > 2 && String (argv[1]) == lookAtPluginSwitch) { juce::ScopedJuceInitialiser_GUI init; const int r = lookAtPlugin (File (String (argv[2]))); std::_Exit (r); }
@@ -567,7 +589,7 @@ int main (int argc, char** argv)
     {
         try
         {
-            makeRecordings(); openShell(); const std::pair<const char*, void (*)()> all[] { { "import", import }, { "playback", playback }, { "look", appearance }, { "editing", editing }, { "selecting", selecting }, { "waveforms", waveforms }, { "volume", volumeLine }, { "brush", brush }, { "clipfx", clipEffects }, { "slices", slices }, { "handling", handling }, { "spectrogram", spectrogram }, { "effects", effects }, { "clips", clips }, { "curves", curves }, { "dynamic", dynamicEq }, { "separation", separation }, { "exporting", exporting }, { "recording", recording }, { "takes", takes }, { "long", longSong }, { "plugins", pluginsTest }, { "faulty", faultyPlugins }, { "devices", devices }, { "presets", presets }, { "untrusted", untrusted }, { "stale", stale }, { "project", project }, { "notes", notes }, { "instruments", realInstruments }, { "tempo", tempo }, { "sounds", sounds }, { "compare", compare }, { "lost", lost }, { "safety", safety }, { "batch", batch }, { "converting", converting }, { "queue", queueing }, { "inspecting", inspecting }, { "saving", saving }, { "tape", tape }, { "many", many }, { "tabs", tabs }, { "preview", preview }, { "monitor", monitoring } };
+            makeRecordings(); openShell(); const std::pair<const char*, void (*)()> all[] { { "import", import }, { "playback", playback }, { "look", appearance }, { "editing", editing }, { "selecting", selecting }, { "waveforms", waveforms }, { "volume", volumeLine }, { "brush", brush }, { "clipfx", clipEffects }, { "slices", slices }, { "handling", handling }, { "spectrogram", spectrogram }, { "effects", effects }, { "clips", clips }, { "curves", curves }, { "dynamic", dynamicEq }, { "separation", separation }, { "exporting", exporting }, { "recording", recording }, { "takes", takes }, { "long", longSong }, { "plugins", pluginsTest }, { "faulty", faultyPlugins }, { "contention", contention }, { "devices", devices }, { "presets", presets }, { "untrusted", untrusted }, { "stale", stale }, { "project", project }, { "notes", notes }, { "instruments", realInstruments }, { "tempo", tempo }, { "sounds", sounds }, { "compare", compare }, { "lost", lost }, { "safety", safety }, { "batch", batch }, { "converting", converting }, { "queue", queueing }, { "inspecting", inspecting }, { "saving", saving }, { "tape", tape }, { "many", many }, { "tabs", tabs }, { "preview", preview }, { "monitor", monitoring } };
             for (auto& [n, f] : all) if (only.isEmpty() || String (n) == "import" || juce::StringArray::fromTokens (only, ",", {}).contains (n)) { step = n; const auto t = juce::Time::getMillisecondCounter(); if (f != import) startOver(); try { f(); } catch (const Stop& e) { ++failed; std::cout << "FAIL " << step << " stopped: " << e.what() << std::endl; shot (String ("failure-") + step); if (f == import) throw; } if (f == import) imported = now(); quietEnd(); std::cout << "     " << n << " took " << (juce::Time::getMillisecondCounter() - t) / 1000.0 << " s" << std::endl; }
         }
         catch (const std::exception& e) { ++failed; std::cout << "FAIL " << step << " stopped: " << e.what() << std::endl; if (shell) shot (String ("failure-") + step); }

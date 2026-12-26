@@ -34,6 +34,13 @@ TEST ("quantising, tempo changes and MIDI files keep notes on their beats")
     const auto f = tempDir().getChildFile ("song.mid"); p.edit (id)->clips[0].controls = { { SR, 0xb0, 64, 127 } }; writeMidi (p, f); Project q; const auto tracks = readMidi (f, q); CHECK (tracks.size() == 1 && tracks[0].name == "keys"); CHECK_NEAR (q.bpm, 60, 0.01); CHECK (q.tempos.size() == 1 && std::abs (q.tempos[0].frame - SR * 4) < 3); const auto& n = tracks[0].clip.notes; CHECK (n.size() == 2 && std::abs (n[0].start - SR) < 60 && n[0].pitch == 60 && n[0].velocity == 90 && std::abs (n[1].start - SR * 2) < 60); CHECK (tracks[0].clip.controls.size() == 1);
     const auto back = projectFrom (juce::JSON::parse (juce::JSON::toString (toVar (p)))); CHECK (back.track (id)->clips[0].notes == p.track (id)->clips[0].notes && back.track (id)->clips[0].controls == p.track (id)->clips[0].controls && back.track (id)->kind == Track::Kind::instrument);
 }
+TEST ("realtime: a jump finds the notes that sound, however many there are")
+{
+    // The quick way against looking at all of them, with notes that lie in and across each other.
+    juce::Random r (4); std::vector<Note> notes; for (int i = 0; i < 4000; ++i) notes.push_back ({ r.nextInt (SR * 60), 1 + (i % 50 == 0 ? r.nextInt (SR * 30) : r.nextInt (SR)), 30 + r.nextInt (12), 1 + r.nextInt (127) }); const auto p = midiPart (notesOn (notes, makeEffect (FxType::synth), SR * 100)); int wrong = 0, heard = 0; for (int k = 0; k < 3000; ++k) { const int64 at = r.nextInt (SR * 95); std::array<int, 128> want {}; for (auto& q : p->notes) if (q.on < at && q.off > at) want[(size_t) q.pitch] = q.velocity; for (int q = 0; q < 128; ++q) { wrong += p->sounding (q, at) != want[(size_t) q]; heard += want[(size_t) q] > 0; } } CHECK (wrong == 0 && heard > 5000);
+    // Half a million notes, and a jump in every block.
+    std::vector<Note> many; for (int i = 0; i < 500000; ++i) many.push_back ({ (int64) i * 90, 80, i % 128, 90 }); Project q; q.add (notesOn (many, makeEffect (FxType::synth), SR * 1000)); Engine e (SR); e.setProject (q); float L[kBlock], R[kBlock]; std::vector<double> ms; for (int k = 0; k < 400; ++k) { const auto t = std::chrono::steady_clock::now(); e.process ((int64) r.nextInt (SR * 900), kBlock, L, R); ms.push_back (std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - t).count()); } std::sort (ms.begin(), ms.end()); printf ("     a jump among 500,000 notes: median %.3f, longest %.3f ms\n", ms[200], ms.back()); CHECK (ms[380] < 1.0 || watchedBuild);
+}
 TEST ("untrusted: a MIDI file with a tempo and a length that cannot be")
 {
     // A header, and one track with a tempo in microseconds, a note after `wait` ticks, and its end.

@@ -80,7 +80,7 @@ void Strip::tick()
 /* ---------- master ---------- */
 MasterView::MasterView (Session& x) : s (x)
 {
-    for (auto* c : std::initializer_list<juce::Component*> { &reset, &mono, &image }) addAndMakeVisible (c); reset.setTooltip ("Start measuring loudness again"); reset.onClick = [this] { const juce::ScopedLock sl (s.audio.devices.getAudioCallbackLock()); s.audio.engine().loudness.reset(); }; setTitle ("Master loudness and spectrum");
+    for (auto* c : std::initializer_list<juce::Component*> { &reset, &mono, &image }) addAndMakeVisible (c); reset.setTooltip ("Start measuring loudness again"); reset.onClick = [this] { s.audio.restartLoudness(); }; setTitle ("Master loudness and spectrum");
     mono.setTooltip ("Listen in mono, to hear what cancels out"); mono.onColour = col::orange; mono.onClick = [this] { s.audio.mono = ! s.audio.mono; mono.on (s.audio.mono); }; image.setTooltip ("Show the stereo image instead of the spectrum"); image.onClick = [this] { image.on (! image.getToggleState()); repaint(); };
 }
 void MasterView::resized()

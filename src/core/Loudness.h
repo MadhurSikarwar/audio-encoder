@@ -19,6 +19,8 @@ public:
     /** Safe to read from another thread while processing. */
     std::atomic<double> momentary { -INFINITY }, shortTerm { -INFINITY }, truePeak { 0 }, samplePeak { 0 };
     std::atomic<int64> clipped { 0 };
+    /** Set by another thread: the next block begins with a reset. */
+    std::atomic<bool> restart { false };
 
 private:
     static constexpr int bins = 1000; // 0.1 LU from -70 to +30, so memory stays fixed however long it runs

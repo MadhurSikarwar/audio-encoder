@@ -25,6 +25,7 @@ void LoudnessMeter::reset()
 
 void LoudnessMeter::process (const float* L, const float* R, int n)
 {
+    if (restart.load (std::memory_order_relaxed) && restart.exchange (false)) reset();
     double tp = truePeak, sp = samplePeak; int64 over = 0;
     for (int i = 0; i < n; ++i)
     {

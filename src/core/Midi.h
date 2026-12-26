@@ -18,6 +18,9 @@ struct MidiPart
 {
     struct Sounding { int64 on, off; int pitch, velocity; };
     std::vector<TimedMessage> events; std::vector<Sounding> notes;
+    /** How hard the note of this pitch was struck that sounds at a frame, or 0. The one that began last counts. It takes a few dozen steps however many notes there are, so the sound thread can ask after a jump. */
+    int sounding (int pitch, int64 at) const;
+    /** For each pitch its notes in order, and for each of those the nearest one before that ends later. */ struct Link { int64 on, off; int velocity, outer; }; std::array<std::vector<Link>, 128> byPitch;
 };
 std::shared_ptr<const MidiPart> midiPart (const Track&);
 

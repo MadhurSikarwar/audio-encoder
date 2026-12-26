@@ -14,7 +14,12 @@ std::shared_ptr<const MidiPart> midiPart (const Track& t)
     }
     for (auto& n : p->notes) { p->events.push_back ({ n.on, 0x90, (juce::uint8) n.pitch, (juce::uint8) n.velocity }); p->events.push_back ({ n.off, 0x80, (juce::uint8) n.pitch, 0 }); }
     // At the same moment a note ends before the next begins, and controllers come before notes.
-    auto rank = [] (const TimedMessage& m) { return m.status == 0x80 ? 0 : m.status == 0x90 ? 2 : 1; }; std::stable_sort (p->events.begin(), p->events.end(), [&] (auto& a, auto& b) { return a.frame != b.frame ? a.frame < b.frame : rank (a) < rank (b); }); std::sort (p->notes.begin(), p->notes.end(), [] (auto& a, auto& b) { return a.on < b.on; }); return p;
+    auto rank = [] (const TimedMessage& m) { return m.status == 0x80 ? 0 : m.status == 0x90 ? 2 : 1; }; std::stable_sort (p->events.begin(), p->events.end(), [&] (auto& a, auto& b) { return a.frame != b.frame ? a.frame < b.frame : rank (a) < rank (b); }); std::sort (p->notes.begin(), p->notes.end(), [] (auto& a, auto& b) { return a.on < b.on; });
+    for (auto& n : p->notes) { auto& all = p->byPitch[(size_t) juce::jlimit (0, 127, n.pitch)]; int outer = (int) all.size() - 1; while (outer >= 0 && all[(size_t) outer].off <= n.off) outer = all[(size_t) outer].outer; all.push_back ({ n.on, n.off, n.velocity, outer }); } return p;
+}
+int MidiPart::sounding (int pitch, int64 at) const
+{
+    const auto& all = byPitch[(size_t) juce::jlimit (0, 127, pitch)]; auto i = (int) (std::lower_bound (all.begin(), all.end(), at, [] (auto& n, int64 f) { return n.on < f; }) - all.begin()) - 1; for (int steps = 0; i >= 0 && steps < 1000; ++steps, i = all[(size_t) i].outer) if (all[(size_t) i].off > at) return all[(size_t) i].velocity; return 0;
 }
 
 void collectNotes (const std::vector<TimedMessage>& in, int64 end, std::vector<Note>& notes, std::vector<Control>& controls)

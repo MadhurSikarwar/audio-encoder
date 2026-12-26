@@ -229,11 +229,11 @@ void Engine::gather (NodePlan& p, int64 pos, int n, bool rolling, Input in)
     // After a jump, a stop or an edit, notes that should no longer sound are ended and those that should already sound are started.
     if (! rolling || pos != nd.expected || nd.seen != p.part.get())
     {
-        std::array<int, 128> want {}; const bool jumped = rolling && pos != nd.expected; if (rolling) for (auto& q : part.notes) { if (q.on >= pos) break; if (q.off > pos) want[(size_t) q.pitch] = q.velocity; }
+        std::array<int, 128> want {}; const bool jumped = rolling && pos != nd.expected; if (rolling) for (int q = 0; q < 128; ++q) want[(size_t) q] = part.sounding (q, pos);
         for (size_t i = 0; i < 128; ++i) { if (nd.held[i] && ! want[i]) { out.add (0, 0x80, (int) i, 0); nd.held[i] = false; } else if (want[i] && ! nd.held[i]) { out.add (0, 0x90, (int) i, want[i]); nd.held[i] = true; } } if (jumped || ! rolling) { if (nd.expected >= 0) out.add (0, 0xb0, 64, 0); } nd.seen = p.part.get();
     }
     nd.expected = rolling ? pos + n : -1;
-    if (rolling) for (auto e = std::lower_bound (part.events.begin(), part.events.end(), pos, [] (auto& m, int64 f) { return m.frame < f; }); e != part.events.end() && e->frame < pos + n; ++e) { out.add ((int) (e->frame - pos), e->status, e->a, e->b); if (e->status == 0x90) nd.held[e->a & 127] = true; else if (e->status == 0x80) nd.held[e->a & 127] = false; }
+    if (rolling) for (auto e = std::lower_bound (part.events.begin(), part.events.end(), pos, [] (auto& m, int64 f) { return m.frame < f; }); e != part.events.end() && e->frame < pos + n && out.count < (int) out.events.size(); ++e) { out.add ((int) (e->frame - pos), e->status, e->a, e->b); if (e->status == 0x90) nd.held[e->a & 127] = true; else if (e->status == 0x80) nd.held[e->a & 127] = false; }
     if (in.midiCount > 0 && (p.armed || p.idHash == midiHash.load (std::memory_order_relaxed)))
     {
         for (int i = 0; i < in.midiCount; ++i) if (const int at = in.midi[i].offset - in.midiBase; at >= 0 && at < n) out.add (at, in.midi[i].status, in.midi[i].a, in.midi[i].b);
