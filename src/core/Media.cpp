@@ -91,7 +91,7 @@ int toolPatience() { return seconds ("YOSEGI_TOOL_PATIENCE", 600); }
 /** Reads what a program says until it ends, and ends it when it has to. */
 static String attend (Process& p, const String& name, const Job& job, const std::function<void (const String&)>& onLine, const ToolLimits& limits)
 {
-    using Bad = ToolFailure; if (! p.started()) throw ToolFailure (p.failure() == Process::Failure::notContained ? Bad::notContained : Bad::notStarted, p.failure() == Process::Failure::notContained ? "Windows does not let Yosegi keep " + name + " under control, so it was not started" : "Could not start " + name);
+    using Bad = ToolFailure; if (! p.started()) throw ToolFailure (p.failure() == Process::Failure::notContained ? Bad::notContained : Bad::notStarted, p.failure() == Process::Failure::notContained ? "Windows does not let Yosegi keep " + name + " under control, so it was not started" : "Could not start " + name, p.detail());
     auto now = [] { return juce::Time::getMillisecondCounter(); }; auto span = [] (juce::uint32 ms) { return ms >= 120000 ? String (ms / 60000) + " minutes" : String (ms / 1000) + " seconds"; };
     juce::MemoryOutputStream all, line; char buf[4096]; auto heard = now(), start = now(); String place; const auto patience = (juce::uint32) (limits.quiet > 0 ? std::min (limits.quiet, toolPatience()) : toolPatience()) * 1000u, most = (juce::uint32) std::min (limits.total > 0 ? std::min (limits.total, toolDeadline()) : toolDeadline(), 2000000) * 1000u;
     auto follow = [&] { if (! job.paused || ! job.paused()) return; const auto from = now(); p.hold (true); job.check(); p.hold (false); start += now() - from; heard = now(); }; // the program itself stands still while the job is paused, and that time does not count
@@ -146,7 +146,7 @@ bool mediaCaged (String* why)
         Temps temp; const auto wav = temp (".wav"), out = temp (".m4a"); { juce::MemoryOutputStream o; o << "RIFF"; o.writeInt (36 + 9600); o << "WAVEfmt "; o.writeInt (16); o.writeShort (1); o.writeShort (1); o.writeInt (48000); o.writeInt (96000); o.writeShort (2); o.writeShort (16); o << "data"; o.writeInt (9600); for (int i = 0; i < 4800; ++i) o.writeShort ((short) (8000 * std::sin (i * 0.05))); wav.replaceWithData (o.getData(), o.getDataSize()); }
         auto kind = [&] (const juce::File& f) { juce::StringArray a { probe, "-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0" }; a.addArray (onlyFile (f)); return runCaged (a, {}, {}, { 20, 30 }).trim(); }; juce::StringArray a { ffmpeg, "-v", "error", "-nostdin", "-y" }; a.addArray (onlyFile (wav)); a.addArray ({ "-c:a", "aac", "-movflags", "+faststart", out.getFullPathName() });
         if (const auto k = kind (wav); k != "pcm_s16le") problem = "ffprobe took a WAV file for " + k.quoted(); else { runCaged (a, {}, {}, { 20, 30 }); if (const auto q = kind (out); q != "aac") problem = "ffprobe took an AAC file for " + q.quoted(); }
-    } catch (const std::exception& e) { problem = String::fromUTF8 (e.what()); if (problem.isEmpty()) problem = "It ended without a word"; } known[key] = problem; if (why) *why = problem; return problem.isEmpty();
+    } catch (const ToolFailure& e) { problem = String::fromUTF8 (e.what()) + (e.detail.isEmpty() ? String() : " " + e.detail); } catch (const std::exception& e) { problem = String::fromUTF8 (e.what()); } known[key] = problem; if (why) *why = problem; return problem.isEmpty();
 }
 String runMedia (const juce::StringArray& args, const Job& job, const std::function<void (const String&)>& onLine, const ToolLimits& limits) 
 {

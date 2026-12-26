@@ -47,7 +47,7 @@ struct FFmpegSupport { bool works = false; String version; bool old = false; /* 
 /** Compares versions like 8.1.1. False if one of them is no such number, as with builds of a certain day. */
 bool olderThan (const String& version, const String& other);
 /** Why a program did not do its work. Somebody who stopped it gets Cancelled instead. */
-struct ToolFailure : std::runtime_error { enum Kind { notStarted, notContained, failed, silent, tooLong, tooMuch, noFile } kind; ToolFailure (Kind k, const String& m) : std::runtime_error (m.toStdString()), kind (k) {} };
+struct ToolFailure : std::runtime_error { enum Kind { notStarted, notContained, failed, silent, tooLong, tooMuch, noFile } kind; String detail; ToolFailure (Kind k, const String& m, const String& more = {}) : std::runtime_error (m.toStdString()), kind (k), detail (more) {} };
 /** Seconds without any progress after which a program is given up. Ten minutes, or YOSEGI_TOOL_PATIENCE. A program that gets on may take as long as it likes. */
 int toolPatience();
 /** Seconds after which a program is stopped whatever it says. A day, or YOSEGI_TOOL_DEADLINE. Time in which it was paused does not count. */

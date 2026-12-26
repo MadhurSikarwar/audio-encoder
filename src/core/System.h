@@ -31,7 +31,7 @@ public:
     ~Process();
     bool started() const { return process != nullptr; }
     /** Why it did not start. notContained means that Windows would not promise that the program and all it starts can be ended, so it was not started. */
-    enum class Failure { none, notFound, notStarted, notContained }; Failure failure() const { return why; }
+    enum class Failure { none, notFound, notStarted, notContained }; Failure failure() const { return why; } /** Which step it was, and what Windows said, for whoever has to find out more. */ juce::String detail() const { return step.isEmpty() ? step : step + " (" + juce::String (code) + ")"; }
     /** For tests: the group cannot be made (1), not be set up (2), or does not hold the program (3). There is no cage (4). */
     static inline std::atomic<int> testFault { 0 };
     /** Waits up to `ms` for output. Returns the bytes read, 0 when there were none in time, and -1 once the program has ended and everything is read. */
@@ -47,7 +47,7 @@ public:
     juce::uint32 exitCode (int ms);
 
 private:
-    void* process = nullptr; void* pipe = nullptr; void* group = nullptr; std::vector<void*> held; Failure why = Failure::notStarted;
+    void* process = nullptr; void* pipe = nullptr; void* group = nullptr; std::vector<void*> held; Failure why = Failure::notStarted; juce::String step; juce::uint32 code = 0;
     JUCE_DECLARE_NON_COPYABLE (Process)
 };
 
